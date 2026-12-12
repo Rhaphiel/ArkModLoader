@@ -1075,8 +1075,10 @@ int lua_reflect_hook_vmethod(lua_State* L) {
         ArkEventResult decision = ARK_EVENT_PROPAGATE;
         {
             std::lock_guard lock(host->vm_mutex());
-            lua_State* vm = host->vm_state();
-            if (!vm || !fn_guard || fn_guard->vm_token.expired() || fn_guard->ref == LUA_NOREF) {
+            if (!fn_guard || fn_guard->ref == LUA_NOREF) return ARK_EVENT_PROPAGATE;
+            LuaScriptHost::ScopedVm selected(*host, fn_guard->vm_token.lock());
+            lua_State* vm = selected.state();
+            if (!vm) {
                 return ARK_EVENT_PROPAGATE;
             }
             const int saved_top = lua_gettop(vm);

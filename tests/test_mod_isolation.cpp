@@ -78,6 +78,8 @@ extern "C" {
 }
 #include "storage_service/mod_storage_service.hpp"
 #include "storage_service/settings_registry.hpp"
+#include "support/test_files.hpp"
+#include "script_host/bindings/lua_bind_common.hpp"
 #include "support/test_assert.hpp"
 #include "support/test_dso.hpp"
 #include "support/test_elf.hpp"
@@ -482,7 +484,8 @@ void test_single_mod_hot_reload_and_vm_memory_guard() {
         const size_t mem_after_unload = bounded_lua.vm_memory_bytes();
         ARK_CHECK(bounded_lua.mod_env_count() == 1);
         ARK_CHECK(mem_after_unload < mem_with_20);
-        ARK_CHECK((mem_with_20 - after_1_env) / 20u < 16u * 1024u); // Lazy-namespace _ENV: < 16 KiB/mod
+        ARK_CHECK((mem_with_20 - after_1_env) / 20u < 80u * 1024u); // Lua state plus lazy bindings.
+        ARK_CHECK(mem_after_unload <= after_1_env + 4096u);
     }
 
     fs::remove_all(tmp, ec);
@@ -1759,6 +1762,243 @@ void test_fine_grained_sandbox_policy_and_server_detection() {
     fs::remove_all(tmp, ec);
 }
 
+void test_lua_vm_budget_and_retirement() {
+    runtime::LuaScriptHost host;
+    std::string error;
+    ARK_CHECK(host.execute_script("ark.mod_manager", 0, "system_value = 41", &error));
+    ARK_CHECK(host.execute_script("a", 0, "value = 3", &error));
+    ARK_CHECK(host.execute_script("b", 0, "value = 9", &error));
+    std::weak_ptr<bool> user_token;
+    {
+        std::lock_guard lock(host.vm_mutex());
+        runtime::LuaScriptHost::ScopedVm a(host, "a");
+        user_token = host.vm_token();
+        runtime::LuaScriptHost::ScopedVm b(host, "b");
+        ARK_CHECK(a.state() && b.state() && a.state() != b.state());
+        ARK_CHECK(host.vm_token() != user_token.lock());
+    }
+    ARK_CHECK(!host.execute_script("a", 0, "too_big = string.rep('x', 17 * 1024 * 1024)", &error));
+    ARK_CHECK(error.find("memory") != std::string::npos);
+    host.remove_callbacks_for_mod("a");
+    ARK_CHECK(user_token.expired());
+    ARK_CHECK(host.execute_script("b", 0, "assert(value == 9)", &error));
+    ARK_CHECK(host.execute_script("ark.mod_manager", 0, "assert(system_value == 41)", &error));
+    ARK_CHECK(host.execute_script("a", 0, "assert(value == nil)", &error));
+    host.set_mod_memory_limit("a", 32);
+    ARK_CHECK(host.execute_script("a", 0, "large = string.rep('x', 10 * 1024 * 1024)", &error));
+}
+
+namespace {
+struct ReloadFixture {
+    fs::path root = files::make_temp_dir("ark_reload");
+    TestLuaHost lua;
+    runtime::SettingsRegistry settings;
+    std::vector<std::string> stopped;
+
+    runtime::HotReloadConfig config() {
+        runtime::HotReloadConfig cfg;
+        cfg.base_files_dir = root.string();
+        cfg.mods_root_dir = (root / "mods").string();
+        cfg.state_file_path = (root / "mods_state.dat").string();
+        cfg.script_engine = &lua;
+        cfg.on_mod_discovered = [this](const auto& mf) { settings.sync_declarative_mod_settings(mf); };
+        cfg.on_mod_unload = [this](auto id) {
+            stopped.emplace_back(id);
+            settings.unregister_mod(id);
+        };
+        return cfg;
+    }
+
+    void write(const std::string& id, int version, const std::string& extra = "", const std::string& body = "ok = true") {
+        const auto dir = root / "mods" / id;
+        files::write_text_file(dir / "mod.json", "{\"id\":\"" + id + "\",\"version\":\"" +
+            std::to_string(version) + ".0.0\",\"entry_script\":\"main.lua\"" + extra + "}");
+        files::write_text_file(dir / "main.lua", body);
+    }
+
+    ~ReloadFixture() {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+};
+} // namespace
+
+void test_reload_uses_live_versions_and_quarantines_dependents() {
+    ReloadFixture f;
+    f.write("lib.base", 1);
+    f.write("app.demo", 1, R"(,"dependencies":{"lib.base":"1.0.0"})");
+    f.write("top.demo", 1, R"(,"dependencies":{"app.demo":"1.0.0"})");
+    f.write("other.demo", 1, "", "marker = 42");
+    runtime::HotReloadManager mgr(f.config());
+    ARK_CHECK(mgr.load_initial_mods().loaded == 4);
+    f.write("lib.base", 2);
+    f.write("app.demo", 2, R"(,"dependencies":{"lib.base":"2.0.0"})");
+    ARK_CHECK(!mgr.reload_mod("app.demo").ok);
+    ARK_CHECK(f.stopped.empty());
+    for (const auto& m : mgr.list_mods()) {
+        ARK_CHECK(m.loaded && m.version == "1.0.0");
+    }
+    ARK_CHECK(mgr.rollback_and_quarantine("lib.base", "fixture"));
+    const std::vector<std::string> expected{"top.demo", "app.demo", "lib.base"};
+    ARK_CHECK(f.stopped == expected);
+    ARK_CHECK(f.lua.mod_env_count() == 1);
+    std::string error;
+    ARK_CHECK(f.lua.execute_script("other.demo", 0, "assert(marker == 42)", &error));
+}
+
+void test_reload_applies_removed_dependency_settings_and_reports_failure() {
+    ReloadFixture f;
+    f.write("lib.base", 1);
+    f.write("app.demo", 1, R"(,"dependencies":{"lib.base":"1.0.0"})");
+    runtime::HotReloadManager mgr(f.config());
+    ARK_CHECK(mgr.load_initial_mods().loaded == 2);
+    f.write("app.demo", 2, R"(,"settings":{"hud":{"type":"bool","name":"HUD","default":true}})");
+    ARK_CHECK(mgr.set_mod_enabled("lib.base", false));
+    ARK_CHECK(f.settings.has_mod_config("app.demo"));
+    for (const auto& m : mgr.list_mods()) {
+        if (m.id == "app.demo") ARK_CHECK(m.loaded && m.version == "2.0.0");
+        if (m.id == "lib.base") ARK_CHECK(!m.loaded);
+    }
+    ARK_CHECK(mgr.set_mod_enabled("app.demo", false));
+    f.write("app.demo", 3, "", "error('fixture')");
+    std::string error;
+    ARK_CHECK(!mgr.set_mod_enabled("app.demo", true, &error));
+    ARK_CHECK(!error.empty() && f.lua.mod_env_count() == 0);
+}
+
+void test_reload_diamond_stops_once_and_recovers_after_provider_failure() {
+    ReloadFixture f;
+    f.write("lib.base", 1);
+    for (const auto& id : {"left.demo", "right.demo"}) {
+        f.write(id, 1, R"(,"dependencies":{"lib.base":"1.0.0"})");
+    }
+    f.write("top.demo", 1, R"(,"dependencies":{"left.demo":"1.0.0","right.demo":"1.0.0"})");
+    runtime::HotReloadManager mgr(f.config());
+    ARK_CHECK(mgr.load_initial_mods().loaded == 4);
+    f.write("lib.base", 2, "", "error('provider failed')");
+    const auto failed = mgr.reload_mod("lib.base");
+    ARK_CHECK(!failed.ok && failed.error.find("provider failed") != std::string::npos);
+    // The last entry is cleanup of the failed replacement.
+    ARK_CHECK(f.stopped.size() == 5 && f.stopped.front() == "top.demo");
+    ARK_CHECK(f.stopped[3] == "lib.base" && f.stopped.back() == "lib.base");
+    ARK_CHECK(f.lua.mod_env_count() == 0);
+    for (const auto& m : mgr.list_mods()) {
+        ARK_CHECK(!m.loaded && m.last_error.find("provider failed") != std::string::npos);
+    }
+    f.write("lib.base", 2);
+    const auto repaired = mgr.reload_mod("lib.base");
+    ARK_CHECK(repaired.ok && repaired.reloaded_ids.size() == 4);
+    ARK_CHECK(repaired.reloaded_ids.front() == "lib.base" && repaired.reloaded_ids.back() == "top.demo");
+    ARK_CHECK(f.lua.mod_env_count() == 4);
+}
+
+void test_reload_distinguishes_invalid_dependent_from_deletion() {
+    ReloadFixture f;
+    f.write("lib.base", 1, "", "marker = 41");
+    f.write("app.demo", 1, R"(,"dependencies":{"lib.base":"1.0.0"})", "marker = 42");
+    f.write("other.demo", 1);
+    std::vector<std::string> deleted;
+    auto config = f.config();
+    config.on_mod_deleted = [&](auto id) { deleted.emplace_back(id); };
+    runtime::HotReloadManager mgr(std::move(config));
+    ARK_CHECK(mgr.load_initial_mods().loaded == 3);
+
+    f.write("lib.base", 2);
+    const auto dependent = f.root / "mods/app.demo";
+    files::write_text_file(dependent / "mod.json", "{");
+    const auto failed = mgr.reload_mod("lib.base");
+    ARK_CHECK(!failed.ok && failed.error.find("app.demo") != std::string::npos);
+    ARK_CHECK(f.stopped.empty() && deleted.empty());
+    std::string error;
+    ARK_CHECK(f.lua.execute_script("lib.base", 0, "assert(marker == 41)", &error));
+    ARK_CHECK(f.lua.execute_script("app.demo", 0, "assert(marker == 42)", &error));
+
+    ARK_CHECK(mgr.reload_mod("other.demo").ok);
+    fs::remove_all(dependent);
+    const auto retry = mgr.reload_mod("lib.base");
+    ARK_CHECK(retry.ok && retry.reloaded_ids == std::vector<std::string>{"lib.base"});
+    ARK_CHECK(deleted == std::vector<std::string>{"app.demo"});
+    ARK_CHECK(f.lua.mod_env_count() == 2);
+}
+
+void test_reload_preserves_live_state_on_conflict_or_invalid_manifest() {
+    ReloadFixture f;
+    f.write("theme.base", 1, "", "marker = 42");
+    f.write("theme.extra", 1, R"(,"incompatibilities":{"theme.base":"^2.0.0"})");
+    runtime::HotReloadManager mgr(f.config());
+    ARK_CHECK(mgr.load_initial_mods().loaded == 2);
+    f.write("theme.base", 2);
+    ARK_CHECK(mgr.reload_mod("theme.extra").ok);
+    std::string error;
+    ARK_CHECK(f.lua.execute_script("theme.base", 0, "assert(marker == 42)", &error));
+    files::write_text_file(f.root / "mods/theme.extra/mod.json", "{");
+    const auto bad = mgr.reload_mod("theme.extra");
+    ARK_CHECK(!bad.ok && !bad.error.empty());
+    ARK_CHECK(f.lua.mod_env_count() == 2);
+    ARK_CHECK(f.lua.execute_script("theme.extra", 0, "assert(ok)", &error));
+}
+
+void test_sandbox_observer_receives_initial_mode_and_transitions() {
+    ReloadFixture f;
+    f.write("demo.visual", 1, R"(,"type":"VIS","sandbox":false)");
+    std::vector<ArkSandboxMode> modes;
+    runtime::HotReloadManager mgr(f.config());
+    auto observe = [&](ArkSandboxMode mode) {
+        ARK_CHECK(mode == mgr.effective_sandbox_mode() && mode == f.lua.sandbox_mode());
+        modes.push_back(mode);
+    };
+    mgr.set_sandbox_changed_callback(observe);
+    ARK_CHECK(mgr.load_initial_mods().loaded == 1);
+    ARK_CHECK(mgr.reload_all_mods().loaded == 1);
+    ARK_CHECK(mgr.reload_mod("demo.visual").ok);
+    ARK_CHECK(modes.size() == 1 && modes.front() == ARK_SANDBOX_STANDARD);
+    mgr.report_mod_high_risk_edit("demo.visual", "fixture");
+    mgr.report_mod_high_risk_edit("demo.visual", "fixture");
+    ARK_CHECK(modes.size() == 2 && modes.back() == ARK_SANDBOX_OFFLINE);
+    mgr.set_sandbox_changed_callback({});
+    modes.clear();
+    mgr.set_sandbox_changed_callback(observe);
+    ARK_CHECK(modes.size() == 1 && modes.front() == ARK_SANDBOX_OFFLINE);
+    // A runtime edit belongs to the retiring script. The replacement never made that edit.
+    ARK_CHECK(mgr.reload_mod("demo.visual").ok);
+    const std::vector<ArkSandboxMode> expected{ARK_SANDBOX_OFFLINE, ARK_SANDBOX_STANDARD};
+    ARK_CHECK(modes == expected);
+    ARK_CHECK(!mgr.list_mods().front().high_risk_edit);
+}
+
+ARK_REGISTER_TEST(mod_isolation, test_sandbox_observer_receives_initial_mode_and_transitions);
+ARK_REGISTER_TEST(mod_isolation, test_reload_diamond_stops_once_and_recovers_after_provider_failure);
+ARK_REGISTER_TEST(mod_isolation, test_reload_distinguishes_invalid_dependent_from_deletion);
+ARK_REGISTER_TEST(mod_isolation, test_reload_preserves_live_state_on_conflict_or_invalid_manifest);
+ARK_REGISTER_TEST(mod_isolation, test_reload_uses_live_versions_and_quarantines_dependents);
+ARK_REGISTER_TEST(mod_isolation, test_reload_applies_removed_dependency_settings_and_reports_failure);
+void test_lua_callback_recovers_after_allocation_failure() {
+    using runtime::lua_bind::protected_invoke;
+    struct Allocator {
+        lua_Alloc allocate;
+        void* context;
+    } allocator{};
+    std::unique_ptr<lua_State, decltype(&lua_close)> vm(luaL_newstate(), lua_close);
+    auto* L = vm.get();
+    ARK_CHECK(L != nullptr);
+    allocator.allocate = lua_getallocf(L, &allocator.context);
+    lua_pushinteger(L, 42);
+    lua_setallocf(L, [](void* ud, void* ptr, size_t old_size, size_t size) -> void* {
+        auto& a = *static_cast<Allocator*>(ud);
+        if (size >= 65536) return nullptr;
+        return a.allocate(a.context, ptr, old_size, size);
+    }, &allocator);
+    auto prepare = [](lua_State* state) { lua_newuserdatauv(state, 65536, 0); };
+    std::string error;
+    ARK_CHECK(!protected_invoke(L, prepare, &error));
+    ARK_CHECK(!error.empty() && lua_gettop(L) == 1 && lua_tointeger(L, 1) == 42);
+    lua_setallocf(L, allocator.allocate, allocator.context);
+    ARK_CHECK(protected_invoke(L, prepare));
+    ARK_CHECK(lua_gettop(L) == 1);
+}
+
+ARK_REGISTER_TEST(mod_isolation, test_lua_callback_recovers_after_allocation_failure);
+ARK_REGISTER_TEST(mod_isolation, test_lua_vm_budget_and_retirement);
 ARK_REGISTER_TEST(mod_isolation, test_lua_per_mod_env_readonly_ark_and_upvalue_identity);
 ARK_REGISTER_TEST(mod_isolation, test_single_mod_hot_reload_and_vm_memory_guard);
 ARK_REGISTER_TEST(mod_isolation, test_manifest_v2_and_permission_consent);

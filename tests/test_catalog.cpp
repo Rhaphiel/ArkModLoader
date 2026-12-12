@@ -400,6 +400,14 @@ void test_song_select_service_takeover_and_play_launch_lua() {
     WritableVTableHookBackend hooks;
     ark::core::NativeHookRegistry hook_reg(&img, &hooks);
     SongSelectService ss_svc(img, resolver, hook_reg, &bridge, &catalog, nullptr);
+    {
+        SongSelectService other(img, resolver, hook_reg, &bridge, &catalog, nullptr);
+        SongSelectFilter filter;
+        filter.query = "isolated";
+        other.set_filter(filter);
+        ARK_CHECK(other.get_filter().query == "isolated");
+        ARK_CHECK(ss_svc.get_filter().query.empty());
+    }
 
     void* ss_vt[SongSelectSeams::kSongSelectExpectedSlots]{};
     ss_vt[SongSelectSeams::kSongSelectOnDiffChangedSlot] = reinterpret_cast<void*>(&mock_ss_on_diff_changed);
@@ -722,7 +730,16 @@ void test_offline_history_pack_song_view_model_and_independent_results() {
     std::string err;
     const bool ui_ok = lua.execute_script("mod_m25_ui", 20, R"LUA(
         assert(ark.song_select.is_pack_list_visible() == true)
-        assert(#ark.song_select.get_visible_packs() == 2)
+        local function check_pack_counts()
+            local packs = ark.song_select.get_visible_packs()
+            assert(#packs == 2)
+            for _, pack in ipairs(packs) do
+                local rows = ark.song_select.get_visible_songs(pack.id, 2)
+                assert(pack.visible_song_count == #rows)
+                assert(pack.cleared_song_count == (pack.id == "base" and #rows or 0))
+            end
+        end
+        check_pack_counts()
         assert(ark.song_select.select_pack("base") == true)
         assert(ark.song_select.get_selection().pack_id == "base")
         assert(ark.song_select.get_partner() == 42)
@@ -739,6 +756,7 @@ void test_offline_history_pack_song_view_model_and_independent_results() {
         ark.song_select.set_filter({ uncleared_only = true })
         local un = ark.song_select.get_visible_songs("*", 2)
         assert(#un == 1 and un[1].id == "grievouslady")
+        check_pack_counts()
         ark.song_select.clear_filter()
 
         -- Display overrides

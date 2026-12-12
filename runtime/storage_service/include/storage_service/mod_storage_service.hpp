@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -42,6 +43,8 @@ public:
     bool load_mod(std::string_view mod_id) override;
     bool save_all() override;
     void invalidate_cache() override;
+    void set_writes_paused(bool paused) override;
+    [[nodiscard]] bool writes_paused() const override;
 
     [[nodiscard]] std::string mod_files_root(std::string_view mod_id) const override;
     [[nodiscard]] std::optional<ModStorageDirStats> dir_stats(std::string_view mod_id,
@@ -80,6 +83,7 @@ private:
     std::string root_;
     core::ILogger* logger_ = nullptr;
     mutable std::mutex mutex_;
+    std::atomic<bool> writes_paused_{false};
     mutable std::unordered_map<std::string, ModBucket> buckets_;
 };
 

@@ -38,16 +38,17 @@ public:
     /* Template lifecycle (caller holds VM mutex) */
     void init_template_locked(lua_State* L, const std::function<void()>& replay_native_namespaces);
     void reset_for_vm_close_locked();
+    void forget_vm_locked(lua_State* L);
 
     /* Per-mod environment & isolation (caller holds VM mutex) */
     int ensure_mod_env_locked(lua_State* L,
                               LuaScriptHost* host,
-                              std::string_view mod_id,
+                              const std::string& mod_id,
                               int32_t priority);
     void remove_mod_locked(lua_State* L, std::string_view mod_id);
     void invalidate_mod_ark_cache_locked(lua_State* L, std::string_view top_key);
     [[nodiscard]] size_t mod_env_count_locked() const noexcept { return mod_envs_.size(); }
-    [[nodiscard]] int ark_template_ref() const noexcept { return ark_template_ref_; }
+    [[nodiscard]] int ark_template_ref(lua_State* L) const noexcept;
 
     /* Declarative namespaces & hooks (caller holds VM mutex) */
     void register_namespace_locked(lua_State* L, const LuaNamespaceSpec& spec);
@@ -98,6 +99,7 @@ private:
     };
 
     struct ModEnvRecord {
+        lua_State* state = nullptr;
         int env_ref = -2; /* LUA_NOREF */
         int ark_cache_ref = -2; /* LUA_NOREF: per-mod lazy `ark` proxy cache */
         std::shared_ptr<void> identity_handle; /* owns lua_bind::ModIdentity */
@@ -106,7 +108,7 @@ private:
 
     void apply_namespace_to_template_locked(lua_State* L, const OwnedNamespaceRecord& ns);
 
-    int ark_template_ref_ = -2; /* LUA_NOREF */
+    std::unordered_map<lua_State*, int> ark_templates_;
     std::deque<OwnedFunctionSpec> owned_fn_specs_;
     std::vector<OwnedNamespaceRecord> registered_namespaces_;
     std::vector<std::pair<std::string, CustomNamespaceHook>> custom_namespace_hooks_;

@@ -68,7 +68,7 @@
             </section>
 
             <details class="panel advanced"><summary>高级参数</summary><div class="form-grid">
-              <label>静态桥接<select name="aot"><option value="">自动 · 兼容性优先</option><option value="auto">尽量开启</option><option value="on">强制开启</option><option value="off">关闭</option></select></label>
+              <label>静态桥接<select name="aot"><option value="on">开启（默认）</option><option value="auto">尽量开启</option><option value="off">仅虚表</option></select></label>
               <label data-android>安装更新权限<select name="permission"><option value="">跟随更新扩展</option><option value="on">添加</option><option value="off">关闭</option></select></label>
               <label data-android>所有文件访问权限声明<select name="external_resource_permission"><option value="">跟随 --no-assets</option><option value="on">添加</option><option value="off">跳过</option></select></label>
               <label class="check" data-android><input type="checkbox" name="strip_assets">移除源 APK 内置游戏资源（保留本次注入的加载器配置）</label>

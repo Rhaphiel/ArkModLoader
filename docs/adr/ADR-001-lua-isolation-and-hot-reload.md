@@ -4,6 +4,12 @@
 - **Date**: 2026-11-24
 - **Related Milestones**: `M7.6` (Per-Mod `_ENV`, Read-Only `ark` Proxy & Upvalue Identity), `M7.7` (Single-Mod Hot Reload & Bounded Allocator), `M7.8` (Declarative Bindings)
 
+## 2.9.0 update
+
+The runtime now allocates a separate Lua state for each user mod and reserves a separate 16 MiB heap for the embedded manager. User Lua allocation is capped at 80 MiB in aggregate and at 16 MiB per mod by default. A manifest can choose 32 MiB via `lua_memory_limit_mb`. The protected environment and closure identity rules below still apply in each state.
+
+The host routes event snapshots into the subscriber's registry and serializes Dispatch requests and responses. Registry references carry the originating VM's lifetime token or owner. Removing a mod unregisters its host callbacks and releases its Lua state. The design comparison and measurements below describe Phase 7.
+
 ---
 
 ## 1. Context & Problem Statement

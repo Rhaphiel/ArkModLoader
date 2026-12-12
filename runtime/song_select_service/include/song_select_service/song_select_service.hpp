@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -22,6 +24,8 @@
 #include "ui_service/ui_bridge_port.hpp"
 
 namespace ark::runtime {
+
+struct SongSelectRuntimeState;
 
 enum class SongSortKey : uint8_t {
     Default = 0,
@@ -238,6 +242,7 @@ public:
     bool check_launch_gates(const PlayLaunchRequest& req, std::string* out_reason = nullptr);
 
 private:
+    std::shared_ptr<SongSelectRuntimeState> state_;
     void discover_native_layers_locked(void* scene_ptr, ArkNodeHandle root_handle);
 
     const core::IBinaryImage& image_;

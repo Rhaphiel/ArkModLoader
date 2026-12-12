@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arkmodloader-tools"
-version = "2.8.1b0"
+version = "2.9.0b0"
 description = "ArkModLoader offline binary analysis, binding migration, APK/IPA patcher, sprite atlas packer, Wasm build helpers, and unified ark CLI"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,7 +20,11 @@ dev = [
 ]
 
 [tool.setuptools]
-package-dir = {"" = "tools"}
+package-dir = {"" = "tools", ark_schemas = "schemas"}
+packages = [
+    "ark_schemas", "ipc_client", "patcher", "patcher.generated",
+    "patcher.portable", "patcher.portable.ui", "rtti_dumper",
+]
 py-modules = [
     "amod_packager",
     "ark_cli",
@@ -34,9 +38,8 @@ py-modules = [
     "wasm_project",
 ]
 
-[tool.setuptools.packages.find]
-where = ["tools"]
-include = ["ipc_client*", "patcher*", "rtti_dumper*"]
+[tool.setuptools.package-data]
+ark_schemas = ["*.schema.json"]
 
 [tool.ruff]
 target-version = "py310"

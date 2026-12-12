@@ -71,16 +71,28 @@ int lua_dispatch_register(lua_State* L) {
     const uint64_t handle = bus->register_dispatch(owner, {channel, channel_size}, hash,
         [host, owner, guard](std::string_view request, std::string& response) {
             std::lock_guard lock(host->vm_mutex());
-            auto* vm = host->vm_state();
-            if (!vm || host->vm_token() != guard->vm_token.lock()) return ARK_DISPATCH_NOT_FOUND;
+            LuaScriptHost::ScopedVm selected(*host, guard->vm_token.lock());
+            auto* vm = selected.state();
+            if (!vm) return ARK_DISPATCH_NOT_FOUND;
             json::JsonVal payload;
-            if (!json::MiniJsonParser(request).parse(payload) || !lua_checkstack(vm, kJsonDecodeStackSlots)) {
+            if (!json::MiniJsonParser(request).parse(payload) || !lua_checkstack(vm, 2)) {
                 return ARK_DISPATCH_INVALID_ARGUMENT;
             }
             const int top = lua_gettop(vm);
             LuaScriptHost::ScopedModExecution exec(host, owner, "lua.dispatch");
-            lua_rawgeti(vm, LUA_REGISTRYINDEX, guard->ref);
-            push_json(vm, payload);
+            struct Call {
+                int ref;
+                const json::JsonVal& payload;
+            } call{guard->ref, payload};
+            lua_pushcfunction(vm, [](lua_State* state) {
+                const auto& call = *static_cast<const Call*>(lua_touserdata(state, 1));
+                luaL_checkstack(state, kJsonDecodeStackSlots, "dispatch payload nesting");
+                lua_rawgeti(state, LUA_REGISTRYINDEX, call.ref);
+                push_json(state, call.payload);
+                lua_call(state, 1, 1);
+                return 1;
+            });
+            lua_pushlightuserdata(vm, &call);
             host->reset_watchdog();
             const bool called = lua_pcall(vm, 1, 1, 0) == LUA_OK;
             const bool encoded = called && encode_json(vm, -1, response);

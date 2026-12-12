@@ -94,6 +94,9 @@ ACTIVE_NAV_DOCS = (
     "docs/VSCODE_DEBUGGING.md",
     "docs/AMOD_PACKAGE_SPEC.md",
     "docs/MOD_AUTHOR_GUIDE.md",
+    "docs/BACKUP_FORMAT.md",
+    "docs/MIGRATION_3_0.md",
+    "docs/adr/ADR-006-runtime-compatibility.md",
 )
 
 
@@ -312,11 +315,11 @@ def audit_domain_abi_and_sdk_contracts(so_path: pathlib.Path, require_so: bool, 
 
     idl_manifest = (ROOT / "sdk" / "idl" / "manifest.yaml").read_text(encoding="utf-8")
     if (
-        'c_abi_version: "2.1"' not in idl_manifest
+        'c_abi_version: "2.2"' not in idl_manifest
         or "host_api_frozen: true" not in idl_manifest
         or "host_api_max_methods: 18" not in idl_manifest
     ):
-        fail(errors, 'sdk/idl/manifest.yaml must declare c_abi_version: "2.1", host_api_frozen: true & host_api_max_methods: 18')
+        fail(errors, 'sdk/idl/manifest.yaml must declare c_abi_version: "2.2", host_api_frozen: true & host_api_max_methods: 18')
 
     layered_headers = (
         "ark_host_vfs_api.h",
@@ -364,7 +367,7 @@ def audit_domain_abi_and_sdk_contracts(so_path: pathlib.Path, require_so: bool, 
         if not cond:
             fail(errors, label)
     if len(errors) == before:
-        ok("C-ABI v2.1 convergence & ark_sdk_cpp (ADR-005 / ADR-R4): 18-method ArkHostAPI, 8 layered ModBus tables & C++20 SDK verified")
+        ok("C-ABI v2.2 convergence & ark_sdk_cpp (ADR-005 / ADR-R4): 18-method ArkHostAPI, 8 layered ModBus tables & C++20 SDK verified")
 
     # 4. First-party C-ABI dogfooding & Manifest v3 unified loader
     before = len(errors)
@@ -648,14 +651,8 @@ def audit_domain_layering_and_di(errors: List[str]) -> None:
     if profile_consumers != ["bindings/game/embedded_profile_source.cpp"]:
         fail(errors, f"default_binding_profiles.hpp must be included ONLY by bindings/game/embedded_profile_source.cpp (got {profile_consumers})")
 
-    loader_hpp = (ROOT / "core/loader/include/ark/core/loader.hpp").read_text(encoding="utf-8")
-    lsh_hpp = (ROOT / "runtime/script_host/include/script_host/lua_script_host.hpp").read_text(encoding="utf-8")
-    if "friend " in loader_hpp:
-        fail(errors, "ArkLoader encapsulation regression (unexpected friend declaration in loader.hpp)")
-    if "friend " in lsh_hpp:
-        fail(errors, "LuaScriptHost encapsulation regression (unexpected friend declaration in lua_script_host.hpp)")
     if len(errors) == before:
-        ok("Core split & encapsulation (ADR-R3): ark_fabric + ark_loader (0 friends, sole profile bundle consumer)")
+        ok("Core split (ADR-R3): ark_fabric + ark_loader, sole profile bundle consumer")
 
     # 3. Independent Lua projection layer & Lua-free kernel isolation
     before = len(errors)
@@ -918,10 +915,6 @@ def audit_domain_layering_and_di(errors: List[str]) -> None:
     before = len(errors)
     host_hpp = (ROOT / "runtime/host/include/host/runtime_host.hpp").read_text(encoding="utf-8")
     host_cpp = (ROOT / "runtime/host/runtime_host.cpp").read_text(encoding="utf-8")
-    hr_cpp = "\n".join(
-        p.read_text(encoding="utf-8", errors="ignore")
-        for p in sorted((ROOT / "runtime/mod_discovery").glob("*.cpp"))
-    )
     rm_hpp = (ROOT / "runtime/host/base/include/host/runtime_module.hpp").read_text(encoding="utf-8")
     bus_hpp = (ROOT / "runtime/host/base/include/host/typed_event_bus.hpp").read_text(encoding="utf-8")
 
@@ -975,19 +968,8 @@ def audit_domain_layering_and_di(errors: List[str]) -> None:
             all_module_cpp,
         ):
             fail(errors, f"Service {cls} missing ModUnloadEvent teardown wiring in runtime modules")
-    m_td = re.search(r"void HotReloadManager::teardown_mod_resources\([^)]+\)\s*\{(.*?)\n\}", hr_cpp, re.S)
-    td_body = m_td.group(1) if m_td else ""
-    for req_call in (
-        "b_.script_engine->remove_callbacks_for_mod(mod_id)",
-        "b_.main_thread->end_mod_generation(mod_id)",
-        "b_.module_registry->notify_mod_unload(mod_id)",
-    ):
-        if req_call not in td_body:
-            fail(errors, f"HotReloadManager::teardown_mod_resources() missing '{req_call}'")
-    mtd_cpp = (ROOT / "runtime/host/main_thread_dispatcher.cpp").read_text(encoding="utf-8", errors="ignore")
-    m_eg = re.search(r"size_t MainThreadDispatcher::end_mod_generation\([^)]+\)\s*\{(.*?)\n\}", mtd_cpp, re.S)
-    if not m_eg or "cancel_owner_locked" not in m_eg.group(1):
-        fail(errors, "MainThreadDispatcher::end_mod_generation() must cancel queued/ready tasks via cancel_owner_locked()")
+    # Teardown order and MainThreadDispatcher cancellation behavior are enforced by
+    # runtime_contracts.test_main_thread_consolidation_and_cycle_breaking.
 
     # TypedEventBus::kFastSlotCapacity guard (both IDL event count and distinct runtime C++ bus event types)
     fast_cap = read_fast_slot_capacity(ROOT)
@@ -1150,24 +1132,17 @@ def audit_domain_version_adaptation(errors: List[str]) -> None:
             except (KeyError, TypeError, ValueError, struct.error) as exc:
                 fail(errors, f"{pf.name}: '{sname}': {exc}")
 
-    # Verify multi-version layout guards, LifeBarState, CrashGuard stability handoff
-    rh_cpp = (ROOT / "runtime/host/runtime_host.cpp").read_text(encoding="utf-8")
-    if "crash_guard_->mark_boot_stable()" not in rh_cpp:
-        fail(errors, "RuntimeHost missing crash_guard_->mark_boot_stable() stability handoff")
-    if "active_lifebar_state" not in (ROOT / "bindings/game/views/gameplay_views.hpp").read_text(encoding="utf-8"):
-        fail(errors, "bindings/game/views/gameplay_views.hpp missing active_lifebar_state")
+    # Boot-stability handoff is enforced behaviorally by runtime_contracts.test_crash_guard_boot_stability_handoff.
     if len(errors) == before:
         live_cnt = sum(1 for s in summaries if s.get("live_so_verified"))
         ok(
             f"Multi-Build-ID profiles, code_patches & hygiene: {len(summaries)} profiles ({live_cnt}/{len(summaries)} live-.so), "
-            "known RVA and instruction-word patterns absent; delegate thunks & CrashGuard handoff verified"
+            "known RVA and instruction-word patterns absent; delegate thunks verified"
         )
 
-    # 3. Binding-coverage capability degradation
+    # 3. Binding-coverage capability degradation (behavioral coverage in test_binding_profiles.cpp)
     before = len(errors)
     cap_graph_hpp = ROOT / "runtime/host/base/include/host/capability_graph.hpp"
-    mod_reg_cpp = (ROOT / "runtime/host/module_registry.cpp").read_text(encoding="utf-8")
-    cabi_hdr = (ROOT / "sdk/c_api/ark_runtime_services_api.h").read_text(encoding="utf-8")
     if not cap_graph_hpp.is_file():
         fail(errors, "Missing runtime/host/base/include/host/capability_graph.hpp")
     else:
@@ -1175,18 +1150,8 @@ def audit_domain_version_adaptation(errors: List[str]) -> None:
         for dom_inc in ("gameplay_service/", "song_select_service/", "ui_service/", "audio_service/", "chart_service/"):
             if dom_inc in cg_txt:
                 fail(errors, f"capability_graph.hpp leaks domain header '{dom_inc}'")
-    for label, cond in (
-        ("ModuleRegistry missing binding-coverage degradation hooks",
-         all(t in mod_reg_cpp for t in ("evaluate_binding_coverage", "DegradedMissingBindings", "rebuild_capability_graph"))),
-        ("RuntimeHost missing sync_capability_graph_to_host",
-         "sync_capability_graph_to_host" in rh_cpp),
-        ("ark_runtime_services_api.h missing capability probing methods",
-         all(t in cabi_hdr for t in ("registry_has_capability", "registry_is_module_active", "registry_get_binding_coverage", "registry_list_capabilities"))),
-    ):
-        if not cond:
-            fail(errors, label)
     if len(errors) == before:
-        ok("Binding-coverage capability degradation: CapabilityGraph, required_binding_keys gating & C-ABI/Lua probing verified")
+        ok("Binding-coverage capability degradation: domain-free CapabilityGraph header verified")
 
     # 4. Scripted game version-upgrade pipeline
     before = len(errors)
@@ -1256,18 +1221,8 @@ def audit_domain_sandbox_and_trust(errors: List[str]) -> None:
     if len(errors) == before:
         ok("Whitelist reflection redline & embedded ark_stdlib: 0 forbidden classes in metadata, offline isolator guard & stdlib bundle verified")
 
-    # 2. Canonical JSON parser across core/, runtime/, AND extensions/ (ADR-R4) + atomic persistence consumers
+    # 2. Atomic persistence consumers. JSON scanner checks run with the Clang compile database.
     before = len(errors)
-    canonical_json = (ROOT / "core/include/ark/core/json.hpp").resolve()
-    dup_json = [
-        p.relative_to(ROOT).as_posix()
-        for base in (ROOT / "core", ROOT / "runtime", ROOT / "extensions")
-        for p in sorted(base.rglob("*"))
-        if p.suffix in (".cpp", ".hpp", ".h") and p.resolve() != canonical_json
-        and re.search(r"\b(?:class|struct)\s+(?:MiniJson|MiniJsonParser|JsonValue|JsonParser)\b", p.read_text(encoding="utf-8", errors="ignore"))
-    ]
-    if dup_json:
-        fail(errors, f"Duplicate JSON parser outside core/json.hpp: {', '.join(dup_json)}")
     persistence_consumers = (
         "runtime/storage_service/settings_registry.cpp",
         "runtime/storage_service/mod_storage_service.cpp",
@@ -1284,7 +1239,7 @@ def audit_domain_sandbox_and_trust(errors: List[str]) -> None:
     if missing_atomic:
         fail(errors, f"Persistence service(s) missing AtomicDocumentStore: {', '.join(missing_atomic)}")
     if len(errors) == before:
-        ok(f"Canonical JSON types in core/runtime and AtomicDocumentStore includes in {len(persistence_consumers)} services verified")
+        ok(f"AtomicDocumentStore includes in {len(persistence_consumers)} services verified")
 
     # 3. Signal-safe crash attribution & per-mod resource accounting
     before = len(errors)
@@ -1510,11 +1465,11 @@ def audit_domain_generated_artifacts_and_hygiene(so_path: pathlib.Path, errors: 
         )
 
     # 4. Boot/frame ATrace observability & microbenchmarks
+    #    (RuntimeHost ark.boot/ark.frame sections are verified behaviorally in test_runtime_contracts.cpp)
     before = len(errors)
     cmake_txt = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
     ah_cpp = (ROOT / "platforms/android/android_hal.cpp").read_text(encoding="utf-8")
     boot_cpp = (ROOT / "platforms/android/bootstrap.cpp").read_text(encoding="utf-8")
-    rh_cpp = (ROOT / "runtime/host/runtime_host.cpp").read_text(encoding="utf-8")
     m_arkloader_link = re.search(r"target_link_libraries\s*\(\s*arkloader\b(.*?)\)", cmake_txt, re.S)
     for label, cond in (
         ("Missing TraceMarker or tests/bench_frame_hot.cpp",
@@ -1523,13 +1478,11 @@ def audit_domain_generated_artifacts_and_hygiene(so_path: pathlib.Path, errors: 
          m_arkloader_link is not None and re.search(r"\b(?:android|-landroid)\b", m_arkloader_link.group(1)) is None),
         ("Android HAL / bootstrap missing dynamic ATrace sink wiring",
          "ATrace_beginSection" in ah_cpp and "install_android_atrace_sink()" in boot_cpp),
-        ("RuntimeHost missing boot/frame ScopedTraceSection instrumentation",
-         'ScopedTraceSection trace_boot("ark.boot")' in rh_cpp and 'ScopedTraceSection trace_frame("ark.frame")' in rh_cpp),
     ):
         if not cond:
             fail(errors, label)
     if len(errors) == before:
-        ok("Observability & microbenchmarks: boot+frame ATrace sections, dlopen Android ATrace (0 -landroid) & ark_bench_frame_hot verified")
+        ok("Observability & microbenchmarks: dlopen Android ATrace (0 -landroid) & ark_bench_frame_hot verified")
 
     # 5. Test blind-spot closure, iOS CI & per-test CTest registration
     before = len(errors)

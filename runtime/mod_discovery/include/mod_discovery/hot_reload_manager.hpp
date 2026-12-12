@@ -1,9 +1,11 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -162,6 +164,8 @@ struct HotReloadConfig {
     /* Scan-time declarative settings sync & backup-restore reload hooks (layer-clean DI from RuntimeHost). */
     std::function<void(const core::ModManifest&)> on_mod_discovered;
     std::function<void(std::string_view mod_id)> on_mod_deleted;
+    std::function<bool()> on_backup_prepare;
+    std::function<void(bool paused)> set_backup_writes_paused;
     std::function<void()> on_backup_restored;
     /* Optional filesystem hooks for transactional install fault-injection tests (null = std::filesystem defaults). */
     std::function<bool(std::string_view mod_id, const std::string& src_dir,
@@ -228,6 +232,9 @@ public:
 
     explicit HotReloadManager(HotReloadConfig config);
 
+    // Run before creating live directories or reading profiles, settings and toggles.
+    [[nodiscard]] static bool recover_interrupted_restore(const HotReloadConfig& paths, std::string& error);
+
     /* Initial full boot load (mounts protected system mods + enabled user mods) */
     ReloadSummary load_initial_mods();
 
@@ -261,7 +268,8 @@ public:
 
     /* Escape hatch & local migration helpers (one-click backup/restore, recent-mod disable, log export) */
     bool disable_most_recent_mod(std::string* out_disabled_id = nullptr, std::string* out_error = nullptr);
-    [[nodiscard]] BackupArchiveResult export_full_backup(std::string_view dest_zip_path = {}) const;
+    [[nodiscard]] BackupArchiveResult export_full_backup(std::string_view dest_zip_path = {},
+                                                         uint32_t schema_version = 1) const;
     RestoreBackupResult restore_full_backup(std::string_view src_zip_path);
     [[nodiscard]] BackupArchiveResult export_boot_and_crash_logs(std::string_view dest_zip_path = {}) const;
     [[nodiscard]] std::string effective_base_files_dir() const;
@@ -288,6 +296,7 @@ public:
     void clear_mod_high_risk_edit(std::string_view mod_id);
 
     using SandboxChangedCallback = std::function<void(ArkSandboxMode)>;
+    // After initialization, a new observer receives the current mode immediately.
     void set_sandbox_changed_callback(SandboxChangedCallback cb);
 
 private:
@@ -304,7 +313,14 @@ private:
     void apply_sandbox_policy_locked(const core::ModManifest& m,
                                      bool protected_mod,
                                      ModRuntimeState& st) const;
-    ArkSandboxMode recompute_all_sandbox_policies_locked();
+    struct SandboxUpdate {
+        ArkSandboxMode mode;
+        SandboxChangedCallback callback;
+        bool changed;
+    };
+    SandboxUpdate set_sandbox_locked(ArkSandboxMode mode);
+    SandboxUpdate recompute_all_sandbox_policies_locked();
+    void publish_sandbox(const SandboxUpdate& update);
     void load_toggle_overrides_locked();
     [[nodiscard]] core::Result<std::monostate> save_toggle_overrides_locked() const;
     bool report_state_write_error_locked(std::string_view mod_id, std::string error,
@@ -315,13 +331,17 @@ private:
     void teardown_mod_resources(std::string_view mod_id);
     bool load_script_entries(const core::ModManifest& mod, std::string& error);
     void mount_mod_assets(const core::ModManifest& mod);
+    SingleReloadResult reload_mod_impl(std::string_view mod_id,
+                                       const std::vector<core::ModManifest>* pre_scanned);
+    bool apply_saved_change(const std::string& id, bool enabling, std::string* error);
     void recover_interrupted_installs();
     [[nodiscard]] bool recover_interrupted_installs_locked();
     static std::string derive_mod_dir(const core::ModManifest& m);
     static bool is_safe_mod_folder_name(std::string_view id) noexcept;
 
     HotReloadConfig b_;
-    std::mutex install_mutex_;
+    mutable std::mutex install_mutex_;
+    std::atomic<bool> restore_recovery_pending_ = false;
     bool pending_committed_install_ = false;
     mutable std::mutex mutex_;
     std::unordered_map<std::string, bool> toggle_overrides_;
@@ -341,6 +361,7 @@ private:
     ArkNetworkMode server_network_mode_ = ARK_NET_MODE_OFFICIAL;
     std::string connected_server_url_;
     ArkSandboxMode sandbox_mode_ = ARK_SANDBOX_STANDARD;
+    bool sandbox_initialized_ = false;
     SandboxChangedCallback sandbox_cb_;
 };
 

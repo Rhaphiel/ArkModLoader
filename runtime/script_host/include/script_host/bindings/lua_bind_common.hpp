@@ -2,6 +2,7 @@
 
 #include "script_host/lua_script_host.hpp"
 
+#include <type_traits>
 #include <utility>
 
 extern "C" {
@@ -10,6 +11,30 @@ extern "C" {
 }
 
 namespace ark::runtime::lua_bind {
+
+// Keep C++ owners in the caller. Lua can raise during argument encoding and
+// result conversion as well as inside the script itself.
+template <typename Operation>
+bool protected_invoke(lua_State* L, Operation&& operation, std::string* error = nullptr) {
+    if (!L || !lua_checkstack(L, 2)) {
+        if (error) *error = "Lua callback stack unavailable";
+        return false;
+    }
+    const int base = lua_gettop(L);
+    lua_pushcfunction(L, [](lua_State* state) {
+        auto* fn = static_cast<std::remove_reference_t<Operation>*>(lua_touserdata(state, 1));
+        lua_settop(state, 0);
+        (*fn)(state);
+        return 0;
+    });
+    lua_pushlightuserdata(L, &operation);
+    if (lua_pcall(L, 1, 0, 0) == LUA_OK) return true;
+    if (error) {
+        *error = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : "Lua callback failed";
+    }
+    lua_settop(L, base);
+    return false;
+}
 
 struct ModIdentity {
     LuaScriptHost* host = nullptr;
@@ -60,7 +85,7 @@ struct LuaRefGuard {
     ~LuaRefGuard() {
         if (ref == LUA_NOREF || !host) return;
         if (auto alive = vm_token.lock()) {
-            host->release_registry_ref(ref);
+            host->release_registry_ref(alive, ref);
         }
     }
 };
@@ -168,8 +193,9 @@ inline void invoke_lua_callback(LuaScriptHost* host,
     LuaScriptHost::ModErrorCallback err_cb;
     {
         std::lock_guard lock(host->vm_mutex());
-        lua_State* L = host->vm_state();
-        if (!L || host->vm_token() != tok) return;
+        LuaScriptHost::ScopedVm selected(*host, tok);
+        lua_State* L = selected.state();
+        if (!L) return;
         lua_rawgeti(L, LUA_REGISTRYINDEX, fn_guard->ref);
         push_args(L);
         host->reset_watchdog();
@@ -205,8 +231,9 @@ inline void invoke_lua_callback_ret(LuaScriptHost* host,
     LuaScriptHost::ModErrorCallback err_cb;
     {
         std::lock_guard lock(host->vm_mutex());
-        lua_State* L = host->vm_state();
-        if (!L || host->vm_token() != tok) return;
+        LuaScriptHost::ScopedVm selected(*host, tok);
+        lua_State* L = selected.state();
+        if (!L) return;
         lua_rawgeti(L, LUA_REGISTRYINDEX, fn_guard->ref);
         push_args(L);
         host->reset_watchdog();

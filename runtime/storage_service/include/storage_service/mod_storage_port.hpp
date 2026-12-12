@@ -50,6 +50,8 @@ public:
     virtual bool load_mod(std::string_view mod_id) = 0;
     virtual bool save_all() = 0;
     virtual void invalidate_cache() {}
+    virtual void set_writes_paused(bool /*paused*/) {}
+    [[nodiscard]] virtual bool writes_paused() const { return false; }
 
     /* Jailed per-mod private file/cache storage (<storage_root>/<mod_id>/files/) */
     [[nodiscard]] virtual std::string mod_files_root(std::string_view mod_id) const = 0;

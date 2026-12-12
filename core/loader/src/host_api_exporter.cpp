@@ -417,6 +417,24 @@ HostApiExporter::HostApiExporter() {
         bridge->unsubscribe_scene_enter(rec->owner_id, handle);
     };
 
+    host_lifecycle_api_.subscribe_scene_init = [](const ArkModContext* ctx,
+                                                   ArkSceneCallback cb,
+                                                   void* user_data) -> uint64_t {
+        auto* self = ArkLoader::active_instance();
+        auto rec = self ? self->contexts().resolve(ctx) : nullptr;
+        auto* bridge = self ? self->native_event_bridge() : nullptr;
+        if (!rec || !bridge || !cb) return 0;
+        return bridge->subscribe_scene_init(rec->owner_id, rec->mod_id, cb, user_data);
+    };
+
+    host_lifecycle_api_.unsubscribe_scene_init = [](const ArkModContext* ctx, uint64_t handle) {
+        auto* self = ArkLoader::active_instance();
+        auto rec = self ? self->contexts().resolve(ctx) : nullptr;
+        auto* bridge = self ? self->native_event_bridge() : nullptr;
+        if (!rec || !bridge || handle == 0) return;
+        bridge->unsubscribe_scene_init(rec->owner_id, handle);
+    };
+
     host_lifecycle_api_.subscribe_scene_exit = [](const ArkModContext* ctx,
                                                   ArkSceneCallback cb,
                                                   void* user_data) -> uint64_t {

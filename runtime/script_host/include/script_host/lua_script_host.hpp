@@ -50,7 +50,7 @@ struct ScriptHostConfig {
     core::ILogger* logger = nullptr;
     ServiceLocator* services = nullptr; /* Shared ModuleRegistry locator; null uses internal fallback */
     ArkSandboxMode sandbox_mode = ARK_SANDBOX_STANDARD;
-    size_t max_vm_memory_bytes = 64u * 1024u * 1024u; /* 64 MiB default OOM guard ceiling (0 = unlimited) */
+    size_t max_vm_memory_bytes = 96u * 1024u * 1024u;
     std::string build_id;
     std::string loader_version;
 };
@@ -99,11 +99,11 @@ public:
     /* IScriptEngine */
     void set_sandbox_mode(ArkSandboxMode mode) override;
     void set_mod_script_root(std::string_view mod_id, std::string_view root_dir) {
-        std::lock_guard lock(vm_.mutex());
+        std::lock_guard lock(vm_mutex());
         sandbox_.set_mod_script_root_locked(mod_id, std::string(root_dir));
     }
     [[nodiscard]] std::string mod_script_root(std::string_view mod_id) const {
-        std::lock_guard lock(vm_.mutex());
+        std::lock_guard lock(vm_mutex());
         return sandbox_.mod_script_root_locked(mod_id);
     }
     using EmbeddedScriptReader = bool (*)(std::string_view, std::string&);
@@ -114,6 +114,7 @@ public:
                                 const std::vector<std::string>& capability_ids) override;
     void set_mod_experimental_apis(std::string_view mod_id, bool allowed) override;
     void reset_vm() override;
+    void set_mod_memory_limit(std::string_view mod_id, uint32_t mib) override;
     void remove_callbacks_for_mod(std::string_view mod_id) override;
     void collect_garbage() override;
     [[nodiscard]] size_t vm_memory_bytes() const override;
@@ -148,6 +149,21 @@ public:
         core::ScopedTraceSection trace_;
         bool active_ = false;
         bool had_error_ = false;
+    };
+
+    // Select the registry that owns a reference. The caller holds vm_mutex().
+    class ScopedVm {
+    public:
+        ScopedVm(LuaScriptHost& host, std::string_view mod_id, bool create = false);
+        ScopedVm(LuaScriptHost& host, const std::shared_ptr<bool>& token);
+        ~ScopedVm();
+        ScopedVm(const ScopedVm&) = delete;
+        ScopedVm& operator=(const ScopedVm&) = delete;
+        [[nodiscard]] lua_State* state() const noexcept { return current_ ? current_->state() : nullptr; }
+    private:
+        LuaScriptHost& host_;
+        LuaVmCore* previous_;
+        std::shared_ptr<LuaVmCore> current_;
     };
 
     /* ILuaBindingRegistrar */
@@ -228,7 +244,7 @@ public:
     [[nodiscard]] bool allows_experimental_apis(std::string_view mod_id) const;
     void warn_deprecated_api_once(std::string_view mod_id, std::string_view full_api_name);
     [[nodiscard]] size_t deprecated_warning_count() const;
-    void release_registry_ref(int ref);
+    void release_registry_ref(const std::shared_ptr<bool>& token, int ref);
     void set_mod_error_callback(ModErrorCallback cb);
 
     [[nodiscard]] size_t vm_peak_memory_bytes() const override;
@@ -268,7 +284,6 @@ public:
     void dispatch_frame(float dt);
     bool dispatch_anomaly_event(std::string_view class_name, size_t slot_index, float dt);
 
-    [[nodiscard]] size_t loaded_script_count() const;
     [[nodiscard]] bool is_scene_handle_alive(std::string_view role, ArkNodeHandle bound_root) const;
 
     /* Integration hooks */
@@ -284,14 +299,15 @@ public:
     [[nodiscard]] const std::string& loader_version() const noexcept override { return config_.loader_version; }
     [[nodiscard]] core::ModBus* mod_bus() const noexcept { return config_.mod_bus; }
     [[nodiscard]] core::ILogger* logger() const noexcept { return config_.logger; }
-    [[nodiscard]] std::recursive_mutex& vm_mutex() noexcept { return vm_.mutex(); }
-    [[nodiscard]] lua_State* vm_state() const noexcept { return vm_.state(); }
-    [[nodiscard]] const std::shared_ptr<bool>& vm_token() const noexcept { return vm_.token(); }
+    [[nodiscard]] std::recursive_mutex& vm_mutex() const noexcept { return vm_mutex_; }
+    [[nodiscard]] lua_State* vm_state() const noexcept { return vm().state(); }
+    [[nodiscard]] const std::shared_ptr<bool>& vm_token() const noexcept { return vm().token(); }
+    void for_each_vm_state_locked(const std::function<void(lua_State*)>& visit);
     [[nodiscard]] ModErrorCallback error_callback() const;
 
     /* Cohesive component accessors (zero raw mutable internal containers) */
-    [[nodiscard]] LuaVmCore& vm() noexcept { return vm_; }
-    [[nodiscard]] const LuaVmCore& vm() const noexcept { return vm_; }
+    [[nodiscard]] LuaVmCore& vm() noexcept { return selected_vm_ ? *selected_vm_ : *system_vm_; }
+    [[nodiscard]] const LuaVmCore& vm() const noexcept { return selected_vm_ ? *selected_vm_ : *system_vm_; }
     [[nodiscard]] LuaSandboxEnv& sandbox() noexcept { return sandbox_; }
     [[nodiscard]] const LuaSandboxEnv& sandbox() const noexcept { return sandbox_; }
     [[nodiscard]] LuaEventDispatcher& events() noexcept { return events_; }
@@ -310,11 +326,18 @@ public:
     bool close_custom_scene(ArkNodeHandle root);
 
 private:
-    void init_vm_locked();
+    bool init_vm_locked(LuaVmCore& vm);
+    std::shared_ptr<LuaVmCore> find_vm_locked(std::string_view mod_id, bool create);
+    std::shared_ptr<LuaVmCore> find_vm_locked(const std::shared_ptr<bool>& token);
 
     ScriptHostConfig config_;
     ServiceLocator owned_services_;
-    LuaVmCore vm_;
+    mutable std::recursive_mutex vm_mutex_;
+    std::shared_ptr<LuaVmCore::MemoryBudget> user_budget_;
+    std::shared_ptr<LuaVmCore> system_vm_;
+    std::unordered_map<std::string, std::shared_ptr<LuaVmCore>> user_vms_;
+    std::unordered_map<std::string, size_t> user_vm_limits_;
+    LuaVmCore* selected_vm_ = nullptr;
     LuaSandboxEnv sandbox_;
     EmbeddedScriptReader embedded_manager_reader_ = nullptr;
     LuaEventDispatcher events_;
@@ -324,7 +347,6 @@ private:
     NativeLuaBridgeAdapter native_bridge_;
     DescriptorUnregistrar descriptor_unregistrar_;
     ModErrorCallback error_cb_;
-    size_t loaded_scripts_ = 0;
 };
 
 } // namespace ark::runtime

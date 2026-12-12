@@ -154,6 +154,7 @@ bool ModStorageService::flush_bucket_locked(const std::string& mod_id, ModBucket
 bool ModStorageService::set_string(std::string_view mod_id, std::string_view key, std::string_view value) {
     if (!is_valid_mod_id(mod_id) || !is_valid_key(key)) return false;
     std::lock_guard lock(mutex_);
+    if (writes_paused_.load(std::memory_order_acquire)) return false;
     std::string id(mod_id);
     auto& bucket = buckets_[id];
     if (!ensure_loaded_locked(id, bucket)) return false;
@@ -210,6 +211,7 @@ std::optional<bool> ModStorageService::get_bool(std::string_view mod_id,
 bool ModStorageService::remove_key(std::string_view mod_id, std::string_view key) {
     if (!is_valid_mod_id(mod_id) || !is_valid_key(key)) return false;
     std::lock_guard lock(mutex_);
+    if (writes_paused_.load(std::memory_order_acquire)) return false;
     std::string id(mod_id);
     auto& bucket = buckets_[id];
     if (!ensure_loaded_locked(id, bucket)) return false;
@@ -223,6 +225,7 @@ bool ModStorageService::remove_key(std::string_view mod_id, std::string_view key
 bool ModStorageService::clear_mod(std::string_view mod_id) {
     if (!is_valid_mod_id(mod_id)) return false;
     std::lock_guard lock(mutex_);
+    if (writes_paused_.load(std::memory_order_acquire)) return false;
     std::string id(mod_id);
     ModBucket cleared;
     cleared.state = LoadState::Loaded;
@@ -243,6 +246,7 @@ std::unordered_map<std::string, std::string> ModStorageService::list_entries(std
 bool ModStorageService::save_mod(std::string_view mod_id) {
     if (!is_valid_mod_id(mod_id)) return false;
     std::lock_guard lock(mutex_);
+    if (writes_paused_.load(std::memory_order_acquire)) return false;
     std::string id(mod_id);
     auto it = buckets_.find(id);
     if (it == buckets_.end()) {
@@ -255,6 +259,15 @@ bool ModStorageService::save_mod(std::string_view mod_id) {
 void ModStorageService::invalidate_cache() {
     std::lock_guard lock(mutex_);
     buckets_.clear();
+}
+
+void ModStorageService::set_writes_paused(bool paused) {
+    std::lock_guard lock(mutex_);
+    writes_paused_.store(paused, std::memory_order_release);
+}
+
+bool ModStorageService::writes_paused() const {
+    return writes_paused_.load(std::memory_order_acquire);
 }
 
 bool ModStorageService::load_mod(std::string_view mod_id) {
@@ -273,6 +286,7 @@ bool ModStorageService::load_mod(std::string_view mod_id) {
 
 bool ModStorageService::save_all() {
     std::lock_guard lock(mutex_);
+    if (writes_paused_.load(std::memory_order_acquire)) return false;
     bool ok = true;
     for (auto& [id, bucket] : buckets_) {
         if (bucket.dirty) {
@@ -461,6 +475,10 @@ bool ModStorageService::write_file(std::string_view mod_id,
                                    std::string_view rel_path,
                                    std::string_view data,
                                    std::string* out_error) {
+    if (writes_paused_.load(std::memory_order_acquire)) {
+        if (out_error) *out_error = "Storage writes paused during backup/restore";
+        return false;
+    }
     if (!is_valid_mod_id(mod_id) || root_.empty() || !is_safe_rel_path(rel_path, false)) {
         if (out_error) *out_error = "Invalid mod_id or relative file path";
         return false;
@@ -496,6 +514,10 @@ bool ModStorageService::write_file(std::string_view mod_id,
 bool ModStorageService::delete_file(std::string_view mod_id,
                                     std::string_view rel_path,
                                     std::string* out_error) {
+    if (writes_paused_.load(std::memory_order_acquire)) {
+        if (out_error) *out_error = "Storage writes paused during backup/restore";
+        return false;
+    }
     if (!is_valid_mod_id(mod_id) || root_.empty() || !is_safe_rel_path(rel_path, false)) {
         if (out_error) *out_error = "Invalid mod_id or relative file path";
         return false;
@@ -519,6 +541,10 @@ bool ModStorageService::delete_file(std::string_view mod_id,
 bool ModStorageService::clear_dir(std::string_view mod_id,
                                   std::string_view rel_dir,
                                   std::string* out_error) {
+    if (writes_paused_.load(std::memory_order_acquire)) {
+        if (out_error) *out_error = "Storage writes paused during backup/restore";
+        return false;
+    }
     if (!is_valid_mod_id(mod_id) || root_.empty() || !is_safe_rel_path(rel_dir, true)) {
         if (out_error) *out_error = "Invalid mod_id or relative directory path";
         return false;

@@ -136,8 +136,17 @@ function M.render(ctx)
                         local r = ark.manager.restore_backup(staged_path)
                         release_stage()
                         if r and r.ok then
-                            state.status_text = string.format("恢复完成：还原 %d 个文件（%d 个 Mod）并已热重载",
+                            local inactive = 0
+                            for _, mod in ipairs(ark.manager.list_mods() or {}) do
+                                if not mod.protected and mod.enabled and not mod.loaded then
+                                    inactive = inactive + 1
+                                end
+                            end
+                            state.status_text = string.format("已恢复 %d 个文件（%d 个 Mod）",
                                 r.restored_files or 0, r.restored_mods or 0)
+                            if inactive > 0 then
+                                state.status_text = state.status_text .. string.format("，%d 个已启用 Mod 未启动，请查看详情", inactive)
+                            end
                         else
                             state.status_text = "恢复失败: " .. common.truncate_str((r and r.error) or "清单无效", 44)
                         end

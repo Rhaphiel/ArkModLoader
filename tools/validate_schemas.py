@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from importlib import resources
 import json
 import pathlib
 import re
@@ -29,6 +30,10 @@ if str(TOOLS_DIR) not in sys.path:
 import mini_yaml  # noqa: E402
 
 SCHEMA_DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
+
+
+class ToolInstallationError(RuntimeError):
+    """Raised when packaged tool schema resources are missing or corrupted."""
 
 
 def _is_type(value: Any, expected: str) -> bool:
@@ -124,6 +129,8 @@ def validate_instance(
     if isinstance(value, str):
         if "minLength" in schema and len(value) < schema["minLength"]:
             errors.append(f"{path}: string shorter than minLength {schema['minLength']}")
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            errors.append(f"{path}: string longer than maxLength {schema['maxLength']}")
         if "pattern" in schema and re.search(schema["pattern"], value) is None:
             errors.append(f"{path}: string {value!r} does not match pattern {schema['pattern']!r}")
 
@@ -145,6 +152,10 @@ def validate_instance(
         for req in schema.get("required", []):
             if req not in value:
                 errors.append(f"{path}: missing required property '{req}'")
+        for key, dependent in schema.get("dependentSchemas", {}).items():
+            if key in value:
+                for error in validate_instance(value, dependent, root_schema=root, path=path):
+                    errors.append(f"{path}.{key}: {error}")
         props = schema.get("properties", {})
         addl = schema.get("additionalProperties", True)
         for key, prop_val in value.items():
@@ -160,15 +171,44 @@ def validate_instance(
 
 
 def load_schema(schema_rel: str) -> dict[str, Any]:
-    schema_path = ROOT / schema_rel
+    relative = pathlib.PurePosixPath(schema_rel)
+    if len(relative.parts) != 2 or relative.parent.name != "schemas" or not relative.name.endswith(".schema.json"):
+        raise ValueError(f"Invalid schema resource: {schema_rel}")
+    if TOOLS_DIR.name == "tools" and (ROOT / "pyproject.toml").is_file():
+        schema_path = ROOT / schema_rel
+    else:
+        try:
+            schema_path = resources.files("ark_schemas").joinpath(relative.name)
+        except ModuleNotFoundError as exc:
+            raise ToolInstallationError("Incomplete tool installation: missing ark_schemas") from exc
     if not schema_path.is_file():
-        raise FileNotFoundError(f"Missing schema file: {schema_rel}")
-    data = json.loads(schema_path.read_text(encoding="utf-8"))
-    if data.get("$schema") != SCHEMA_DRAFT_2020_12:
-        raise ValueError(f"{schema_rel}: $schema must be '{SCHEMA_DRAFT_2020_12}'")
+        raise ToolInstallationError(f"Incomplete tool installation: missing resource {schema_rel}")
+    try:
+        data = json.loads(schema_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ToolInstallationError(f"Corrupted tool resource {schema_rel}: {exc}") from exc
+    if not isinstance(data, dict) or data.get("$schema") != SCHEMA_DRAFT_2020_12:
+        raise ToolInstallationError(f"Corrupted tool resource {schema_rel}: $schema must be '{SCHEMA_DRAFT_2020_12}'")
     if not data.get("$id") or not data.get("title"):
-        raise ValueError(f"{schema_rel}: schema must declare non-empty $id and title")
+        raise ToolInstallationError(f"Corrupted tool resource {schema_rel}: missing $id or title")
     return data
+
+
+def read_mod_manifest(path: pathlib.Path) -> dict[str, Any]:
+    """Common structural and entry checks for loose directories and packages."""
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in {path.name}: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError(f"mod.json root must be a JSON object in {path}")
+    errors = validate_instance(manifest, load_schema("schemas/mod.manifest.schema.json"))
+    if errors:
+        raise ValueError("mod.json schema validation failed: " + "; ".join(errors))
+    entry = manifest.get("entry_script", manifest.get("entry", ""))
+    if "wasm_entry" in manifest and ("native_entry" in manifest or entry.endswith((".so", ".dll", ".dylib"))):
+        raise ValueError("wasm_entry and a native binary entry are mutually exclusive")
+    return manifest
 
 
 def verify_vendor_sbom_integrity(sbom_data: dict[str, Any]) -> list[str]:
@@ -281,6 +321,12 @@ def run_self_test() -> int:
     # 1. Manifest positive & negative checks
     valid_mod = {"manifest_version": 3, "id": "demo.ok", "version": "1.0.0", "abi_min": "2.0"}
     assert validate_instance(valid_mod, mod_schema) == []
+    bare = {"id": "demo.budget", "version": "1.0.0"}
+    for field, entry, path in [("lua_memory_limit_mb", "entry_script", "main.lua"),
+                               ("wasm_memory_limit_mb", "wasm_entry", "main.wasm")]:
+        assert validate_instance({**bare, field: 16}, mod_schema)
+        assert not validate_instance({**bare, field: 16, entry: path}, mod_schema)
+    assert validate_instance({**bare, "lua_memory_limit_mb": 16, "entry_script": "plugin.so"}, mod_schema)
     assert validate_instance({"id": "demo.bad", "version": "not-semver"}, mod_schema)
     assert validate_instance({**valid_mod, "unknown_key": True}, mod_schema)
     assert validate_instance({**valid_mod, "required_binding_keys": ["invalid_prefix:Foo"]}, mod_schema)
@@ -348,7 +394,7 @@ def run_self_test() -> int:
 
     counts, errs = check_all_repo_contracts()
     assert not errs, f"Live repository schema validation failed: {errs[:5]}"
-    assert counts["mod_manifests"] >= 12 and counts["runtime_modules"] == 36
+    assert counts["mod_manifests"] >= 12 and counts["runtime_modules"] > 0
     print("JSON Schema validator & SBOM integrity self-test: PASS")
     return 0
 

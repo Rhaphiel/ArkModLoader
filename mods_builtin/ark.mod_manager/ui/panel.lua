@@ -203,7 +203,7 @@ function M.open_panel(skip_intro_anim, initial_scroll, host_root_override)
         local pending_perms = m.pending_permissions or {}
         local needs_consent = (m.awaiting_consent == true) or
                               ((not m.enabled) and type(pending_perms) == "table" and #pending_perms > 0)
-        local target_en          = not m.enabled
+        local target_en          = m.quarantined or not m.enabled
         local confirming_consent = (state.pending_consent_id == mod_id)
         local is_primary_tog     = (not m.enabled) or m.quarantined or needs_consent
         local toggle_txt = m.incompatible_api and "不兼容"
@@ -219,7 +219,7 @@ function M.open_panel(skip_intro_anim, initial_scroll, host_root_override)
         local function grant_and_enable()
             local ok, err = ark.manager.grant_permissions(mod_id, nil, false)
             if ok then ok, err = ark.manager.set_enabled(mod_id, true) end
-            state.status_text = ok and (mod_name .. " 已授权并启用")
+            state.status_text = ok and (mod_name .. (m.is_native and " 已授权，重启后生效" or " 已授权并启用"))
                 or ("授权启用 " .. mod_name .. " 失败" .. (err and (" · " .. err) or ""))
         end
 
@@ -265,8 +265,10 @@ function M.open_panel(skip_intro_anim, initial_scroll, host_root_override)
                 return
             end
             state.pending_consent_id = nil
-            local ok, err = ark.manager.set_enabled(mod_id, m.quarantined and true or target_en)
-            if ok and target_en and m.risk_warning and type(m.risk_reason) == "string" and m.risk_reason ~= "" then
+            local ok, err = ark.manager.set_enabled(mod_id, target_en)
+            if ok and m.is_native then
+                state.status_text = mod_name .. " 设置已保存，重启后生效"
+            elseif ok and target_en and m.risk_warning and type(m.risk_reason) == "string" and m.risk_reason ~= "" then
                 state.status_text = "风险提醒: " .. m.risk_reason
             else
                 state.status_text = ok
@@ -662,11 +664,13 @@ function M.open_panel(skip_intro_anim, initial_scroll, host_root_override)
             state.status_text = res.safe_mode_exit_scheduled
                 and "当前仍处于安全模式，请重启游戏以完成退出并加载 Mod"
                 or "当前处于安全模式，用户 Mod 已暂停；请先退出安全模式并重启"
+        elseif res and res.requires_restart then
+            state.status_text = "需要重启后才能完成热重载"
         elseif res then
             state.status_text = string.format("热重载完成：已加载 %d/%d（隔离 %d）",
                 res.loaded or 0, res.discovered or 0, res.quarantined or 0)
         else
-            state.status_text = "热重载完成"
+            state.status_text = "未收到重载结果"
         end
         common.update_entry_badge()
         M.rebuild_panel(true)

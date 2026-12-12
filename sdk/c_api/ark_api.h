@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 #define ARK_API_VERSION_MAJOR 2u
-#define ARK_API_VERSION_MINOR 1u
+#define ARK_API_VERSION_MINOR 2u
 #define ARK_API_MAKE_VERSION(major, minor) ((((uint32_t)(major)) << 16) | ((uint32_t)(minor) & 0xFFFFu))
 #define ARK_API_VERSION_MAJOR_OF(packed) (((uint32_t)(packed)) >> 16)
 #define ARK_API_VERSION_MINOR_OF(packed) ((uint32_t)(packed) & 0xFFFFu)
@@ -41,9 +41,11 @@ typedef struct ArkVCallFrame {
     uint64_t return_fpr[4];
 } ArkVCallFrame;
 
-#define ARK_SHADOW_VTABLE_API_VERSION 0x00010001u
+#define ARK_SHADOW_VTABLE_API_VERSION 0x00010002u
 
 typedef ArkEventResult (*ArkVCallCallback)(ArkVCallFrame* frame, void* user_data);
+typedef void (*ArkVCallProceedFn)(ArkVCallFrame* frame, void* proceed_ctx);
+typedef void (*ArkVCallAroundCallback)(ArkVCallFrame* frame, ArkVCallProceedFn proceed, void* proceed_ctx, void* user_data);
 
 typedef struct ArkShadowVTableAPI {
     uint32_t api_version;
@@ -53,6 +55,8 @@ typedef struct ArkShadowVTableAPI {
     uint64_t (*hook_class_vslot)(const ArkModContext* ctx, uint64_t node, const char* class_name, const char* slot_name, int32_t priority, ArkVCallCallback callback, void* user_data);
     bool (*unhook)(const ArkModContext* ctx, uint64_t handle);
     uintptr_t (*canonical_vtable_of)(const void* instance);
+    uint64_t (*hook_instance_vslot_around)(const ArkModContext* ctx, uint64_t node, const char* class_name, const char* slot_name, int32_t priority, ArkVCallAroundCallback callback, void* user_data);
+    uint64_t (*hook_class_vslot_around)(const ArkModContext* ctx, uint64_t node, const char* class_name, const char* slot_name, int32_t priority, ArkVCallAroundCallback callback, void* user_data);
 } ArkShadowVTableAPI;
 
 typedef enum ArkLogLevel {

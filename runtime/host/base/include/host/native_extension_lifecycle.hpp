@@ -116,7 +116,9 @@ struct NativeExtensionPreflightResult {
     if (!core::ModManifest::is_abi_compatible(reported_min_abi, provided_abi)) {
         out_error = "Native extension '" + manifest.id + "' requires incompatible ABI " +
                     std::to_string(reported_min_abi >> 16) + "." +
-                    std::to_string(reported_min_abi & 0xFFFFu);
+                    std::to_string(reported_min_abi & 0xFFFFu) +
+                    " (host ABI " + std::to_string(provided_abi >> 16) + "." +
+                    std::to_string(provided_abi & 0xFFFFu) + ")";
         return false;
     }
     if (manifest.abi_min_packed.has_value() && reported_min_abi > *manifest.abi_min_packed) {

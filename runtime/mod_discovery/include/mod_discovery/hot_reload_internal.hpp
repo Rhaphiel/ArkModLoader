@@ -28,8 +28,5 @@ bool paths_refer_to_same_dir(const std::filesystem::path& a, const std::filesyst
 PersistenceResult io_failure(std::string message);
 std::string format_utc_stamp_compact();
 std::string format_utc_iso8601();
-bool copy_file_atomic(const std::filesystem::path& src,
-                      const std::filesystem::path& dst,
-                      std::string& out_error);
 
 } // namespace ark::runtime::hot_reload_detail

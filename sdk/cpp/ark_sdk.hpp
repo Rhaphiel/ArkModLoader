@@ -53,7 +53,8 @@ template <>
 struct ApiTraits<ArkHostLifecycleAPI> {
     static constexpr const char* kModId = ARK_HOST_LIFECYCLE_API_MOD_ID;
     static constexpr const char* kName = ARK_HOST_LIFECYCLE_API_NAME;
-    static constexpr uint32_t kMinVersion = ARK_HOST_LIFECYCLE_API_VERSION;
+    static constexpr uint32_t kMinVersion = 0x00010000u;
+    static constexpr size_t kMinSize = offsetof(ArkHostLifecycleAPI, subscribe_scene_init);
 };
 
 template <>
@@ -117,6 +118,7 @@ struct ApiTraits<ArkShadowVTableAPI> {
     static constexpr const char* kModId = "ark";
     static constexpr const char* kName = "shadow_vtable";
     static constexpr uint32_t kMinVersion = 0x00010000u;
+    static constexpr size_t kMinSize = offsetof(ArkShadowVTableAPI, canonical_vtable_of);
 };
 
 template <>
@@ -141,10 +143,14 @@ template <typename Table>
                                              uint32_t min_version) noexcept {
     if (!host || !host->import_mod_api || !owner_mod_id || !api_name) return nullptr;
     ArkModApiExport exp{};
-    if (!host->import_mod_api(owner_mod_id, api_name, min_version, &exp) ||
-        !exp.api_table || exp.struct_size < sizeof(Table)) {
+    if (!host->import_mod_api(owner_mod_id, api_name, min_version, &exp) || !exp.api_table) {
         return nullptr;
     }
+    size_t minimum = sizeof(Table);
+    if constexpr (requires { ApiTraits<Table>::kMinSize; }) {
+        if (min_version <= ApiTraits<Table>::kMinVersion) minimum = ApiTraits<Table>::kMinSize;
+    }
+    if (exp.struct_size < minimum) return nullptr;
     return static_cast<const Table*>(exp.api_table);
 }
 
@@ -318,21 +324,24 @@ class ScopedSceneEnterSub {
 public:
     ScopedSceneEnterSub() = default;
     ScopedSceneEnterSub(const ArkModContext* ctx, const ArkHostLifecycleAPI* lc, uint64_t handle) noexcept
-        : ctx_(ctx), lc_(lc), handle_(handle) {}
+        : ScopedSceneEnterSub(ctx, lc ? lc->unsubscribe_scene_enter : nullptr, handle) {}
+    ScopedSceneEnterSub(const ArkModContext* ctx, decltype(ArkHostLifecycleAPI::unsubscribe_scene_enter) unsubscribe,
+                        uint64_t handle) noexcept
+        : ctx_(ctx), unsubscribe_(unsubscribe), handle_(handle) {}
 
     ScopedSceneEnterSub(const ScopedSceneEnterSub&) = delete;
     ScopedSceneEnterSub& operator=(const ScopedSceneEnterSub&) = delete;
 
     ScopedSceneEnterSub(ScopedSceneEnterSub&& other) noexcept
         : ctx_(std::exchange(other.ctx_, nullptr)),
-          lc_(std::exchange(other.lc_, nullptr)),
+          unsubscribe_(std::exchange(other.unsubscribe_, nullptr)),
           handle_(std::exchange(other.handle_, 0)) {}
 
     ScopedSceneEnterSub& operator=(ScopedSceneEnterSub&& other) noexcept {
         if (this != &other) {
             reset();
             ctx_ = std::exchange(other.ctx_, nullptr);
-            lc_ = std::exchange(other.lc_, nullptr);
+            unsubscribe_ = std::exchange(other.unsubscribe_, nullptr);
             handle_ = std::exchange(other.handle_, 0);
         }
         return *this;
@@ -344,17 +353,17 @@ public:
     explicit operator bool() const noexcept { return handle_ != 0; }
 
     void reset() noexcept {
-        if (handle_ != 0 && ctx_ && lc_ && lc_->unsubscribe_scene_enter) {
-            lc_->unsubscribe_scene_enter(ctx_, handle_);
+        if (handle_ != 0 && ctx_ && unsubscribe_) {
+            unsubscribe_(ctx_, handle_);
         }
         ctx_ = nullptr;
-        lc_ = nullptr;
+        unsubscribe_ = nullptr;
         handle_ = 0;
     }
 
 private:
     const ArkModContext* ctx_ = nullptr;
-    const ArkHostLifecycleAPI* lc_ = nullptr;
+    decltype(ArkHostLifecycleAPI::unsubscribe_scene_enter) unsubscribe_ = nullptr;
     uint64_t handle_ = 0;
 };
 
@@ -1062,6 +1071,13 @@ public:
         if (!ctx_ || !lifecycle_ || !lifecycle_->subscribe_scene_enter || !cb) return {};
         const uint64_t h = lifecycle_->subscribe_scene_enter(ctx_, cb, user_data);
         return h ? ScopedSceneEnterSub(ctx_, lifecycle_, h) : ScopedSceneEnterSub{};
+    }
+
+    [[nodiscard]] ScopedSceneEnterSub on_scene_init(ArkSceneCallback cb, void* user_data) const noexcept {
+        if (!ctx_ || !cb || !ARK_API_HAS_FIELD(lifecycle_, ArkHostLifecycleAPI, unsubscribe_scene_init) ||
+            !lifecycle_->subscribe_scene_init) return {};
+        const auto handle = lifecycle_->subscribe_scene_init(ctx_, cb, user_data);
+        return {ctx_, lifecycle_->unsubscribe_scene_init, handle};
     }
 
     [[nodiscard]] ScopedSceneExitSub on_scene_exit(ArkSceneCallback cb, void* user_data) const noexcept {

@@ -23,13 +23,10 @@ namespace ark::android {
 namespace {
 
 JavaVM* g_bridge_vm = nullptr;
-std::atomic<runtime::PlatformBridgeService*> g_bridge_service{nullptr};
 std::string g_bridge_staging_root;
 jclass g_platform_bridge_cls = nullptr;
 
 static void JNICALL ark_jni_on_dialog_result(JNIEnv* env, jclass /*cls*/, jlong req_id, jint accepted, jstring text) {
-    auto* bridge = g_bridge_service.load(std::memory_order_acquire);
-    if (!bridge) return;
     std::string str;
     if (text && env) {
         if (const char* utf = env->GetStringUTFChars(text, nullptr)) {
@@ -37,13 +34,13 @@ static void JNICALL ark_jni_on_dialog_result(JNIEnv* env, jclass /*cls*/, jlong 
             env->ReleaseStringUTFChars(text, utf);
         }
     }
+    auto bridge = runtime::PlatformBridgeService::acquire_callback_target();
+    if (!bridge) return;
     bridge->post_dialog_result(static_cast<uint64_t>(req_id), accepted != 0, std::move(str));
 }
 
 static void JNICALL ark_jni_on_picker_result(JNIEnv* env, jclass /*cls*/, jlong req_id, jint ok,
                                              jstring staged_path, jstring error) {
-    auto* bridge = g_bridge_service.load(std::memory_order_acquire);
-    if (!bridge) return;
     std::string path_str, err_str;
     if (staged_path && env) {
         if (const char* utf = env->GetStringUTFChars(staged_path, nullptr)) {
@@ -57,14 +54,14 @@ static void JNICALL ark_jni_on_picker_result(JNIEnv* env, jclass /*cls*/, jlong 
             env->ReleaseStringUTFChars(error, utf);
         }
     }
+    auto bridge = runtime::PlatformBridgeService::acquire_callback_target();
+    if (!bridge) return;
     bridge->post_picker_result(static_cast<uint64_t>(req_id), ok != 0,
                                std::move(path_str), std::move(err_str));
 }
 
 static void JNICALL ark_jni_on_image_result(JNIEnv* env, jclass /*cls*/, jlong req_id, jint ok,
                                             jint width, jint height, jlong bytes, jstring error) {
-    auto* bridge = g_bridge_service.load(std::memory_order_acquire);
-    if (!bridge) return;
     runtime::ImageProcessResult res;
     res.ok = (ok != 0);
     res.width = static_cast<int32_t>(width);
@@ -76,13 +73,13 @@ static void JNICALL ark_jni_on_image_result(JNIEnv* env, jclass /*cls*/, jlong r
             env->ReleaseStringUTFChars(error, utf);
         }
     }
+    auto bridge = runtime::PlatformBridgeService::acquire_callback_target();
+    if (!bridge) return;
     bridge->post_image_result(static_cast<uint64_t>(req_id), std::move(res));
 }
 
 static jboolean JNICALL ark_jni_on_key_event(JNIEnv* env, jclass /*cls*/, jint key_code,
                                              jstring key_name, jint action, jint meta_state) {
-    auto* bridge = g_bridge_service.load(std::memory_order_acquire);
-    if (!bridge) return JNI_FALSE;
     runtime::PlatformKeyEvent ev;
     ev.key_code = static_cast<int32_t>(key_code);
     ev.action = static_cast<int32_t>(action);
@@ -95,13 +92,16 @@ static jboolean JNICALL ark_jni_on_key_event(JNIEnv* env, jclass /*cls*/, jint k
             env->ReleaseStringUTFChars(key_name, utf);
         }
     }
-    return bridge->dispatch_native_key_event(ev) ? JNI_TRUE : JNI_FALSE;
+    try {
+        return runtime::PlatformBridgeService::dispatch_native_key_event(ev) ? JNI_TRUE : JNI_FALSE;
+    } catch (...) {
+        // A failed listener must not unwind through the JNI boundary.
+        return JNI_FALSE;
+    }
 }
 
 static void JNICALL ark_jni_on_update_progress(JNIEnv* env, jclass /*cls*/, jlong req_id,
                                                jint percent, jstring stage) {
-    auto* bridge = g_bridge_service.load(std::memory_order_acquire);
-    if (!bridge) return;
     std::string stage_str;
     if (stage && env) {
         if (const char* utf = env->GetStringUTFChars(stage, nullptr)) {
@@ -109,6 +109,8 @@ static void JNICALL ark_jni_on_update_progress(JNIEnv* env, jclass /*cls*/, jlon
             env->ReleaseStringUTFChars(stage, utf);
         }
     }
+    auto bridge = runtime::PlatformBridgeService::acquire_callback_target();
+    if (!bridge) return;
     bridge->post_update_progress(static_cast<uint64_t>(req_id),
                                  percent > 0 ? static_cast<uint32_t>(percent) : 0u,
                                  std::move(stage_str));
@@ -116,8 +118,6 @@ static void JNICALL ark_jni_on_update_progress(JNIEnv* env, jclass /*cls*/, jlon
 
 static void JNICALL ark_jni_on_update_result(JNIEnv* env, jclass /*cls*/, jlong req_id,
                                              jint ok, jstring output_path, jstring message) {
-    auto* bridge = g_bridge_service.load(std::memory_order_acquire);
-    if (!bridge) return;
     std::string path_str, msg_str;
     if (output_path && env) {
         if (const char* utf = env->GetStringUTFChars(output_path, nullptr)) {
@@ -131,6 +131,8 @@ static void JNICALL ark_jni_on_update_result(JNIEnv* env, jclass /*cls*/, jlong 
             env->ReleaseStringUTFChars(message, utf);
         }
     }
+    auto bridge = runtime::PlatformBridgeService::acquire_callback_target();
+    if (!bridge) return;
     bridge->post_update_result(static_cast<uint64_t>(req_id), ok != 0,
                                std::move(path_str), std::move(msg_str));
 }
@@ -255,7 +257,6 @@ void try_bind_platform_bridge_jni(JavaVM* vm,
                                   core::ILogger* logger) {
     if (!vm) return;
     g_bridge_vm = vm;
-    g_bridge_service.store(&bridge, std::memory_order_release);
     g_bridge_staging_root = std::move(staging_root);
 
     JNIEnv* env = nullptr;

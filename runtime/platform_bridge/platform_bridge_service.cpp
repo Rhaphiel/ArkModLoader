@@ -31,6 +31,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
+// OS callbacks can outlive a host. Never reuse request numbers on a fresh bridge.
 uint64_t next_platform_bridge_seq() noexcept {
     static std::atomic<uint64_t> seq{1};
     return seq.fetch_add(1, std::memory_order_relaxed);
@@ -665,19 +666,51 @@ ImageProcessResult render_placeholder_cover_host(const PlaceholderCoverSpec& spe
     return res;
 }
 
+PlatformBridgeService::UpdateResult build_portable_update(
+    const std::string& spec_json, const PlatformBridgeService::UpdateProgress& progress) {
+    auto parsed = core::json::parse(spec_json);
+    if (!parsed || !parsed->is_obj()) {
+        return {false, {}, "Invalid repackage spec JSON"};
+    }
+    const auto* mode_v = parsed->find("mode");
+    const std::string mode = mode_v ? mode_v->as_str() : "";
+    if (mode == "ios_ipa") {
+        data::IosIpaRepackageRequest req;
+        if (const auto* v = parsed->find("source_path")) req.bundle_dir = v->as_str();
+        if (const auto* v = parsed->find("app_dir_name")) req.app_dir_name = v->as_str();
+        if (const auto* v = parsed->find("executable_name")) req.executable_name = v->as_str();
+        if (const auto* v = parsed->find("output_path")) req.output_ipa_path = v->as_str();
+        if (const auto* rep = parsed->find("replacements"); rep && rep->is_arr()) {
+            for (const auto& item : *rep->as_arr()) {
+                if (!item.is_obj()) continue;
+                const auto* ap = item.find("arc_path");
+                const auto* sp = item.find("src_path");
+                if (ap && sp && !ap->as_str().empty() && !sp->as_str().empty()) {
+                    req.replacements[ap->as_str()] = sp->as_str();
+                }
+            }
+        }
+        const auto result = data::repackage_ios_app_bundle_to_ipa(req, progress);
+        return {result.ok, result.output_path, result.ok ? "Unsigned IPA generated" : result.error};
+    }
+    return {false, {}, "Native package updater bridge unavailable on this host"};
+}
+
 } // namespace
 
 PlatformBridgeService::PlatformBridgeService(std::string store_root,
                                              std::string staging_root,
                                              core::ILogger* logger,
                                              MainThreadDispatcher* main_thread,
-                                             std::string data_root)
+                                             std::string data_root,
+                                             UpdateBuilder build_update)
     : store_root_(std::move(store_root)),
       staging_root_(std::move(staging_root)),
       data_root_(std::move(data_root)),
       logger_(logger),
       dispatcher_owner_("ark:platform_bridge#" + std::to_string(next_platform_bridge_seq())),
-      alive_(std::make_shared<std::atomic<bool>>(true)) {
+      alive_(std::make_shared<std::atomic<bool>>(true)),
+      build_update_(build_update ? std::move(build_update) : build_portable_update) {
     if (main_thread) {
         dispatcher_.store(main_thread, std::memory_order_release);
     } else {
@@ -714,11 +747,36 @@ PlatformBridgeService::PlatformBridgeService(std::string store_root,
 }
 
 PlatformBridgeService::~PlatformBridgeService() {
-    alive_->store(false, std::memory_order_release);
+    shutdown();
+}
+
+void PlatformBridgeService::shutdown() {
+    if (!alive_->exchange(false, std::memory_order_acq_rel)) return;
+    callback_guard_.reset();
+    active_guard_.reset();
+    std::vector<std::future<void>> workers;
+    decltype(pending_dialogs_) dialogs;
+    decltype(pending_pickers_) pickers;
+    decltype(pending_images_) images;
+    decltype(pending_updates_) updates;
+    {
+        std::lock_guard lock(mutex_);
+        workers.swap(update_workers_);
+        dialogs.swap(pending_dialogs_);
+        pickers.swap(pending_pickers_);
+        images.swap(pending_images_);
+        updates.swap(pending_updates_);
+    }
+    // Release captured script references on the main thread, outside mutex_.
+    dialogs.clear();
+    pickers.clear();
+    images.clear();
+    updates.clear();
+    // A worker may still be posting its final result. Never wait under mutex_.
+    for (auto& worker : workers) worker.wait();
     if (auto* d = active_dispatcher()) {
         d->cancel_for_owner(dispatcher_owner_);
     }
-    active_guard_.reset();
 }
 
 void PlatformBridgeService::bind_main_thread(MainThreadDispatcher* main_thread) {
@@ -745,6 +803,8 @@ void PlatformBridgeService::log(ArkLogLevel level, std::string_view msg) const {
 }
 
 void PlatformBridgeService::bind_jni_dispatch(JniDispatch dispatch) {
+    if (!alive_->load(std::memory_order_acquire)) return;
+    callback_guard_.bind(this);
     bool bt = false, bb = false, bk = false;
     bool has_key_handler = false;
     std::function<void(bool, bool, bool)> block_fn;
@@ -766,6 +826,7 @@ void PlatformBridgeService::bind_jni_dispatch(JniDispatch dispatch) {
 }
 
 bool PlatformBridgeService::export_to_mod_bus(core::ModBus& bus) {
+    if (!alive_->load(std::memory_order_acquire)) return false;
     active_guard_.bind(this);
     return idl::export_api(bus, c_api_);
 }
@@ -1099,6 +1160,17 @@ uint32_t PlatformBridgeService::store_gc(std::string_view ns, std::string_view i
     return removed;
 }
 
+template <class Requests, class Callback>
+uint64_t PlatformBridgeService::begin_request_locked(Requests& requests, std::string& owner, Callback& callback) {
+    if (!alive_->load(std::memory_order_acquire)) return 0;
+    const auto id = next_platform_bridge_seq();
+    if (!callback) return id;
+    auto slot = active_dispatcher()->reserve_completion();
+    if (!slot) return 0;
+    requests.emplace(id, typename Requests::mapped_type{std::move(owner), std::move(callback), std::move(slot)});
+    return id;
+}
+
 uint64_t PlatformBridgeService::show_alert(std::string owner_mod_id,
                                            const std::string& title,
                                            const std::string& message,
@@ -1108,8 +1180,8 @@ uint64_t PlatformBridgeService::show_alert(std::string owner_mod_id,
     std::function<void(uint64_t, const std::string&, const std::string&, const std::string&)> fn;
     {
         std::lock_guard lock(mutex_);
-        req_id = next_req_id_++;
-        if (cb) pending_dialogs_[req_id] = PendingDialog{std::move(owner_mod_id), std::move(cb)};
+        req_id = begin_request_locked(pending_dialogs_, owner_mod_id, cb);
+        if (!req_id) return 0;
         fn = jni_.show_alert;
     }
     if (fn) {
@@ -1130,8 +1202,8 @@ uint64_t PlatformBridgeService::show_confirm(std::string owner_mod_id,
     std::function<void(uint64_t, const std::string&, const std::string&, const std::string&, const std::string&)> fn;
     {
         std::lock_guard lock(mutex_);
-        req_id = next_req_id_++;
-        if (cb) pending_dialogs_[req_id] = PendingDialog{std::move(owner_mod_id), std::move(cb)};
+        req_id = begin_request_locked(pending_dialogs_, owner_mod_id, cb);
+        if (!req_id) return 0;
         fn = jni_.show_confirm;
     }
     if (fn) {
@@ -1153,8 +1225,8 @@ uint64_t PlatformBridgeService::show_text_input(std::string owner_mod_id,
     std::function<void(uint64_t, const std::string&, const std::string&, const std::string&, const std::string&, const std::string&)> fn;
     {
         std::lock_guard lock(mutex_);
-        req_id = next_req_id_++;
-        if (cb) pending_dialogs_[req_id] = PendingDialog{std::move(owner_mod_id), std::move(cb)};
+        req_id = begin_request_locked(pending_dialogs_, owner_mod_id, cb);
+        if (!req_id) return 0;
         fn = jni_.show_text_input;
     }
     if (fn) {
@@ -1190,8 +1262,8 @@ uint64_t PlatformBridgeService::show_form(std::string owner_mod_id,
     std::function<void(uint64_t, const std::string&, const std::string&, const std::string&, const std::string&, const std::string&)> fn;
     {
         std::lock_guard lock(mutex_);
-        req_id = next_req_id_++;
-        if (cb) pending_dialogs_[req_id] = PendingDialog{std::move(owner_mod_id), std::move(cb)};
+        req_id = begin_request_locked(pending_dialogs_, owner_mod_id, cb);
+        if (!req_id) return 0;
         fn = jni_.show_form;
     }
     if (fn) {
@@ -1207,8 +1279,8 @@ uint64_t PlatformBridgeService::pick_directory(std::string owner_mod_id, PickerC
     std::function<void(uint64_t)> fn;
     {
         std::lock_guard lock(mutex_);
-        req_id = next_req_id_++;
-        if (cb) pending_pickers_[req_id] = PendingPicker{std::move(owner_mod_id), std::move(cb)};
+        req_id = begin_request_locked(pending_pickers_, owner_mod_id, cb);
+        if (!req_id) return 0;
         fn = jni_.pick_directory;
     }
     if (fn) {
@@ -1226,8 +1298,8 @@ uint64_t PlatformBridgeService::pick_file(std::string owner_mod_id,
     std::function<void(uint64_t, const std::string&)> fn;
     {
         std::lock_guard lock(mutex_);
-        req_id = next_req_id_++;
-        if (cb) pending_pickers_[req_id] = PendingPicker{std::move(owner_mod_id), std::move(cb)};
+        req_id = begin_request_locked(pending_pickers_, owner_mod_id, cb);
+        if (!req_id) return 0;
         fn = jni_.pick_file;
     }
     if (fn) {
@@ -1238,79 +1310,55 @@ uint64_t PlatformBridgeService::pick_file(std::string owner_mod_id,
     return req_id;
 }
 
-void PlatformBridgeService::post_dialog_result(uint64_t req_id, bool accepted, std::string text) {
-    std::string owner = dispatcher_owner_;
+template <class Requests>
+void PlatformBridgeService::post_terminal(Requests& requests, CompletedEvent event) {
+    const auto id = event.req_id;
+    std::string owner;
+    MainThreadDispatcher::CompletionSlot slot;
     {
         std::lock_guard lock(mutex_);
-        if (auto it = pending_dialogs_.find(req_id);
-            it != pending_dialogs_.end() && !it->second.owner_mod_id.empty()) {
-            owner = it->second.owner_mod_id;
-        }
+        auto it = requests.find(id);
+        if (it == requests.end() || !it->second.completion) return;
+        owner = it->second.owner_mod_id.empty() ? dispatcher_owner_ : it->second.owner_mod_id;
+        slot = std::move(it->second.completion); // Ignore duplicate terminal events.
     }
-    auto* d = active_dispatcher();
-    if (!d) return;
+    auto* dispatcher = active_dispatcher();
+    if (!dispatcher || !dispatcher->post_completion(std::move(slot),
+            [this, alive = alive_, event = std::move(event)] {
+                if (alive->load(std::memory_order_acquire)) deliver_completed_event(event);
+            }, owner)) {
+        // Destroy any captured callback after releasing the service lock.
+        typename Requests::node_type rejected;
+        std::lock_guard lock(mutex_);
+        rejected = requests.extract(id);
+    }
+}
+
+void PlatformBridgeService::post_dialog_result(uint64_t req_id, bool accepted, std::string text) {
     CompletedEvent ev;
     ev.kind = CompletedEvent::Kind::Dialog;
     ev.req_id = req_id;
     ev.ok_or_accepted = accepted;
     ev.text_or_path = std::move(text);
-    auto alive = alive_;
-    (void)d->post(
-        [this, alive = std::move(alive), ev = std::move(ev)]() {
-            if (!alive->load(std::memory_order_acquire)) return;
-            deliver_completed_event(ev);
-        },
-        owner);
+    post_terminal(pending_dialogs_, std::move(ev));
 }
 
 void PlatformBridgeService::post_picker_result(uint64_t req_id, bool ok, std::string staged_path, std::string error) {
-    std::string owner = dispatcher_owner_;
-    {
-        std::lock_guard lock(mutex_);
-        if (auto it = pending_pickers_.find(req_id);
-            it != pending_pickers_.end() && !it->second.owner_mod_id.empty()) {
-            owner = it->second.owner_mod_id;
-        }
-    }
-    auto* d = active_dispatcher();
-    if (!d) return;
     CompletedEvent ev;
     ev.kind = CompletedEvent::Kind::Picker;
     ev.req_id = req_id;
     ev.ok_or_accepted = ok;
     ev.text_or_path = std::move(staged_path);
     ev.error = std::move(error);
-    auto alive = alive_;
-    (void)d->post(
-        [this, alive = std::move(alive), ev = std::move(ev)]() {
-            if (!alive->load(std::memory_order_acquire)) return;
-            deliver_completed_event(ev);
-        },
-        owner);
+    post_terminal(pending_pickers_, std::move(ev));
 }
 
 void PlatformBridgeService::post_image_result(uint64_t req_id, ImageProcessResult result) {
-    std::string owner = dispatcher_owner_;
-    {
-        std::lock_guard lock(mutex_);
-        if (auto it = pending_images_.find(req_id);
-            it != pending_images_.end() && !it->second.owner_mod_id.empty()) {
-            owner = it->second.owner_mod_id;
-        }
-    }
-    auto* d = active_dispatcher();
-    if (!d) return;
     CompletedEvent ev;
     ev.kind = CompletedEvent::Kind::Image;
     ev.req_id = req_id;
     ev.image_result = std::move(result);
-    auto alive = alive_;
-    (void)d->post(
-        [this, alive = std::move(alive), ev = std::move(ev)]() {
-            if (!alive->load(std::memory_order_acquire)) return;
-            deliver_completed_event(ev);
-        },
-        owner);
+    post_terminal(pending_images_, std::move(ev));
 }
 
 bool PlatformBridgeService::show_toast(const std::string& message, bool long_duration) {
@@ -1335,8 +1383,8 @@ uint64_t PlatformBridgeService::process_image(std::string owner_mod_id,
     std::function<void(uint64_t, const std::string&)> fn;
     {
         std::lock_guard lock(mutex_);
-        req_id = next_req_id_++;
-        if (cb) pending_images_[req_id] = PendingImage{std::move(owner_mod_id), std::move(cb)};
+        req_id = begin_request_locked(pending_images_, owner_mod_id, cb);
+        if (!req_id) return 0;
         fn = jni_.process_image;
     }
     if (fn) {
@@ -1366,8 +1414,8 @@ uint64_t PlatformBridgeService::render_placeholder_cover(std::string owner_mod_i
     std::function<void(uint64_t, const std::string&)> fn;
     {
         std::lock_guard lock(mutex_);
-        req_id = next_req_id_++;
-        if (cb) pending_images_[req_id] = PendingImage{std::move(owner_mod_id), std::move(cb)};
+        req_id = begin_request_locked(pending_images_, owner_mod_id, cb);
+        if (!req_id) return 0;
         fn = jni_.render_placeholder_cover;
     }
     if (fn) {
@@ -1422,12 +1470,41 @@ void PlatformBridgeService::set_key_event_handler(KeyEventHandler handler) {
 
 bool PlatformBridgeService::dispatch_native_key_event(const PlatformKeyEvent& ev) {
     if (is_protected_system_key(ev.key_code)) return false;
+    // Android calls from the window thread. Only the GL thread may enter Lua.
+    using KeyTask = std::packaged_task<bool()>;
+    std::shared_ptr<KeyTask> pending;
     KeyEventHandler handler;
     {
-        std::lock_guard lock(mutex_);
-        handler = key_event_handler_;
+        auto target = acquire_callback_target();
+        if (!target) return false;
+        auto* dispatcher = target->active_dispatcher();
+        if (!dispatcher || !dispatcher->has_main_thread()) return false;
+        if (dispatcher->is_main_thread()) {
+            std::lock_guard lock(target->mutex_);
+            handler = target->key_event_handler_;
+        } else {
+            pending = std::make_shared<KeyTask>([ev, alive = target->alive_] {
+                KeyEventHandler current;
+                {
+                    auto bound = acquire_callback_target();
+                    if (!bound || bound->alive_ != alive) return false;
+                    std::lock_guard lock(bound->mutex_);
+                    current = bound->key_event_handler_;
+                }
+                return current && current(ev);
+            });
+            const auto id = dispatcher->post([weak = std::weak_ptr<KeyTask>(pending)] {
+                if (auto task = weak.lock()) (*task)();
+            }, target->dispatcher_owner_);
+            if (!id) return false;
+        }
     }
-    return handler ? handler(ev) : false;
+    if (!pending) return handler && handler(ev);
+
+    // Never hold the service slot while waiting. An expired key must not run on a later frame.
+    auto result = pending->get_future();
+    if (result.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) return false;
+    return result.get();
 }
 
 void PlatformBridgeService::deliver_completed_event(const CompletedEvent& ev) {
@@ -1491,10 +1568,9 @@ void PlatformBridgeService::post_update_progress(uint64_t req_id, uint32_t perce
     std::string owner = dispatcher_owner_;
     {
         std::lock_guard lock(mutex_);
-        if (auto it = pending_updates_.find(req_id);
-            it != pending_updates_.end() && !it->second.owner_mod_id.empty()) {
-            owner = it->second.owner_mod_id;
-        }
+        const auto it = pending_updates_.find(req_id);
+        if (it == pending_updates_.end() || !it->second.completion) return;
+        if (!it->second.owner_mod_id.empty()) owner = it->second.owner_mod_id;
     }
     auto* d = active_dispatcher();
     if (!d) return;
@@ -1514,29 +1590,13 @@ void PlatformBridgeService::post_update_progress(uint64_t req_id, uint32_t perce
 
 void PlatformBridgeService::post_update_result(uint64_t req_id, bool ok,
                                                std::string output_path, std::string message) {
-    std::string owner = dispatcher_owner_;
-    {
-        std::lock_guard lock(mutex_);
-        if (auto it = pending_updates_.find(req_id);
-            it != pending_updates_.end() && !it->second.owner_mod_id.empty()) {
-            owner = it->second.owner_mod_id;
-        }
-    }
-    auto* d = active_dispatcher();
-    if (!d) return;
     CompletedEvent ev;
     ev.kind = CompletedEvent::Kind::UpdateResult;
     ev.req_id = req_id;
     ev.ok_or_accepted = ok;
     ev.text_or_path = std::move(output_path);
     ev.error = std::move(message);
-    auto alive = alive_;
-    (void)d->post(
-        [this, alive = std::move(alive), ev = std::move(ev)]() {
-            if (!alive->load(std::memory_order_acquire)) return;
-            deliver_completed_event(ev);
-        },
-        owner);
+    post_terminal(pending_updates_, std::move(ev));
 }
 
 bool PlatformBridgeService::ed25519_verify_hex(std::string_view sig_hex,
@@ -1663,10 +1723,13 @@ uint64_t PlatformBridgeService::repackage_and_install_update(std::string owner_m
     std::function<void(uint64_t, const std::string&)> fn;
     {
         std::lock_guard lock(mutex_);
-        req_id = next_req_id_++;
+        if (!alive_->load(std::memory_order_acquire)) return 0;
+        req_id = next_platform_bridge_seq();
+        auto slot = active_dispatcher()->reserve_completion();
+        if (!slot) return 0;
         pending_updates_[req_id] = PendingUpdate{std::move(owner_mod_id),
                                                  std::move(on_progress),
-                                                 std::move(on_complete)};
+                                                 std::move(on_complete), std::move(slot)};
         fn = jni_.repackage_and_install_update;
     }
     if (fn) {
@@ -1674,46 +1737,30 @@ uint64_t PlatformBridgeService::repackage_and_install_update(std::string owner_m
         return req_id;
     }
 
-    // Portable fallback for ios_ipa bundle repacking (used on host tests & non-UI backends)
-    auto alive = alive_;
-    std::thread([this, alive = std::move(alive), req_id, spec_json]() {
-        if (!alive->load(std::memory_order_acquire)) return;
-        auto parsed = core::json::parse(spec_json);
-        if (!parsed || !parsed->is_obj()) {
-            post_update_result(req_id, false, "", "Invalid repackage spec JSON");
-            return;
-        }
-        const auto* mode_v = parsed->find("mode");
-        const std::string mode = mode_v ? mode_v->as_str() : "";
-        if (mode == "ios_ipa") {
-            data::IosIpaRepackageRequest req;
-            if (const auto* v = parsed->find("source_path")) req.bundle_dir = v->as_str();
-            if (const auto* v = parsed->find("app_dir_name")) req.app_dir_name = v->as_str();
-            if (const auto* v = parsed->find("executable_name")) req.executable_name = v->as_str();
-            if (const auto* v = parsed->find("output_path")) req.output_ipa_path = v->as_str();
-            if (const auto* rep = parsed->find("replacements"); rep && rep->is_arr()) {
-                for (const auto& item : *rep->as_arr()) {
-                    if (!item.is_obj()) continue;
-                    const auto* ap = item.find("arc_path");
-                    const auto* sp = item.find("src_path");
-                    if (ap && sp && !ap->as_str().empty() && !sp->as_str().empty()) {
-                        req.replacements[ap->as_str()] = sp->as_str();
-                    }
-                }
+    auto run = [this, req_id, spec_json] {
+        if (!alive_->load(std::memory_order_acquire)) return;
+        auto result = build_update_(spec_json, [this, req_id](uint32_t percent, const std::string& stage) {
+            post_update_progress(req_id, percent, stage);
+        });
+        post_update_result(req_id, result.ok, std::move(result.path), std::move(result.message));
+    };
+    try {
+        std::lock_guard lock(mutex_);
+        if (!alive_->load(std::memory_order_acquire)) return 0;
+        std::erase_if(update_workers_, [](auto& worker) {
+            return worker.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        });
+        update_workers_.reserve(update_workers_.size() + 1);
+        update_workers_.push_back(std::async(std::launch::async, [this, req_id, run = std::move(run)] {
+            try {
+                run();
+            } catch (const std::exception& ex) {
+                post_update_result(req_id, false, "", ex.what());
             }
-            const auto r = data::repackage_ios_app_bundle_to_ipa(
-                req, [this, alive, req_id](uint32_t pct, const std::string& st) {
-                    if (alive->load(std::memory_order_acquire)) {
-                        post_update_progress(req_id, pct, st);
-                    }
-                });
-            if (alive->load(std::memory_order_acquire)) {
-                post_update_result(req_id, r.ok, r.output_path, r.ok ? "Unsigned IPA generated" : r.error);
-            }
-            return;
-        }
-        post_update_result(req_id, false, "", "Native package updater bridge unavailable on this host");
-    }).detach();
+        }));
+    } catch (const std::exception& ex) {
+        post_update_result(req_id, false, "", ex.what());
+    }
     return req_id;
 }
 
@@ -1770,23 +1817,22 @@ SafeAreaInsets PlatformBridgeService::get_safe_area_insets() const {
 
 void PlatformBridgeService::unregister_mod(std::string_view mod_id) {
     if (mod_id.empty()) return;
+    // User callbacks may re-enter the service when their last capture is released.
+    decltype(pending_dialogs_) dialogs;
+    decltype(pending_pickers_) pickers;
+    decltype(pending_images_) images;
+    decltype(pending_updates_) updates;
+    auto detach = [mod_id](auto& requests, auto& retired) {
+        for (auto it = requests.begin(); it != requests.end();) {
+            if (it->second.owner_mod_id == mod_id) retired.insert(requests.extract(it++));
+            else ++it;
+        }
+    };
     std::lock_guard lock(mutex_);
-    for (auto it = pending_dialogs_.begin(); it != pending_dialogs_.end(); ) {
-        if (it->second.owner_mod_id == mod_id) it = pending_dialogs_.erase(it);
-        else ++it;
-    }
-    for (auto it = pending_pickers_.begin(); it != pending_pickers_.end(); ) {
-        if (it->second.owner_mod_id == mod_id) it = pending_pickers_.erase(it);
-        else ++it;
-    }
-    for (auto it = pending_images_.begin(); it != pending_images_.end(); ) {
-        if (it->second.owner_mod_id == mod_id) it = pending_images_.erase(it);
-        else ++it;
-    }
-    for (auto it = pending_updates_.begin(); it != pending_updates_.end(); ) {
-        if (it->second.owner_mod_id == mod_id) it = pending_updates_.erase(it);
-        else ++it;
-    }
+    detach(pending_dialogs_, dialogs);
+    detach(pending_pickers_, pickers);
+    detach(pending_images_, images);
+    detach(pending_updates_, updates);
 }
 
 PlatformBridgeStatus PlatformBridgeService::status() const {

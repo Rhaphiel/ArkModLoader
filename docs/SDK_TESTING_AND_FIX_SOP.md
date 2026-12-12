@@ -53,6 +53,12 @@ $py = "$env:ANDROID_HOME\ndk\28.2.13676358\toolchains\llvm\prebuilt\windows-x86_
 
 > **真机现场保护机制**：`tools/run_device_sdk_suite.py` 在执行 Tier 3 前会自动备份真机上的 `mods_state.dat` 与 `settings.cfg`，测试结束后在 `finally:` 块中**无条件恢复**用户原始配置，并清理临时部署的 `mods/ark.sdk_self_test` 与 `mod_data/ark.sdk_self_test.dat`。
 
+### 2.5 WP 3.0.0 生命周期回归
+
+- 用 `cmake --preset host-clang -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` 导出编译数据库，再执行 `python tools/audit_runtime_ast.py build/host-clang/compile_commands.json --boundaries-only` 检查第一方扩展调用和 JSON 扫描边界。
+- Linux 分别使用 `host-clang-asan` 与带 `-DARK_ENABLE_TSAN=ON` 的 `host-clang` 构建。用 `ctest -L in_process_stress --output-on-failure --no-tests=error` 执行同进程三轮乱序测试。可用 `<test_binary> --stress=<seed>` 重放失败时打印的种子。
+- 双端真机验证原始 `init()` 返回后的搭档与 Live Art 子树注入、虚表还原，以及用户 Mod 达到内存上限后管理器能否打开并禁用该 Mod。
+
 ### M11.3.2 7.3.1c 实机验收矩阵
 
 目标版本为 Android 7.3.1c，Build-ID 以 `bddf7389` 开头。用含本轮加载器的测试包执行 Tier-3，然后记录以下场景、设备 ABI、Profile 来源、相关日志和结果。

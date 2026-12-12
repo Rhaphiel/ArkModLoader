@@ -524,10 +524,17 @@ ZipArchiveResult SecureZipWriter::create_from_entries(
 
     const fs::path tmp_path = dst.parent_path() /
                               core::path_from_utf8(core::path_to_utf8(dst.filename()) + ".tmp." + std::to_string(next_zip_writer_seq()));
-    auto cleanup_tmp = [&]() {
-        std::error_code rm_ec;
-        fs::remove(tmp_path, rm_ec);
-    };
+    bool committed = false;
+    struct TmpFileGuard {
+        const fs::path& path;
+        bool& done;
+        ~TmpFileGuard() {
+            if (!done) {
+                std::error_code rm_ec;
+                fs::remove(path, rm_ec);
+            }
+        }
+    } tmp_guard{tmp_path, committed};
 
     {
         std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
@@ -541,8 +548,6 @@ ZipArchiveResult SecureZipWriter::create_from_entries(
         zip.m_pWrite = &mz_ofstream_write;
         zip.m_pIO_opaque = &wctx;
         if (!mz_zip_writer_init(&zip, 0)) {
-            ofs.close();
-            cleanup_tmp();
             res.error = "Failed to initialize ZIP writer";
             return res;
         }
@@ -571,8 +576,10 @@ ZipArchiveResult SecureZipWriter::create_from_entries(
                 res.total_bytes += entry.inline_bytes.size();
             } else {
                 std::error_code f_ec;
-                if (!fs::is_regular_file(entry.source_file, f_ec) || f_ec) {
-                    continue;
+                const auto st = fs::symlink_status(entry.source_file, f_ec);
+                if (f_ec || fs::is_symlink(st) || !fs::is_regular_file(st)) {
+                    res.error = "Missing or unreadable input file: " + core::path_to_utf8(entry.source_file);
+                    return res;
                 }
                 const uint64_t fsz = fs::file_size(entry.source_file, f_ec);
                 if (f_ec) {
@@ -614,8 +621,6 @@ ZipArchiveResult SecureZipWriter::create_from_entries(
         mz_zip_writer_end(&zip);
         ofs.flush();
         if (!ofs.good()) {
-            ofs.close();
-            cleanup_tmp();
             res.error = "Failed to flush ZIP archive to disk";
             return res;
         }
@@ -629,14 +634,125 @@ ZipArchiveResult SecureZipWriter::create_from_entries(
         ec.clear();
         fs::rename(tmp_path, dst, ec);
         if (ec) {
-            cleanup_tmp();
             res.error = "Failed to commit ZIP archive: " + ec.message();
             return res;
         }
     }
 
+    committed = true;
     res.ok = true;
     return res;
+}
+
+ZipCollectResult SecureZipWriter::collect_directory_entries_checked(
+    const fs::path& root_dir,
+    std::string_view archive_prefix,
+    std::vector<ZipWriteEntry>& out_entries,
+    const std::function<bool(std::string_view rel_posix)>& include_filter) {
+    ZipCollectResult result{};
+    std::error_code ec;
+    const auto root_status = fs::symlink_status(root_dir, ec);
+    if (root_status.type() == fs::file_type::not_found) {
+        return result;
+    }
+    if (ec) {
+        result.ok = false;
+        result.errors.push_back("Failed to inspect directory '" + core::path_to_generic_utf8(root_dir) +
+                                "': " + ec.message());
+        return result;
+    }
+    if (fs::is_symlink(root_status) || !fs::is_directory(root_status)) {
+        result.ok = false;
+        result.errors.push_back("Backup source is not a regular directory: " +
+                                core::path_to_generic_utf8(root_dir));
+        return result;
+    }
+
+    std::string prefix(archive_prefix);
+    while (!prefix.empty() && prefix.back() == '/') prefix.pop_back();
+
+    auto walk = [&](auto&& self, const fs::path& dir) -> uint32_t {
+        std::error_code it_ec;
+        fs::directory_iterator it(dir, it_ec);
+        if (it_ec) {
+            result.ok = false;
+            result.errors.push_back("Failed to read directory '" + core::path_to_generic_utf8(dir) +
+                                    "': " + it_ec.message());
+            return 0u;
+        }
+
+        std::vector<fs::path> children;
+        const fs::directory_iterator end;
+        while (it != end) {
+            children.push_back(it->path());
+            it.increment(it_ec);
+            if (it_ec) {
+                result.ok = false;
+                result.errors.push_back("Directory traversal failed in '" + core::path_to_generic_utf8(dir) +
+                                        "': " + it_ec.message());
+                break;
+            }
+        }
+        std::sort(children.begin(), children.end());
+
+        uint32_t subtree_files = 0u;
+        const size_t errors_before = result.errors.size();
+        for (const auto& child : children) {
+            std::error_code rel_ec;
+            const std::string rel = core::path_to_generic_utf8(fs::relative(child, root_dir, rel_ec));
+            if (rel_ec || rel.empty()) {
+                result.ok = false;
+                result.errors.push_back("Failed to resolve relative path for '" +
+                                        core::path_to_generic_utf8(child) + "'");
+                continue;
+            }
+            if (include_filter && !include_filter(rel)) {
+                ++result.excluded_entries;
+                continue;
+            }
+
+            std::error_code st_ec;
+            const auto st = fs::symlink_status(child, st_ec);
+            if (st_ec) {
+                result.ok = false;
+                result.errors.push_back("Failed to stat '" + rel + "': " + st_ec.message());
+                continue;
+            }
+            if (fs::is_symlink(st)) {
+                result.ok = false;
+                result.errors.push_back("Symlink cannot be archived: " + rel);
+                continue;
+            }
+            if (fs::is_directory(st)) {
+                subtree_files += self(self, child);
+            } else if (fs::is_regular_file(st)) {
+                const std::string arc = prefix.empty() ? rel : (prefix + "/" + rel);
+                if (!SecureZipExtractor::is_safe_relative_entry_path(arc)) {
+                    result.ok = false;
+                    result.errors.push_back("Unsafe archive entry path: " + arc);
+                    continue;
+                }
+                ZipWriteEntry e{};
+                e.archive_path = arc;
+                e.source_file = child;
+                e.is_inline = false;
+                out_entries.push_back(std::move(e));
+                ++result.collected_files;
+                ++subtree_files;
+            } else {
+                result.ok = false;
+                result.errors.push_back("Unsupported special file cannot be archived: " + rel);
+            }
+        }
+
+        if (subtree_files == 0u && result.errors.size() == errors_before) {
+            ++result.empty_directories;
+        }
+        return subtree_files;
+    };
+
+    (void)walk(walk, root_dir);
+    return result;
 }
 
 void SecureZipWriter::collect_directory_entries(
@@ -644,36 +760,7 @@ void SecureZipWriter::collect_directory_entries(
     std::string_view archive_prefix,
     std::vector<ZipWriteEntry>& out_entries,
     const std::function<bool(std::string_view rel_posix)>& include_filter) {
-    std::error_code ec;
-    if (!fs::is_directory(root_dir, ec) || ec) return;
-
-    std::string prefix(archive_prefix);
-    while (!prefix.empty() && prefix.back() == '/') prefix.pop_back();
-
-    std::vector<fs::path> files;
-    for (const auto& entry : fs::recursive_directory_iterator(
-             root_dir, fs::directory_options::skip_permission_denied, ec)) {
-        if (ec) break;
-        std::error_code st_ec;
-        if (entry.is_symlink(st_ec) || st_ec) continue;
-        if (!entry.is_regular_file(st_ec) || st_ec) continue;
-        files.push_back(entry.path());
-    }
-    std::sort(files.begin(), files.end());
-
-    for (const auto& f : files) {
-        std::error_code rel_ec;
-        const std::string rel = core::path_to_generic_utf8(fs::relative(f, root_dir, rel_ec));
-        if (rel_ec || rel.empty()) continue;
-        if (include_filter && !include_filter(rel)) continue;
-        const std::string arc = prefix.empty() ? rel : (prefix + "/" + rel);
-        if (!SecureZipExtractor::is_safe_relative_entry_path(arc)) continue;
-        ZipWriteEntry e{};
-        e.archive_path = arc;
-        e.source_file = f;
-        e.is_inline = false;
-        out_entries.push_back(std::move(e));
-    }
+    (void)collect_directory_entries_checked(root_dir, archive_prefix, out_entries, include_filter);
 }
 
 } // namespace ark::runtime

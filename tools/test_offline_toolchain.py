@@ -770,7 +770,7 @@ class OfflineToolchainTests(unittest.TestCase):
                 zf.writestr("Payload/Arc-mobile.app/Arc-mobile", new_exe)
                 zf.writestr("Payload/Arc-mobile.app/_CodeSignature/CodeResources", b"stale")
 
-            # 1. Without --auto-adapt: VTable-only mode, no bundled profile, no static bridge
+            # 1. Explicit VTable-only mode skips both adaptation and static bridge emission
             out_no_adapt = tmp / "out-no-adapt.ipa"
             rc0 = ark_cli.main(
                 [
@@ -781,6 +781,8 @@ class OfflineToolchainTests(unittest.TestCase):
                     str(loader_dylib),
                     "--out",
                     str(out_no_adapt),
+                    "--aot-bridge",
+                    "off",
                     "--profiles-dir",
                     str(profiles_dir),
                 ]
@@ -790,7 +792,7 @@ class OfflineToolchainTests(unittest.TestCase):
             self.assertFalse(info0["static_bridge"]["present"])
             self.assertEqual(info0["bundled_profiles"], [])
 
-            # 2. With --auto-adapt via unified `ark patch-ipa`: bundles auto-<short_id>.profile.json
+            # 2. Default `ark patch-ipa`: adapts the unknown UUID and bundles auto-<short_id>.profile.json
             #    AND immediately consumes it to inject __ARK_TEXT + __ARK_DATA static bridge!
             out_adapted = tmp / "out-adapted.ipa"
             rc1 = ark_cli.main(
@@ -802,7 +804,6 @@ class OfflineToolchainTests(unittest.TestCase):
                     str(loader_dylib),
                     "--out",
                     str(out_adapted),
-                    "--auto-adapt",
                     "--profiles-dir",
                     str(profiles_dir),
                 ]

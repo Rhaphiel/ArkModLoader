@@ -227,7 +227,6 @@ private:
         uint64_t scene_root = kInvalidNodeHandle;
         void* raw_scene = nullptr;
         bool attached = false;
-        int32_t retry_ticks = 0;
         void* last_main_menu_sprite_raw = nullptr;
         int32_t watch_ticks = 0;
     };

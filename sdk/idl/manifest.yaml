@@ -2,7 +2,7 @@
 # Edit domain files in sdk/idl/*.yaml, then run `python tools/sdk_idl.py`.
 
 idl_schema: 1
-c_abi_version: "2.1"
+c_abi_version: "2.2"
 c_abi_frozen: true
 host_api_frozen: true
 host_api_max_methods: 18

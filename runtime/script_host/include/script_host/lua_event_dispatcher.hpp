@@ -34,7 +34,6 @@ public:
     [[nodiscard]] size_t subscriber_count_locked(idl::LuaEventSlot slot) const noexcept;
 
     void set_payload_pusher_locked(idl::LuaEventSlot slot, PayloadPusher pusher);
-    [[nodiscard]] bool has_payload_pusher_locked(idl::LuaEventSlot slot) const noexcept;
 
     bool dispatch_slot(LuaScriptHost& host,
                        idl::LuaEventSlot slot,

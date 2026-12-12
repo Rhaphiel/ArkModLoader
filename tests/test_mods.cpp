@@ -1,4 +1,6 @@
 #include "support/test_assert.hpp"
+#include "support/test_files.hpp"
+#include "ark/core/json.hpp"
 #include "support/test_game_scene_fixtures.hpp"
 #include "support/test_vfs_fixtures.hpp"
 #include "support/test_elf.hpp"
@@ -30,6 +32,7 @@
 #include "cocos312/game_string.hpp"
 #include "cocos312/node_abi.hpp"
 #include "data/atomic_document_store.hpp"
+#include "data/zip_archive.hpp"
 #include "game/targets.hpp"
 #include "gameplay_service/gameplay_context.hpp"
 #include "hook_service/hook_arbitration_service.hpp"
@@ -149,6 +152,11 @@ void test_anomaly_hook_service_live_vtable() {
 
     // 2. Switch to OFFLINE sandbox: GrievousLady is suppressed (returns false so finish proceeds), Testify passes through
     svc.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+    {
+        AnomalyHookService competitor(resolver, hook_reg);
+        ARK_CHECK(!competitor.install_class_vtable("SpecialSceneGrievousLadyTrigger", gl_vt,
+            GameplaySeams::kSpecialSceneModifierBaseSlots, ARK_SANDBOX_OFFLINE));
+    }
     call_gl_tick(&gl_mod, fake_game_scene.data());
     ARK_CHECK(call_gl_trig(&gl_mod, fake_game_scene.data(), false) == false);
     call_tf_tick(&tf_mod, fake_game_scene.data());
@@ -167,6 +175,12 @@ void test_anomaly_hook_service_live_vtable() {
     svc.uninstall();
     ARK_CHECK(gl_vt[GameplaySeams::kSpecialSceneAnomalyTickSlot] == reinterpret_cast<void*>(&mock_gl_tick));
     ARK_CHECK(deino_vt[GameplaySeams::kSpecialSceneAnomalyTriggerSlot] == reinterpret_cast<void*>(&mock_gl_trig));
+
+    AnomalyHookService next(resolver, hook_reg);
+    ARK_CHECK(next.install_class_vtable("SpecialSceneGrievousLadyTrigger", gl_vt,
+        GameplaySeams::kSpecialSceneModifierBaseSlots, ARK_SANDBOX_OFFLINE));
+    reinterpret_cast<TickFn>(gl_vt[GameplaySeams::kSpecialSceneAnomalyTickSlot])(&gl_mod, fake_game_scene.data());
+    ARK_CHECK(g_gl_ticks == 2); // New owner starts without the previous Suppress policy.
 }
 
 // -----------------------------------------------------------------------------
@@ -2327,6 +2341,138 @@ void test_mod_private_vfs_prefix_and_spritesheet_preregistration() {
     fs::remove_all(root, ec);
 }
 
+void test_manifest_entry_and_budget_contract() {
+    const auto path = std::filesystem::path(__FILE__).parent_path() / "fixtures/manifest_cases.json";
+    const auto cases = core::json::parse(files::read_text_file(path));
+    ARK_CHECK(cases && cases->is_arr() && !cases->as_arr()->empty());
+    for (const auto& item : *cases->as_arr()) {
+        const auto* manifest = item.find("manifest");
+        const auto* expected = item.find("error_field");
+        ARK_CHECK(manifest && expected && expected->is_str());
+        std::string error;
+        const auto json = core::json::serialize(*manifest);
+        const auto mod = runtime::ModScanner::parse_manifest_json(json, "fixture", &error);
+        const bool accepted = expected->as_str().empty();
+        const bool matches = accepted ? mod.has_value() : !mod && error.find(expected->as_str()) != std::string::npos;
+        if (!matches) {
+            std::cerr << "Manifest " << json << " expected error field '" << expected->as_str()
+                      << "', got '" << error << "'\n";
+        }
+        ARK_CHECK(matches);
+    }
+}
+
+void test_dev_sync_validates_paths_and_refreshes_breakpoints() {
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+    const auto tmp = files::make_temp_dir("ark_dev_sync");
+    const auto mods_dir = tmp / "mods";
+    files::write_text_file(mods_dir / "demo.alpha/mod.json",
+                           R"({"id":"demo.alpha","version":"1.0.0","entry_script":"main.lua"})");
+    files::write_text_file(mods_dir / "demo.alpha/main.lua", "ok = true");
+    TestLuaHost lua;
+    HotReloadConfig cfg;
+    cfg.base_files_dir = tmp.generic_string();
+    cfg.mods_root_dir = mods_dir.generic_string();
+    cfg.state_file_path = (tmp / "mods_state.dat").generic_string();
+    cfg.script_engine = &lua;
+    HotReloadManager mgr(std::move(cfg));
+    ARK_CHECK(mgr.load_initial_mods().loaded == 1);
+    using core::json::JsonObject;
+    using core::json::JsonVal;
+    const auto delta = [](std::string path, std::string data) {
+        return JsonVal{JsonObject{{"path", JsonVal{std::move(path)}}, {"hex", JsonVal{std::move(data)}}}};
+    };
+    const auto outside = mgr.sync_dev_files("demo.alpha", {delta("../other.lua", "")});
+    ARK_CHECK(!outside.ok && !fs::exists(mods_dir / "other.lua"));
+    const auto bad_manifest = mgr.sync_dev_files("demo.alpha", {delta("mod.json", "7b7d")});
+    ARK_CHECK(!bad_manifest.ok);
+    const auto entry_path = mods_dir / "demo.alpha" / "main.lua";
+    const auto original_entry = files::read_text_file(entry_path);
+    ARK_CHECK(lua.set_debug_breakpoints("demo.alpha/nested/watch.lua", {1}).size() == 1);
+    const auto synced = mgr.sync_dev_files("demo.alpha", {
+        delta("nested/watch.lua", "72657475726e2031"),
+        delta("main.lua", "7265717569726528276e65737465642e776174636827290a"),
+    });
+    ARK_CHECK(synced.ok && fs::is_regular_file(mods_dir / "demo.alpha" / "nested" / "watch.lua"));
+    const auto first_stop = lua.last_debug_stop();
+    ARK_CHECK(first_stop && first_stop->source == "demo.alpha/nested/watch.lua" && first_stop->line == 1);
+    ARK_CHECK(mgr.sync_dev_files("demo.alpha", {delta("nested/watch.lua", "72657475726e2032")}).ok);
+    ARK_CHECK(lua.last_debug_stop() && lua.last_debug_stop()->stop_seq > first_stop->stop_seq);
+    files::write_text_file(entry_path, original_entry);
+    const auto deleted = mgr.sync_dev_files("demo.alpha", {JsonVal{JsonObject{
+        {"path", JsonVal{std::string("nested/watch.lua")}}, {"hex", JsonVal{nullptr}},
+    }}});
+    ARK_CHECK(deleted.ok && !fs::exists(mods_dir / "demo.alpha" / "nested" / "watch.lua"));
+
+    fs::remove_all(tmp);
+}
+
+void test_diagnostics_redaction_and_manager_permissions() {
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+    const auto tmp = files::make_temp_dir("ark_diagnostics");
+    const auto cache_dir = tmp / "cache";
+    files::write_text_file(tmp / "mods/demo.restore/mod.json",
+                           R"({"id":"demo.restore","version":"1.0.0","entry_script":"main.lua"})");
+    files::write_text_file(tmp / "mods/demo.restore/main.lua", "VALUE = 'aurora'");
+    files::write_text_file(tmp / "settings.cfg", "theme=aurora");
+    files::write_text_file(tmp / "profiles/custom.json", "aurora");
+    files::write_text_file(tmp / "mods_state.dat", "demo.restore=1\n");
+    files::write_text_file(tmp / "mod_data/demo.alpha/data", "aurora");
+    files::write_text_file(tmp / "mods/demo.alpha/mod.json",
+                           R"({"id":"demo.alpha","version":"1.0.0","entry_script":"main.lua"})");
+    files::write_text_file(tmp / "mods/demo.alpha/main.lua", "ok = true");
+    files::write_text_file(tmp / "system" / "ark.mod_manager" / "mod.json",
+                           R"({"manifest_version":2,"id":"ark.mod_manager","name":"Mgr","version":"1.2.0","loader_api":"^1.0.0","priority":-1000,"entry_script":"main.lua"})");
+    files::write_text_file(tmp / "system" / "ark.mod_manager" / "main.lua", "MGR_ALIVE = true\n");
+    files::write_text_file(cache_dir / "arkloader_boot.log", "boot log line 1\nboot log line 2\n");
+    CrashGuard cg(cache_dir.string());
+    TestLuaHost lua;
+    HotReloadConfig cfg;
+    cfg.base_files_dir = tmp.generic_string();
+    cfg.mods_root_dir = (tmp / "mods").generic_string();
+    cfg.state_file_path = (tmp / "mods_state.dat").generic_string();
+    cfg.system_mods_root_dir = (tmp / "system").string();
+    cfg.profiles_dir = (tmp / "profiles").string();
+    cfg.script_engine = &lua;
+    cfg.crash_guard = &cg;
+    HotReloadManager mgr(std::move(cfg));
+    lua.set_manager_bindings(&mgr, &cg);
+    ARK_CHECK(mgr.load_initial_mods().discovered == 3);
+    const auto log_res = mgr.export_boot_and_crash_logs();
+    ARK_CHECK(log_res.ok);
+    ARK_CHECK(fs::is_regular_file(log_res.archive_path));
+    ARK_CHECK(log_res.file_count == 6);
+    const auto report = ark::runtime::SecureZipExtractor::read_matching_entries(log_res.archive_path, "", ".json");
+    ARK_CHECK(report.size() == 6);
+    for (const auto& [name, body] : report) {
+        ARK_CHECK(body.find("demo.alpha") == std::string::npos);
+        ARK_CHECK(body.find("aurora") == std::string::npos);
+        ARK_CHECK(body.find("boot log line") == std::string::npos);
+    }
+
+    std::string err;
+    ARK_CHECK(lua.execute_script("demo.alpha", 0, R"LUA(
+        local b = ark.manager.export_backup()
+        assert(b.ok == false)
+        local l = ark.manager.export_logs()
+        assert(l.ok == false)
+        local d_ok = ark.manager.disable_recent_mod()
+        assert(d_ok == false)
+        local s_ok = ark.manager.schedule_safe_mode("nope")
+        assert(s_ok == false)
+    )LUA", &err));
+    ARK_CHECK(lua.execute_script("ark.mod_manager", -1000, R"LUA(
+        local b = ark.manager.export_backup()
+        assert(b.ok == true and type(b.archive_path) == "string" and b.file_count >= 5)
+    )LUA", &err));
+    fs::remove_all(tmp);
+}
+
+ARK_REGISTER_TEST(mods_sandbox, test_dev_sync_validates_paths_and_refreshes_breakpoints);
+ARK_REGISTER_TEST(mods_sandbox, test_diagnostics_redaction_and_manager_permissions);
+ARK_REGISTER_TEST(mods_sandbox, test_manifest_entry_and_budget_contract);
 ARK_REGISTER_TEST(mods_sandbox, test_atomic_mod_updates_and_archive_rollback);
 ARK_REGISTER_TEST(mods_sandbox, test_mod_install_recovery_at_each_rename);
 ARK_REGISTER_TEST(mods_sandbox, test_mod_manager_reports_unwritable_settings);

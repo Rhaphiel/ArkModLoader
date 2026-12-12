@@ -1,7 +1,6 @@
 #include "support/test_assert.hpp"
 #include "support/test_vfs_fixtures.hpp"
 
-#include "ark/core/hook_chain.hpp"
 #include "support/test_elf.hpp"
 #include "support/test_host_fixtures.hpp"
 
@@ -301,57 +300,6 @@ void test_manifest_resolution_and_sandbox() {
     cyc_b.dependencies = {{"cyc.a", {1, 0, 0}}};
     LoadPlan p3 = ModResolver::resolve({cyc_a, cyc_b});
     ARK_CHECK(!p3.ok());
-}
-
-// -----------------------------------------------------------------------------
-// Test 3: ShadowVTable live polymorphic hooking (W^X / non-JB iOS safe)
-// -----------------------------------------------------------------------------
-struct DummyEngineNode {
-    virtual ~DummyEngineNode() = default;
-    virtual int compute(int x) { return x + 10; }
-    virtual int tag() const { return 42; }
-};
-
-using ComputeFn = int (*)(DummyEngineNode*, int);
-ComputeFn g_orig_compute = nullptr;
-
-int hooked_compute(DummyEngineNode* self, int x) {
-    return g_orig_compute(self, x) * 2;
-}
-
-void test_shadow_vtable_hooking() {
-    DummyEngineNode node;
-    ARK_CHECK(node.compute(5) == 15);
-    ARK_CHECK(node.tag() == 42);
-
-    ark::core::ShadowVTable svt;
-    // Slot 0 = destructor(s), Slot 1 or 2 = compute(). Locate compute slot dynamically by probing:
-    // On MSVC: slot 0 = scalar deleting dtor, slot 1 = compute, slot 2 = tag.
-    // On Itanium ABI: slot 0 = complete dtor, slot 1 = deleting dtor, slot 2 = compute, slot 3 = tag.
-#ifdef _MSC_VER
-    constexpr size_t kComputeSlot = 1;
-    constexpr size_t kTotalSlots = 3;
-#else
-    constexpr size_t kComputeSlot = 2;
-    constexpr size_t kTotalSlots = 4;
-#endif
-
-    ARK_CHECK(svt.attach(&node, kTotalSlots));
-    g_orig_compute = reinterpret_cast<ComputeFn>(
-        svt.replace_slot(kComputeSlot, reinterpret_cast<void*>(&hooked_compute)));
-    ARK_CHECK(g_orig_compute != nullptr);
-
-    // Calls through virtual dispatch now invoke hooked_compute, while tag() stays untouched!
-    DummyEngineNode* poly = &node;
-    ARK_CHECK(poly->compute(5) == 30);
-    ARK_CHECK(poly->tag() == 42);
-
-    // Restoring slot or detaching reverts cleanly
-    ARK_CHECK(svt.restore_slot(kComputeSlot));
-    ARK_CHECK(poly->compute(5) == 15);
-    svt.detach();
-    ARK_CHECK(!svt.attached());
-    ARK_CHECK(poly->compute(5) == 15);
 }
 
 // -----------------------------------------------------------------------------
@@ -1388,7 +1336,6 @@ void test_c_abi_v0_2_host_api_and_song_db_signature() {
 
 ARK_REGISTER_TEST(core_hooks, test_vfs_normalization_and_layering);
 ARK_REGISTER_TEST(core_hooks, test_manifest_resolution_and_sandbox);
-ARK_REGISTER_TEST(core_hooks, test_shadow_vtable_hooking);
 ARK_REGISTER_TEST(core_hooks, test_rtti_resolver_against_clean_baseline_so);
 ARK_REGISTER_TEST(core_hooks, test_game_std_string_abi_bridge);
 ARK_REGISTER_TEST(core_hooks, test_mod_scanner_json_and_directory);

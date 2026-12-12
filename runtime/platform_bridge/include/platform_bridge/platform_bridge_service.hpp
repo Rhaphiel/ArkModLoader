@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -125,6 +126,20 @@ public:
     using UpdateResultCallback = std::function<void(uint64_t req_id, bool ok, const std::string& output_path, const std::string& message)>;
     using KeyEventHandler = IPlatformInputPort::KeyEventHandler;
 
+    // Mobile callbacks and the public C API can be bound at different times.
+    struct MobileCallbacks;
+    using CallbackSlot = core::ServiceInstanceSlot<PlatformBridgeService, MobileCallbacks>;
+    using CallbackAccess = CallbackSlot::Access;
+    [[nodiscard]] static CallbackAccess acquire_callback_target() { return {}; }
+
+    struct UpdateResult {
+        bool ok;
+        std::string path;
+        std::string message;
+    };
+    using UpdateProgress = std::function<void(uint32_t, const std::string&)>;
+    using UpdateBuilder = std::function<UpdateResult(const std::string&, const UpdateProgress&)>;
+
     struct JniDispatch {
         std::function<void(uint64_t, const std::string&, const std::string&, const std::string&)> show_alert;
         std::function<void(uint64_t, const std::string&, const std::string&, const std::string&, const std::string&)> show_confirm;
@@ -152,8 +167,11 @@ public:
                           std::string staging_root,
                           core::ILogger* logger = nullptr,
                           MainThreadDispatcher* main_thread = nullptr,
-                          std::string data_root = {});
+                          std::string data_root = {},
+                          UpdateBuilder build_update = {});
     ~PlatformBridgeService();
+    // Main thread. Stop admission and release captured callbacks before Lua shuts down.
+    void shutdown();
 
     PlatformBridgeService(const PlatformBridgeService&) = delete;
     PlatformBridgeService& operator=(const PlatformBridgeService&) = delete;
@@ -217,7 +235,7 @@ public:
     /* Window-level input block & hardware/keyboard key forwarding (always preserves volume & power keys) */
     bool set_window_input_block(bool block_touch, bool block_back_key, bool block_keyboard) override;
     void set_key_event_handler(KeyEventHandler handler) override;
-    bool dispatch_native_key_event(const PlatformKeyEvent& ev);
+    static bool dispatch_native_key_event(const PlatformKeyEvent& ev);
     [[nodiscard]] static bool is_protected_system_key(int32_t android_key_code) noexcept;
 
     /* Async UI Dialogs (require ARK_CAP_PLATFORM_UI at Lua/caller gate) */
@@ -286,22 +304,26 @@ private:
     struct PendingDialog {
         std::string owner_mod_id;
         DialogCallback cb;
+        MainThreadDispatcher::CompletionSlot completion;
     };
 
     struct PendingPicker {
         std::string owner_mod_id;
         PickerCallback cb;
+        MainThreadDispatcher::CompletionSlot completion;
     };
 
     struct PendingImage {
         std::string owner_mod_id;
         ImageCallback cb;
+        MainThreadDispatcher::CompletionSlot completion;
     };
 
     struct PendingUpdate {
         std::string owner_mod_id;
         UpdateProgressCallback on_progress;
         UpdateResultCallback on_complete;
+        MainThreadDispatcher::CompletionSlot completion;
     };
 
     struct CompletedEvent {
@@ -314,6 +336,11 @@ private:
         std::string error;
         ImageProcessResult image_result{};
     };
+
+    template <class Requests, class Callback>
+    uint64_t begin_request_locked(Requests& requests, std::string& owner, Callback& callback);
+    template <class Requests>
+    void post_terminal(Requests& requests, CompletedEvent event);
 
     MainThreadDispatcher* active_dispatcher() noexcept;
     void deliver_completed_event(const CompletedEvent& ev);
@@ -328,10 +355,11 @@ private:
     std::string dispatcher_owner_;
     std::shared_ptr<std::atomic<bool>> alive_;
 
+    UpdateBuilder build_update_;
+    std::vector<std::future<void>> update_workers_;
     mutable std::mutex mutex_;
     bool jni_available_ = false;
     JniDispatch jni_{};
-    uint64_t next_req_id_ = 1;
     std::unordered_map<uint64_t, PendingDialog> pending_dialogs_;
     std::unordered_map<uint64_t, PendingPicker> pending_pickers_;
     std::unordered_map<uint64_t, PendingImage> pending_images_;
@@ -344,6 +372,7 @@ private:
     std::optional<SafeAreaInsets> safe_area_override_;
 
     ArkPlatformBridgeAPI c_api_{};
+    CallbackSlot::Guard callback_guard_;
     core::ServiceInstanceSlot<PlatformBridgeService>::Guard active_guard_;
 };
 

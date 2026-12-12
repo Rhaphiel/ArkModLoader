@@ -14,12 +14,19 @@ namespace ark::core {
 class ShadowVTableManager {
 public:
     using Callback = std::function<ArkEventResult(ArkVCallFrame&)>;
+    using AroundCallback = std::function<void(ArkVCallFrame&, ArkVCallProceedFn, void*)>;
+    using InvokeOriginal = void (*)(void*, ArkVCallFrame&);
     using OnDestroy = std::function<void(void*)>;
 
     struct Target {
         void** vtable = nullptr;
         size_t slots = 0;
         bool virtual_destructor = false; // Primary complete/deleting destructor starts at slot 0.
+#ifdef _MSC_VER
+        size_t prefix_slots = 1;
+#else
+        size_t prefix_slots = 2;
+#endif
     };
 
     ShadowVTableManager();
@@ -36,11 +43,16 @@ public:
                                 VCallSignature signature, int32_t priority, Callback&& callback);
     uint64_t hook_class_vslot(std::string_view owner, Target target, size_t slot,
                              VCallSignature signature, int32_t priority, Callback&& callback);
+    uint64_t hook_instance_vslot_around(std::string_view owner, void* instance, size_t slot,
+                                       VCallSignature signature, int32_t priority, AroundCallback&& callback);
+    uint64_t hook_class_vslot_around(std::string_view owner, Target target, size_t slot,
+                                    VCallSignature signature, int32_t priority, AroundCallback&& callback);
     bool unhook(uint64_t handle, std::string_view owner = {});
     size_t unregister_mod(std::string_view owner);
     void clear();
 
-    static void* route(void* instance, size_t slot, ArkVCallFrame& frame);
+    static void advance_frame();
+    static void* route(void* instance, size_t slot, ArkVCallFrame& frame, InvokeOriginal invoke);
     static void* before_destroy(void* instance, size_t slot);
 
 private:

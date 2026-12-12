@@ -525,18 +525,44 @@ void SettingsRegistry::set_persistence_path(std::string path) {
     persistence_path_ = std::move(path);
 }
 
+void SettingsRegistry::set_writes_paused(bool paused) {
+    std::lock_guard lock(mutex_);
+    writes_paused_.store(paused, std::memory_order_release);
+}
+
+bool SettingsRegistry::writes_paused() const {
+    return writes_paused_.load(std::memory_order_acquire);
+}
+
+bool SettingsRegistry::save_persisted() const {
+    std::string path;
+    {
+        std::lock_guard lock(mutex_);
+        path = persistence_path_;
+    }
+    if (path.empty()) return true;
+    return save_to_file(path);
+}
+
 bool SettingsRegistry::reload_from_disk() {
     std::string path;
     {
         std::lock_guard lock(mutex_);
         path = persistence_path_;
         if (path.empty()) return false;
-        global_store_.persisted_options.clear();
-        global_store_.persisted_floats.clear();
-        global_store_.persisted_texts.clear();
-        mod_store_.persisted_options.clear();
-        mod_store_.persisted_floats.clear();
-        mod_store_.persisted_texts.clear();
+        auto reset_store = [](DomainStore& st) {
+            st.persisted_options.clear();
+            st.persisted_floats.clear();
+            st.persisted_texts.clear();
+            for (auto& item : st.items) {
+                const int32_t max_idx = std::max<int32_t>(0, static_cast<int32_t>(item.spec.options.size()) - 1);
+                item.cur_option = std::clamp(item.spec.default_option, 0, max_idx);
+                item.cur_float = normalize_slider_value(item.spec, item.spec.default_float);
+                item.cur_text = item.spec.default_text;
+            }
+        };
+        reset_store(global_store_);
+        reset_store(mod_store_);
     }
     return load_from_file(path);
 }
@@ -549,6 +575,7 @@ bool SettingsRegistry::set_option(std::string_view item_id, int32_t option_index
     float cur_f = 0.0f;
     {
         std::lock_guard lock(mutex_);
+        if (writes_paused_.load(std::memory_order_acquire)) return false;
         auto it = global_store_.find_item({}, item_id);
         if (it == global_store_.items.end() || it->spec.type != SettingControlType::Toggle) return false;
         const int32_t max_idx = std::max<int32_t>(0, static_cast<int32_t>(it->spec.options.size()) - 1);
@@ -586,6 +613,7 @@ bool SettingsRegistry::set_float(std::string_view item_id, float value) {
     int32_t cur_opt = 0;
     {
         std::lock_guard lock(mutex_);
+        if (writes_paused_.load(std::memory_order_acquire)) return false;
         auto it = global_store_.find_item({}, item_id);
         if (it == global_store_.items.end() || it->spec.type != SettingControlType::Slider) return false;
         clamped = normalize_slider_value(it->spec, value);
@@ -622,6 +650,7 @@ bool SettingsRegistry::set_text(std::string_view item_id, std::string_view value
     float cur_f = 0.0f;
     {
         std::lock_guard lock(mutex_);
+        if (writes_paused_.load(std::memory_order_acquire)) return false;
         auto it = global_store_.find_item({}, item_id);
         if (it == global_store_.items.end() || !is_readable_text_control(it->spec.type)) return false;
         it->cur_text = val_copy;
@@ -766,6 +795,7 @@ bool SettingsRegistry::set_mod_option(std::string_view mod_id, std::string_view 
     float cur_f = 0.0f;
     {
         std::lock_guard lock(mutex_);
+        if (writes_paused_.load(std::memory_order_acquire)) return false;
         auto it = mod_store_.find_item(mod_id, item_id);
         if (it == mod_store_.items.end() || it->spec.type != SettingControlType::Toggle) return false;
         const int32_t max_idx = std::max<int32_t>(0, static_cast<int32_t>(it->spec.options.size()) - 1);
@@ -803,6 +833,7 @@ bool SettingsRegistry::set_mod_float(std::string_view mod_id, std::string_view i
     int32_t cur_opt = 0;
     {
         std::lock_guard lock(mutex_);
+        if (writes_paused_.load(std::memory_order_acquire)) return false;
         auto it = mod_store_.find_item(mod_id, item_id);
         if (it == mod_store_.items.end() || it->spec.type != SettingControlType::Slider) return false;
         clamped = normalize_slider_value(it->spec, value);
@@ -839,6 +870,7 @@ bool SettingsRegistry::set_mod_text(std::string_view mod_id, std::string_view it
     float cur_f = 0.0f;
     {
         std::lock_guard lock(mutex_);
+        if (writes_paused_.load(std::memory_order_acquire)) return false;
         auto it = mod_store_.find_item(mod_id, item_id);
         if (it == mod_store_.items.end() || !is_readable_text_control(it->spec.type)) return false;
         it->cur_text = val_copy;
@@ -890,7 +922,7 @@ size_t SettingsRegistry::mod_item_count(std::string_view mod_id) const {
 }
 
 bool SettingsRegistry::save_to_file(std::string_view path) const {
-    if (path.empty()) return false;
+    if (path.empty() || writes_paused_.load(std::memory_order_acquire)) return false;
     core::json::JsonObject root;
     {
         std::lock_guard lock(mutex_);

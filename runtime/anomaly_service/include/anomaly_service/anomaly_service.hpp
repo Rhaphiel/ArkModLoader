@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -12,6 +14,8 @@
 #include "sandbox_service/isolation_port.hpp"
 
 namespace ark::runtime {
+
+struct AnomalyRuntimeState;
 
 enum class AnomalyPolicy : uint8_t {
     Passthrough = 0, /* Run original SpecialSceneModifier behavior */
@@ -93,6 +97,7 @@ public:
     [[nodiscard]] std::vector<std::string> hooked_class_names() const;
 
 private:
+    std::shared_ptr<AnomalyRuntimeState> state_;
     const core::RttiResolver& resolver_;
     core::NativeHookRegistry& hook_registry_;
     core::ILogger* logger_ = nullptr;

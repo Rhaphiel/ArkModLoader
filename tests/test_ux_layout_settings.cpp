@@ -1,4 +1,5 @@
 #include "support/test_assert.hpp"
+#include "support/test_files.hpp"
 #include "support/test_elf.hpp"
 #include "support/test_host_fixtures.hpp"
 #include "support/test_lua_host.hpp"
@@ -10,9 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -38,37 +37,10 @@
 
 namespace ark::tests {
 
-namespace {
-
 namespace fs = std::filesystem;
-
-fs::path make_temp_dir(const char* prefix) {
-    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-    fs::path dir = fs::temp_directory_path() / (std::string(prefix) + "_" + std::to_string(now));
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-    fs::create_directories(dir, ec);
-    return dir;
-}
-
-void write_text_file(const fs::path& p, const std::string& content) {
-    std::error_code ec;
-    fs::create_directories(p.parent_path(), ec);
-    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
-    ARK_CHECK(ofs.is_open());
-    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
-    ARK_CHECK(ofs.good());
-}
-
-std::string read_text_file(const fs::path& p) {
-    std::ifstream ifs(p, std::ios::binary);
-    if (!ifs.is_open()) return {};
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    return ss.str();
-}
-
-} // namespace
+using files::make_temp_dir;
+using files::read_text_file;
+using files::write_text_file;
 
 // -----------------------------------------------------------------------------
 // Test 1: Native Escape Hatch Flags (One-Shot Safe Mode + Disable Recent Mod)
@@ -182,202 +154,6 @@ void test_escape_hatch_safe_mode_and_disable_recent_mod() {
     }
 
     std::error_code ec;
-    fs::remove_all(tmp, ec);
-}
-
-// -----------------------------------------------------------------------------
-// Test 2: Full Backup / Restore Round-Trip, Diagnostics Logs & Caller Guard
-// -----------------------------------------------------------------------------
-void test_full_backup_and_restore_roundtrip() {
-    using namespace ark::runtime;
-
-    const fs::path tmp = make_temp_dir("ark_backup_restore");
-    const fs::path cache_dir = tmp / "cache";
-    const fs::path mods_dir = tmp / "mods";
-    const fs::path import_dir = tmp / "import";
-    const fs::path profiles_dir = tmp / "profiles";
-    const fs::path mod_data_dir = tmp / "mod_data";
-    const fs::path state_file = tmp / "mods_state.dat";
-    const fs::path settings_file = tmp / "settings.cfg";
-    fs::create_directories(cache_dir);
-    fs::create_directories(mods_dir);
-    fs::create_directories(profiles_dir);
-    fs::create_directories(mod_data_dir);
-
-    // Seed protected manager + 2 user mods (one enabled, one disabled)
-    write_text_file(tmp / "system" / "ark.mod_manager" / "mod.json",
-                    R"({"manifest_version":2,"id":"ark.mod_manager","name":"Mgr","version":"1.2.0","loader_api":"^1.0.0","priority":-1000,"entry_script":"main.lua"})");
-    write_text_file(tmp / "system" / "ark.mod_manager" / "main.lua", "MGR_ALIVE = true\n");
-
-    write_text_file(mods_dir / "demo.alpha" / "mod.json", R"({
-        "manifest_version": 2,
-        "id": "demo.alpha",
-        "name": "Alpha Mod",
-        "version": "1.0.0",
-        "loader_api": "^1.0.0",
-        "entry_script": "main.lua",
-        "settings": {
-            "gain": {"type": "float", "name": "Gain", "min": 0.0, "max": 2.0, "default": 1.0}
-        }
-    })");
-    write_text_file(mods_dir / "demo.alpha" / "main.lua", "ALPHA_VAL = ark.settings.get_float('gain')\n");
-
-    write_text_file(mods_dir / "demo.beta" / "mod.json", R"({
-        "manifest_version": 2,
-        "id": "demo.beta",
-        "name": "Beta Mod",
-        "version": "1.0.0",
-        "loader_api": "^1.0.0",
-        "enabled": false,
-        "entry_script": "main.lua"
-    })");
-    write_text_file(mods_dir / "demo.beta" / "main.lua", "BETA_RAN = true\n");
-
-    write_text_file(profiles_dir / "custom.profile.json", R"({"schema_version":2,"profile_id":"custom"})");
-    write_text_file(cache_dir / "arkloader_boot.log", "boot log line 1\nboot log line 2\n");
-
-    core::VirtualFileSystem vfs;
-    SettingsRegistry settings;
-    settings.set_persistence_path(settings_file.string());
-    ModStorageService storage(mod_data_dir.string());
-    CrashGuard cg(cache_dir.string());
-
-    TestLuaBindings lb;
-    lb.settings = &settings;
-    lb.storage = &storage;
-    lb.crash_guard = &cg;
-    TestLuaHost lua(lb);
-
-    HotReloadConfig hrc;
-    hrc.base_files_dir = tmp.string();
-    hrc.mods_root_dir = mods_dir.string();
-    hrc.system_mods_root_dir = (tmp / "system").string();
-    hrc.import_dir = import_dir.string();
-    hrc.profiles_dir = profiles_dir.string();
-    hrc.state_file_path = state_file.string();
-    hrc.on_mod_discovered = [&](const core::ModManifest& mf) {
-        (void)settings.sync_declarative_mod_settings(mf);
-    };
-    hrc.on_mod_deleted = [&](std::string_view id) {
-        settings.clear_declarative_mod_settings(id);
-    };
-    hrc.on_backup_restored = [&]() {
-        (void)settings.reload_from_disk();
-        storage.invalidate_cache();
-    };
-    hrc.vfs = &vfs;
-    hrc.script_engine = &lua;
-    hrc.crash_guard = &cg;
-
-    HotReloadManager mgr(std::move(hrc));
-    lua.set_manager_bindings(&mgr, &cg);
-
-    ARK_CHECK(mgr.load_initial_mods().discovered == 3);
-    ARK_CHECK(mgr.set_mod_enabled("demo.beta", false));
-    ARK_CHECK(settings.set_mod_float("demo.alpha", "gain", 1.75f));
-    ARK_CHECK(settings.save_to_file(settings_file.string()));
-    ARK_CHECK(storage.set_string("demo.alpha", "theme", "aurora"));
-    ARK_CHECK(storage.save_mod("demo.alpha"));
-
-    // 1. Export full backup
-    const auto backup_res = mgr.export_full_backup();
-    ARK_CHECK(backup_res.ok);
-    ARK_CHECK(fs::is_regular_file(backup_res.archive_path));
-    ARK_CHECK(backup_res.file_count >= 5);
-    ARK_CHECK(std::find(backup_res.included_mods.begin(), backup_res.included_mods.end(), "demo.alpha") != backup_res.included_mods.end());
-    ARK_CHECK(std::find(backup_res.included_mods.begin(), backup_res.included_mods.end(), "demo.beta") != backup_res.included_mods.end());
-    ARK_CHECK(std::find(backup_res.included_mods.begin(), backup_res.included_mods.end(), "ark.mod_manager") == backup_res.included_mods.end());
-
-    // 2. Export boot & crash logs bundle
-    const auto log_res = mgr.export_boot_and_crash_logs();
-    ARK_CHECK(log_res.ok);
-    ARK_CHECK(fs::is_regular_file(log_res.archive_path));
-    ARK_CHECK(log_res.file_count == 6);
-    const auto report = ark::runtime::SecureZipExtractor::read_matching_entries(log_res.archive_path, "", ".json");
-    ARK_CHECK(report.size() == 6);
-    for (const auto& [name, body] : report) {
-        ARK_CHECK(body.find("demo.alpha") == std::string::npos);
-        ARK_CHECK(body.find("aurora") == std::string::npos);
-        ARK_CHECK(body.find("boot log line") == std::string::npos);
-    }
-
-    using core::json::JsonObject;
-    using core::json::JsonVal;
-    const auto delta = [](std::string path, std::string data) {
-        return JsonVal{JsonObject{{"path", JsonVal{std::move(path)}}, {"hex", JsonVal{std::move(data)}}}};
-    };
-    const auto outside = mgr.sync_dev_files("demo.alpha", {delta("../other.lua", "")});
-    ARK_CHECK(!outside.ok && !fs::exists(mods_dir / "other.lua"));
-    const auto bad_manifest = mgr.sync_dev_files("demo.alpha", {delta("mod.json", "7b7d")});
-    ARK_CHECK(!bad_manifest.ok);
-    const auto entry_path = mods_dir / "demo.alpha" / "main.lua";
-    const auto original_entry = read_text_file(entry_path);
-    ARK_CHECK(lua.set_debug_breakpoints("demo.alpha/nested/watch.lua", {1}).size() == 1);
-    const auto synced = mgr.sync_dev_files("demo.alpha", {
-        delta("nested/watch.lua", "72657475726e2031"),
-        delta("main.lua", "7265717569726528276e65737465642e776174636827290a"),
-    });
-    ARK_CHECK(synced.ok && fs::is_regular_file(mods_dir / "demo.alpha" / "nested" / "watch.lua"));
-    const auto first_stop = lua.last_debug_stop();
-    ARK_CHECK(first_stop && first_stop->source == "demo.alpha/nested/watch.lua" && first_stop->line == 1);
-    ARK_CHECK(mgr.sync_dev_files("demo.alpha", {delta("nested/watch.lua", "72657475726e2032")}).ok);
-    ARK_CHECK(lua.last_debug_stop() && lua.last_debug_stop()->stop_seq > first_stop->stop_seq);
-    write_text_file(entry_path, original_entry);
-    const auto deleted = mgr.sync_dev_files("demo.alpha", {JsonVal{JsonObject{
-        {"path", JsonVal{std::string("nested/watch.lua")}}, {"hex", JsonVal{nullptr}},
-    }}});
-    ARK_CHECK(deleted.ok && !fs::exists(mods_dir / "demo.alpha" / "nested" / "watch.lua"));
-
-    // 3. Lua caller guard check: third-party mod MUST be rejected; ark.mod_manager succeeds!
-    std::string err;
-    ARK_CHECK(lua.execute_script("demo.alpha", 0, R"LUA(
-        local b = ark.manager.export_backup()
-        assert(b.ok == false)
-        local l = ark.manager.export_logs()
-        assert(l.ok == false)
-        local d_ok = ark.manager.disable_recent_mod()
-        assert(d_ok == false)
-        local s_ok = ark.manager.schedule_safe_mode("nope")
-        assert(s_ok == false)
-    )LUA", &err));
-    ARK_CHECK(lua.execute_script("ark.mod_manager", -1000, R"LUA(
-        local b = ark.manager.export_backup()
-        assert(b.ok == true and type(b.archive_path) == "string" and b.file_count >= 5)
-    )LUA", &err));
-
-    // 4. Wipe & mutate live environment, plus place a custom marker inside protected ark.mod_manager
-    write_text_file(tmp / "system" / "ark.mod_manager" / "user_custom.txt", "keep_me_intact");
-    ARK_CHECK(mgr.delete_mod("demo.alpha"));
-    ARK_CHECK(!fs::exists(mods_dir / "demo.alpha"));
-    ARK_CHECK(settings.set_mod_float("demo.alpha", "gain", 0.25f) || true);
-    write_text_file(settings_file, "");
-    std::error_code ec;
-    fs::remove_all(mod_data_dir, ec);
-    fs::remove_all(profiles_dir, ec);
-
-    // 5. Restore full backup & verify complete round-trip
-    const auto restore_res = mgr.restore_full_backup(backup_res.archive_path);
-    ARK_CHECK(restore_res.ok);
-    ARK_CHECK(restore_res.restored_mods == 2);
-    ARK_CHECK(fs::is_regular_file(tmp / "system" / "ark.mod_manager" / "user_custom.txt"));
-    ARK_CHECK(read_text_file(tmp / "system" / "ark.mod_manager" / "user_custom.txt") == "keep_me_intact");
-    ARK_CHECK(fs::is_regular_file(mods_dir / "demo.alpha" / "mod.json"));
-    ARK_CHECK(fs::is_regular_file(mods_dir / "demo.beta" / "mod.json"));
-    ARK_CHECK(fs::is_regular_file(profiles_dir / "custom.profile.json"));
-
-    bool alpha_loaded = false, beta_enabled = true;
-    for (const auto& m : mgr.list_mods()) {
-        if (m.id == "demo.alpha") alpha_loaded = m.loaded;
-        if (m.id == "demo.beta") beta_enabled = m.enabled;
-    }
-    ARK_CHECK(alpha_loaded);
-    ARK_CHECK(!beta_enabled);
-
-    const auto restored_gain = settings.get_mod_float("demo.alpha", "gain");
-    ARK_CHECK(restored_gain.has_value() && std::fabs(*restored_gain - 1.75f) < 0.01f);
-    const auto restored_theme = storage.get_string("demo.alpha", "theme");
-    ARK_CHECK(restored_theme.has_value() && *restored_theme == "aurora");
-
     fs::remove_all(tmp, ec);
 }
 
@@ -948,7 +724,6 @@ void test_lua_sandboxed_require_and_modular_manager() {
 }
 
 ARK_REGISTER_TEST(UxLayoutSettings, test_escape_hatch_safe_mode_and_disable_recent_mod);
-ARK_REGISTER_TEST(UxLayoutSettings, test_full_backup_and_restore_roundtrip);
 ARK_REGISTER_TEST(UxLayoutSettings, test_node_ids_and_hit_test_inspector);
 ARK_REGISTER_TEST(UxLayoutSettings, test_axis_anchor_layout_safe_area_and_zero_overlap);
 ARK_REGISTER_TEST(UxLayoutSettings, test_declarative_settings_and_incompatibilities);

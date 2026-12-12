@@ -3,7 +3,7 @@
 
 Generates VitePress-safe Chinese/bilingual API documentation pages under `wiki/api/`:
   - 7 grouped Lua 5.4 SDK reference pages (all IDL namespaces and functions)
-  - 3 grouped C-ABI v2.1 reference pages (all IDL tables and methods)
+  - 3 grouped C-ABI v2.2 reference pages (all IDL tables and methods)
   - 1 unified domain event catalog page (all 23 IDL events)
 
 Usage:
@@ -218,7 +218,7 @@ end)
 C_ABI_PAGE_GROUPS: List[Dict[str, Any]] = [
     {
         "file": "c-abi-host.md",
-        "title": "C-ABI v2.1：宿主内核接口表 (12 表)",
+        "title": "C-ABI v2.2：宿主内核接口表 (12 表)",
         "intro": "ArkModLoader 核心层导出的 12 张接口表：包含 18 个引导方法的 `ArkHostAPI`，以及通过 ModBus 按需获取的 Shadow VTable（v1.1 含 `canonical_vtable_of`）、同步 Dispatch、Event v2、VFS、生命周期、原生挂钩、绑定档案、只读绑定与桥接元数据、原生-Lua 桥接、宿主统一 JSON 解析器（`ark:json`）与字符串能力表。",
         "domains": [
             "core",
@@ -234,7 +234,7 @@ C_ABI_PAGE_GROUPS: List[Dict[str, Any]] = [
     },
     {
         "file": "c-abi-runtime.md",
-        "title": "C-ABI v2.1：运行时服务接口表 (11 表)",
+        "title": "C-ABI v2.2：运行时服务接口表 (11 表)",
         "intro": "ArkModLoader 模块化运行时宿主通过 ModBus 导出的 11 张领域服务接口表，涵盖玩法遥测、3D 几何、谱面管线、曲库、输入管线、UI 树、图形媒体、平台桥接、本地化/主题、综合运行时服务与沙箱网络。",
         "domains": [
             "gameplay",
@@ -252,7 +252,7 @@ C_ABI_PAGE_GROUPS: List[Dict[str, Any]] = [
     },
     {
         "file": "c-abi-extensions.md",
-        "title": "C-ABI v2.1：第一方扩展接口表 (7 表)",
+        "title": "C-ABI v2.2：第一方扩展接口表 (7 表)",
         "intro": "8 个独立第一方扩展中对外通过 ModBus 导出 C-ABI 服务的 7 张接口表（动态立绘、搭档技能、剧情/VN、段位修饰符、回放与 Ghost，以及可选运维网络组的诊断上报与社区自更新），第三方原生 Mod 可直接导入复用。",
         "domains": [
             "live_art",
@@ -514,6 +514,8 @@ def render_c_abi_page(group: Dict[str, Any], domains: Dict[str, Dict[str, Any]])
                 )
             lines.append("")
 
+            if tbl.get("doc"):
+                lines.extend([str(tbl["doc"]).strip(), ""])
             methods = tbl.get("methods") or []
             lines.extend(
                 [

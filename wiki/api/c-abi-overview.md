@@ -1,6 +1,6 @@
-# 原生 C-ABI v2.1 与 C++20 SDK 指南
+# 原生 C-ABI v2.2 与 C++20 SDK 指南
 
-ArkModLoader 的原生接口采用 **C-ABI `v2.1` (`0x00020001`)**（严格向后兼容 `v2.0` 锁文件，见 `ADR-005`），并提供纯头文件 C++20 封装 **`ark_sdk_cpp`**（`sdk/cpp/ark_sdk.hpp`）。
+ArkModLoader 的原生接口采用 **C-ABI `v2.2` (`0x00020002`)**（保持 `v2.0` 兼容，见 `ADR-005`），并提供纯头文件 C++20 封装 **`ark_sdk_cpp`**（`sdk/cpp/ark_sdk.hpp`）。`ArkShadowVTableAPI` v1.2 追加 Around 调用，`ArkHostLifecycleAPI` v1.1 追加场景初始化事件。
 
 ## 一、设计要点
 
@@ -20,7 +20,7 @@ bool     ark_mod_init(const ArkHostAPI* host, ArkModContext* ctx, const ArkModMe
 void     ark_mod_shutdown(void);
 ```
 
-- `ark_mod_min_api_version()`：返回插件要求的最低宿主 `ArkHostAPI` 版本（需与 `mod.json` 的 `abi_min` 对齐：仅依赖 `v2.0` 接口时返回 `ARK_API_MAKE_VERSION(2u, 0u)`，依赖 `ark:json` 或 `canonical_vtable_of` 等 `v2.1` 接口时返回 `ARK_API_MAKE_VERSION(2u, 1u)`）。
+- `ark_mod_min_api_version()` 返回插件要求的最低 C-ABI 版本，并与 `mod.json` 的 `abi_min` 对齐。依赖 `ark:json` 或 `canonical_vtable_of` 时声明 `2.1`，依赖 Around 或 `subscribe_scene_init` 时声明 `2.2`。
 - `ark_mod_init(...)`：保存 `host` 与 `ctx`、输出静态 `ArkModMetadata` 指针、导入所需 ModBus 服务表并注册回调；返回 `false` 时宿主尝试清理已注册资源。
 - `ark_mod_shutdown()`：按相反顺序释放订阅、回调与状态。
 

@@ -3,7 +3,7 @@
 ArkModLoader 设计了 Mod 分类、连接域名检测、权限检查、安全模式与 `.amod` 签名校验等机制，用于在支持离线与社区服扩展的同时，尽量降低影响官方服务器或游戏稳定性的风险。
 
 ::: warning 内部测试风险提示
-当前版本（`2.8.1-beta`）的隔离规则与 Hook 拦截依赖目标版本的绑定命中情况，可能存在覆盖不全或边界缺陷。请勿在重要官方账号环境下测试改谱、变速或自定义游玩类 Mod。
+当前版本（`2.9.0-beta`）的隔离规则与 Hook 拦截依赖目标版本的绑定命中情况，可能存在覆盖不全或边界缺陷。请勿在重要官方账号环境下测试改谱、变速或自定义游玩类 Mod。
 :::
 
 ---
@@ -71,7 +71,7 @@ Mod 可在 `mod.json` 的 `type` 字段声明自身类别（若运行期触发 `
 ## 四、Lua 沙箱、安全模式与安装回滚
 
 ### 1. Lua 5.4.7 隔离边界
-- 每个 Mod 使用独立 `_ENV` 全局表，`ark.*` 以只读代理方式暴露；内置标准库 `require("ark_stdlib.*")` 以纯文本隔离加载并递归加挂只读代理表（禁止直接写与 `rawset`），绝不穿透至宿主文件系统。
+- 每个用户 Mod 运行在独立 Lua VM 中（默认 16 MiB，可通过 `lua_memory_limit_mb` 声明 32 MiB，用户合计上限 80 MiB；内置 `ark.mod_manager` 使用独立 16 MiB VM），`ark.*` 以只读代理方式暴露；内置标准库 `require("ark_stdlib.*")` 以纯文本隔离加载并递归加挂只读代理表（禁止直接写与 `rawset`），绝不穿透至宿主文件系统。
 - 默认移除 `os`、`io`、`package`、`debug`、`dofile`、`loadfile` 等危险标准库；持久化读写通过 `ark.storage.*` 完成（拦截路径穿越 `..`、符号链接及 `.so`/ELF/DEX 文件）。
 - `ark.reflect` 仅暴露 `ArkBind` 编译期白名单元数据（`UserData`、`ScorePolicy`、`HttpClient` 等 `reflect(forbidden)` 类在代码生成期即彻底剔除，且托管 `ReflectRef` 永不泄露裸内存地址）；任何写入、变更调用或虚函数 Hook 均强锁离线沙箱、不可逆 `NOT SAVED` 与 `*.lowiro.com` 物理阻断。
 - 单次脚本调用设置 **500,000 指令上限**，避免死循环长时间阻塞主线程。
@@ -80,8 +80,10 @@ Mod 可在 `mod.json` 的 `type` 字段声明自身类别（若运行期触发 `
 - 启动或运行期间如触发 `SIGSEGV`/`SIGABRT`，`CrashBreadcrumb` 会尽量记录当前执行归属；下次启动时 `CrashGuard` 将对应 Mod 或扩展加入隔离列表。
 - 连续启动失败达到阈值后会进入**当前进程内安全模式**：仅加载内置 `ark.mod_manager` 以便用户排查；点击“退出安全模式”后需重启进程生效。
 
-### 3. 事务化更新与恢复
+### 3. 事务化更新、整机备份恢复与原生加载前校验
 - Mod 目录更新与压缩包批量导入采用同文件系统两阶段暂存目录（`.ark_tx_<seq>`）和事务日志（`mod_install_tx`），安装中途失败或进程被终止时，在下次启动通过 `recover_interrupted_installs()` 回滚到更新前状态。
+- 整机备份导出与恢复（`docs/BACKUP_FORMAT.md`）采用受检目录收集、写入暂停与两阶段事务日志（`.ark_restore/pending/plan.json`），支持默认 `v1` 与可选逐文件 SHA-256 `v2` 清单；提交失败自动回滚保留原文件与存活 VM，遇到未来 `schema_version` 或内部未来 `ARKDOC` 版本时拒绝恢复并保留原件。
+- 所有原生扩展在调用 `ark_mod_init()` 前必须通过 `ark_mod_min_api_version` 与宿主 C-ABI 版本校验（缺入口或不兼容即关闭句柄并报告所需与实际宿主 ABI，详见 `docs/adr/ADR-006-runtime-compatibility.md`）。
 
 ---
 

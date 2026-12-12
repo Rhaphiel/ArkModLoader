@@ -136,8 +136,9 @@ LuaScriptHost* get_host(lua_State* L) {
 
 } // namespace lua_bind
 
-LuaVmCore::LuaVmCore(size_t max_memory_bytes) {
+LuaVmCore::LuaVmCore(size_t max_memory_bytes, std::shared_ptr<MemoryBudget> budget) {
     alloc_state_.limit_bytes.store(max_memory_bytes, std::memory_order_relaxed);
+    alloc_state_.budget = std::move(budget);
 }
 
 LuaVmCore::~LuaVmCore() {
@@ -155,21 +156,32 @@ void* LuaVmCore::bounded_alloc(void* ud, void* ptr, size_t osize, size_t nsize) 
             const size_t prev = st->used_bytes.fetch_sub(old_bytes, std::memory_order_relaxed);
             if (prev < old_bytes) st->used_bytes.store(0, std::memory_order_relaxed);
             st->total_freed_bytes.fetch_add(old_bytes, std::memory_order_relaxed);
+            if (st->budget) st->budget->used.fetch_sub(old_bytes, std::memory_order_relaxed);
         }
         return nullptr;
     }
 
     const size_t limit = st->limit_bytes.load(std::memory_order_relaxed);
-    if (nsize > old_bytes) {
-        const size_t delta = nsize - old_bytes;
+    const size_t growth = nsize > old_bytes ? nsize - old_bytes : 0;
+    if (growth) {
         const size_t cur = st->used_bytes.load(std::memory_order_relaxed);
-        if (limit > 0 && (delta > limit || cur > limit - delta)) {
+        if (limit > 0 && (growth > limit || cur > limit - growth)) {
             return nullptr;
+        }
+        if (auto& budget = st->budget) {
+            const size_t group_limit = budget->limit.load(std::memory_order_relaxed);
+            size_t group_used = budget->used.load(std::memory_order_relaxed);
+            do {
+                if (group_limit > 0 && (growth > group_limit || group_used > group_limit - growth)) return nullptr;
+            } while (!budget->used.compare_exchange_weak(group_used, group_used + growth, std::memory_order_relaxed));
         }
     }
 
     void* next = std::realloc(ptr, nsize);
-    if (!next) return nullptr;
+    if (!next) {
+        if (st->budget && growth) st->budget->used.fetch_sub(growth, std::memory_order_relaxed);
+        return nullptr;
+    }
 
     if (nsize >= old_bytes) {
         const size_t delta = nsize - old_bytes;
@@ -177,11 +189,18 @@ void* LuaVmCore::bounded_alloc(void* ud, void* ptr, size_t osize, size_t nsize) 
         st->total_alloc_bytes.fetch_add(delta, std::memory_order_relaxed);
         size_t peak = st->peak_bytes.load(std::memory_order_relaxed);
         while (after > peak && !st->peak_bytes.compare_exchange_weak(peak, after, std::memory_order_relaxed)) {}
+        if (auto& budget = st->budget) {
+            const size_t group_after = budget->used.load(std::memory_order_relaxed);
+            size_t group_peak = budget->peak.load(std::memory_order_relaxed);
+            while (group_after > group_peak &&
+                   !budget->peak.compare_exchange_weak(group_peak, group_after, std::memory_order_relaxed)) {}
+        }
     } else {
         const size_t delta = old_bytes - nsize;
         const size_t prev = st->used_bytes.fetch_sub(delta, std::memory_order_relaxed);
         if (prev < delta) st->used_bytes.store(0, std::memory_order_relaxed);
         st->total_freed_bytes.fetch_add(delta, std::memory_order_relaxed);
+        if (st->budget) st->budget->used.fetch_sub(delta, std::memory_order_relaxed);
     }
     return next;
 }
@@ -200,77 +219,89 @@ lua_State* LuaVmCore::open_vm_locked(LuaScriptHost* host_ptr,
     *static_cast<LuaVmCore**>(lua_getextraspace(L_)) = this;
     vm_token_ = std::make_shared<bool>(true);
 
-    static constexpr luaL_Reg kSafeLibs[] = {
-        {LUA_GNAME, luaopen_base},
-        {LUA_COLIBNAME, luaopen_coroutine},
-        {LUA_TABLIBNAME, luaopen_table},
-        {LUA_STRLIBNAME, luaopen_string},
-        {LUA_MATHLIBNAME, luaopen_math},
-        {LUA_UTF8LIBNAME, luaopen_utf8},
-    };
-    for (const auto& lib : kSafeLibs) {
-        luaL_requiref(L_, lib.name, lib.func, 1);
-        lua_pop(L_, 1);
-    }
-
-    for (const char* blocked : {"dofile", "loadfile", "load"}) {
-        lua_pushnil(L_);
-        lua_setglobal(L_, blocked);
-    }
-
-    lua_pushglobaltable(L_);
-    wrap_field(L_, "pcall", &forward_checked);
-    wrap_field(L_, "xpcall", &checked_xpcall);
-    lua_pop(L_, 1);
-    lua_pushcfunction(L_, &query_gc);
-    lua_setglobal(L_, "collectgarbage");
-
-    lua_getglobal(L_, LUA_COLIBNAME);
-    for (const char* name : {"create", "resume", "close"}) wrap_field(L_, name, &charge_coroutine);
-    wrap_field(L_, "wrap", &wrap_coroutine);
-    lua_pop(L_, 1);
-
-    lua_getglobal(L_, LUA_STRLIBNAME);
-    for (const char* name : {"find", "match", "gsub", "gmatch"}) wrap_field(L_, name, &bounded_pattern_call);
-    lua_pop(L_, 1);
-
-    if (luaL_newmetatable(L_, lua_bind::kModIdentityMetaName)) {
-        if (mod_identity_gc) {
-            lua_pushcfunction(L_, mod_identity_gc);
-            lua_setfield(L_, -2, "__gc");
+    struct VmSettings {
+        LuaScriptHost* host_ptr;
+        const char* const* locked_meta_names;
+        size_t locked_meta_count;
+        LuaCFunction mod_identity_gc;
+    } init{host_ptr, locked_meta_names, locked_meta_count, mod_identity_gc};
+    lua_pushcfunction(L_, ([](lua_State* L) {
+        const auto& settings = *static_cast<const VmSettings*>(lua_touserdata(L, 1));
+        static constexpr luaL_Reg kSafeLibs[] = {
+            {LUA_GNAME, luaopen_base},
+            {LUA_COLIBNAME, luaopen_coroutine},
+            {LUA_TABLIBNAME, luaopen_table},
+            {LUA_STRLIBNAME, luaopen_string},
+            {LUA_MATHLIBNAME, luaopen_math},
+            {LUA_UTF8LIBNAME, luaopen_utf8},
+        };
+        for (const auto& lib : kSafeLibs) {
+            luaL_requiref(L, lib.name, lib.func, 1);
+            lua_pop(L, 1);
         }
-        lua_pushstring(L_, lua_bind::kLockedMetaTag);
-        lua_setfield(L_, -2, "__metatable");
-    }
-    lua_pop(L_, 1);
 
-    for (size_t i = 0; i < locked_meta_count; ++i) {
-        const char* meta_name = locked_meta_names ? locked_meta_names[i] : nullptr;
-        if (!meta_name || !meta_name[0]) continue;
-        if (luaL_newmetatable(L_, meta_name)) {
-            lua_pushstring(L_, lua_bind::kLockedMetaTag);
-            lua_setfield(L_, -2, "__metatable");
+        for (const char* blocked : {"dofile", "loadfile", "load"}) {
+            lua_pushnil(L);
+            lua_setglobal(L, blocked);
         }
-        lua_pop(L_, 1);
-    }
 
-    // Lock the shared string metatable so no mod can tamper with string methods globally.
-    lua_pushliteral(L_, "");
-    if (lua_getmetatable(L_, -1)) {
-        lua_getfield(L_, -1, "__index");
-        if (lua_istable(L_, -1)) {
-            push_shallow_table_copy(L_, -1);
-            lua_setfield(L_, -3, "__index");
+        lua_pushglobaltable(L);
+        wrap_field(L, "pcall", &forward_checked);
+        wrap_field(L, "xpcall", &checked_xpcall);
+        lua_pop(L, 1);
+        lua_pushcfunction(L, &query_gc);
+        lua_setglobal(L, "collectgarbage");
+
+        lua_getglobal(L, LUA_COLIBNAME);
+        for (const char* name : {"create", "resume", "close"}) wrap_field(L, name, &charge_coroutine);
+        wrap_field(L, "wrap", &wrap_coroutine);
+        lua_pop(L, 1);
+
+        lua_getglobal(L, LUA_STRLIBNAME);
+        for (const char* name : {"find", "match", "gsub", "gmatch"}) wrap_field(L, name, &bounded_pattern_call);
+        lua_pop(L, 1);
+
+        if (luaL_newmetatable(L, lua_bind::kModIdentityMetaName)) {
+            if (settings.mod_identity_gc) {
+                lua_pushcfunction(L, settings.mod_identity_gc);
+                lua_setfield(L, -2, "__gc");
+            }
+            lua_pushstring(L, lua_bind::kLockedMetaTag);
+            lua_setfield(L, -2, "__metatable");
         }
-        lua_pop(L_, 1);
-        lua_pushstring(L_, lua_bind::kLockedMetaTag);
-        lua_setfield(L_, -2, "__metatable");
-        lua_pop(L_, 1);
-    }
-    lua_pop(L_, 1);
+        lua_pop(L, 1);
 
-    lua_pushlightuserdata(L_, host_ptr);
-    lua_rawsetp(L_, LUA_REGISTRYINDEX, &kHostRegistryKey);
+        for (size_t i = 0; i < settings.locked_meta_count; ++i) {
+            const char* meta_name = settings.locked_meta_names ? settings.locked_meta_names[i] : nullptr;
+            if (!meta_name || !meta_name[0]) continue;
+            if (luaL_newmetatable(L, meta_name)) {
+                lua_pushstring(L, lua_bind::kLockedMetaTag);
+                lua_setfield(L, -2, "__metatable");
+            }
+            lua_pop(L, 1);
+        }
+
+        // Lock the shared string metatable so no mod can tamper with string methods globally.
+        lua_pushliteral(L, "");
+        if (lua_getmetatable(L, -1)) {
+            lua_getfield(L, -1, "__index");
+            if (lua_istable(L, -1)) {
+                push_shallow_table_copy(L, -1);
+                lua_setfield(L, -3, "__index");
+            }
+            lua_pop(L, 1);
+            lua_pushstring(L, lua_bind::kLockedMetaTag);
+            lua_setfield(L, -2, "__metatable");
+            lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+
+        lua_pushlightuserdata(L, settings.host_ptr);
+        lua_rawsetp(L, LUA_REGISTRYINDEX, &kHostRegistryKey);
+        return 0;
+    }));
+    lua_pushlightuserdata(L_, &init);
+    if (lua_pcall(L_, 1, 0, 0) != LUA_OK) close_vm_locked();
     return L_;
 }
 

@@ -246,14 +246,19 @@ LuaEvalResult LuaDebugSession::eval_repl(LuaScriptHost& host,
                                          bool try_expression) {
     LuaEvalResult out;
     std::lock_guard lock(host.vm_mutex());
-    lua_State* L = host.vm_state();
+    const std::string target_mod = mod_id.empty() ? std::string("ark.repl") : std::string(mod_id);
+    LuaScriptHost::ScopedVm selected(host, target_mod, true);
+    lua_State* L = selected.state();
     if (!L) {
         out.error = "Lua VM not initialized";
         return out;
     }
 
-    const std::string target_mod = mod_id.empty() ? std::string("ark.repl") : std::string(mod_id);
     const int env_ref = host.ensure_mod_env_locked(target_mod, 0);
+    if (env_ref == LUA_NOREF) {
+        out.error = "Lua environment allocation failed";
+        return out;
+    }
     const std::string chunk_name = "@" + target_mod + ":repl";
     const int base_top = lua_gettop(L);
 

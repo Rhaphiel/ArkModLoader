@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -82,6 +83,9 @@ public:
     bool save_to_file(std::string_view path) const;
     bool load_from_file(std::string_view path);
     bool reload_from_disk() override;
+    bool save_persisted() const override;
+    void set_writes_paused(bool paused) override;
+    [[nodiscard]] bool writes_paused() const override;
     size_t sync_declarative_mod_settings(const core::ModManifest& manifest) override;
     void clear_declarative_mod_settings(std::string_view mod_id) override;
 
@@ -137,6 +141,7 @@ private:
     uint64_t registry_hook_handle_ = 0;
     bool inline_installed_ = false;
     mutable std::mutex mutex_;
+    std::atomic<bool> writes_paused_{false};
     std::string persistence_path_;
     DomainStore global_store_{false};
     DomainStore mod_store_{true};

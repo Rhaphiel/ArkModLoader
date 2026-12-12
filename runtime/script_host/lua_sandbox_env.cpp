@@ -535,7 +535,8 @@ void LuaSandboxEnv::init_template_locked(lua_State* L,
                                          const std::function<void()>& replay_native_namespaces) {
     if (!L) return;
     lua_newtable(L);
-    ark_template_ref_ = luaL_ref(L, LUA_REGISTRYINDEX);
+    const int template_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    ark_templates_.insert_or_assign(L, template_ref);
 
     for (const auto& ns : registered_namespaces_) {
         apply_namespace_to_template_locked(L, ns);
@@ -543,7 +544,7 @@ void LuaSandboxEnv::init_template_locked(lua_State* L,
     if (replay_native_namespaces) {
         replay_native_namespaces();
     }
-    lua_rawgeti(L, LUA_REGISTRYINDEX, ark_template_ref_);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, template_ref);
     const int tpl_idx = lua_gettop(L);
     for (const auto& [key, hook] : custom_namespace_hooks_) {
         (void)key;
@@ -556,13 +557,23 @@ void LuaSandboxEnv::reset_for_vm_close_locked() {
     mod_envs_.clear();
     mod_script_roots_.clear();
     deprecated_warned_.clear();
-    ark_template_ref_ = LUA_NOREF;
+    ark_templates_.clear();
+}
+
+void LuaSandboxEnv::forget_vm_locked(lua_State* L) {
+    ark_templates_.erase(L);
+}
+
+int LuaSandboxEnv::ark_template_ref(lua_State* L) const noexcept {
+    const auto it = ark_templates_.find(L);
+    return it == ark_templates_.end() ? LUA_NOREF : it->second;
 }
 
 void LuaSandboxEnv::apply_namespace_to_template_locked(lua_State* L, const OwnedNamespaceRecord& ns) {
-    if (!L || ark_template_ref_ == LUA_NOREF) return;
+    const int template_ref = ark_template_ref(L);
+    if (template_ref == LUA_NOREF) return;
 
-    lua_rawgeti(L, LUA_REGISTRYINDEX, ark_template_ref_);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, template_ref);
     int target_idx = lua_gettop(L);
 
     if (!ns.path.empty()) {
@@ -613,9 +624,8 @@ void LuaSandboxEnv::apply_namespace_to_template_locked(lua_State* L, const Owned
 
 int LuaSandboxEnv::ensure_mod_env_locked(lua_State* L,
                                          LuaScriptHost* host,
-                                         std::string_view mod_id,
+                                         const std::string& key,
                                          int32_t priority) {
-    const std::string key(mod_id);
     if (auto it = mod_envs_.find(key); it != mod_envs_.end() && it->second.env_ref != LUA_NOREF) {
         if (it->second.priority_slot) {
             *it->second.priority_slot = priority;
@@ -623,11 +633,10 @@ int LuaSandboxEnv::ensure_mod_env_locked(lua_State* L,
         return it->second.env_ref;
     }
 
-    auto identity = std::make_shared<lua_bind::ModIdentity>(
-        lua_bind::ModIdentity{host, key, priority});
     auto* mem = lua_newuserdatauv(L, sizeof(lua_bind::ModIdentityUserdata), 0);
-    new (mem) lua_bind::ModIdentityUserdata{identity};
     luaL_setmetatable(L, lua_bind::kModIdentityMetaName);
+    auto* identity = new (mem) lua_bind::ModIdentityUserdata{
+        std::make_shared<lua_bind::ModIdentity>(lua_bind::ModIdentity{host, key, priority})};
     const int identity_ud_idx = lua_gettop(L);
 
     lua_newtable(L);
@@ -672,8 +681,8 @@ int LuaSandboxEnv::ensure_mod_env_locked(lua_State* L,
     lua_setfield(L, env_idx, "require");
 
     int ark_cache_ref = LUA_NOREF;
-    if (ark_template_ref_ != LUA_NOREF) {
-        lua_rawgeti(L, LUA_REGISTRYINDEX, ark_template_ref_);
+    if (const int template_ref = ark_template_ref(L); template_ref != LUA_NOREF) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, template_ref);
         const int tpl_idx = lua_gettop(L);
         ark_cache_ref = push_lazy_mod_ark_proxy(L, tpl_idx, identity_ud_idx);
         lua_setfield(L, env_idx, "ark");
@@ -684,8 +693,8 @@ int LuaSandboxEnv::ensure_mod_env_locked(lua_State* L,
     const int env_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     lua_pop(L, 2);
 
-    int32_t* prio_slot = &identity->priority;
-    mod_envs_[key] = ModEnvRecord{env_ref, ark_cache_ref, std::move(identity), prio_slot};
+    int32_t* prio_slot = &identity->identity->priority;
+    mod_envs_[key] = ModEnvRecord{L, env_ref, ark_cache_ref, identity->identity, prio_slot};
     return env_ref;
 }
 
@@ -693,6 +702,7 @@ void LuaSandboxEnv::remove_mod_locked(lua_State* L, std::string_view mod_id) {
     const std::string key(mod_id);
     mod_script_roots_.erase(key);
     mod_capabilities_.erase(key);
+    mod_capability_ids_.erase(key);
     mod_experimental_apis_.erase(key);
 
     const std::string prefix = key + "|";
@@ -718,6 +728,7 @@ void LuaSandboxEnv::remove_mod_locked(lua_State* L, std::string_view mod_id) {
 void LuaSandboxEnv::invalidate_mod_ark_cache_locked(lua_State* L, std::string_view top_key) {
     if (!L || top_key.empty()) return;
     for (const auto& [_, rec] : mod_envs_) {
+        if (rec.state != L) continue;
         if (rec.ark_cache_ref == LUA_NOREF || rec.ark_cache_ref == LUA_REFNIL) continue;
         lua_rawgeti(L, LUA_REGISTRYINDEX, rec.ark_cache_ref);
         if (lua_istable(L, -1)) {
@@ -776,7 +787,8 @@ void LuaSandboxEnv::register_namespace_locked(lua_State* L, const LuaNamespaceSp
         }
     }
 
-    apply_namespace_to_template_locked(L, *ns_it);
+    (void)L;
+    for (const auto& [state, _] : ark_templates_) apply_namespace_to_template_locked(state, *ns_it);
 }
 
 void LuaSandboxEnv::register_custom_namespace_hook_locked(lua_State* L,
@@ -791,10 +803,13 @@ void LuaSandboxEnv::register_custom_namespace_hook_locked(lua_State* L,
         custom_namespace_hooks_.emplace_back(k, std::move(hook));
         it = std::prev(custom_namespace_hooks_.end());
     }
-    if (L && ark_template_ref_ != LUA_NOREF && it->second) {
-        lua_rawgeti(L, LUA_REGISTRYINDEX, ark_template_ref_);
-        it->second(L, lua_gettop(L));
-        lua_pop(L, 1);
+    (void)L;
+    if (it->second) {
+        for (const auto& [state, ref] : ark_templates_) {
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            it->second(state, lua_gettop(state));
+            lua_pop(state, 1);
+        }
     }
 }
 

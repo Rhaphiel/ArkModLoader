@@ -12,7 +12,7 @@
 | Declared narrow service ports | **27** | `runtime/**/module.yaml` |
 | Standalone C-ABI first-party extensions | **8** | `extensions/*/mod.json` |
 | SDK IDL domains | **29** | `sdk/idl/manifest.yaml` |
-| Converged C-ABI version | **v2.1** (`ArkHostAPI`: **18** bootstrap methods) | `sdk/idl/manifest.yaml` / `sdk/c_api/abi_v2.0.lock.json` |
+| Converged C-ABI version | **v2.2** (`ArkHostAPI`: **18** bootstrap methods) | `sdk/idl/manifest.yaml` / `sdk/c_api/abi_v2.0.lock.json` |
 | Public C-ABI headers / structs / enums | **27** / **135** / **20** | `sdk/c_api/*.h` |
 | Unified IDL event catalog entries | **23** | `sdk/idl/*.yaml` |
 | Declarative Lua SDK namespaces / functions | **46** / **767** | `sdk/idl/*.yaml` |
@@ -41,23 +41,24 @@
 
 ## Verification & Test Coverage
 
-- **Per-test CTest registrations**: **185** across **21** suites
-- **Python tooling tests (`tools/test_tools_suite.py`)**: **31**
+- **Per-test CTest registrations**: **207** across **22** suites
+- **Python tooling tests (`tools/test_tools_suite.py`)**: **33**
 - **libFuzzer untrusted-input targets**: **7** (`fuzz_aff, fuzz_amod_zip, fuzz_binding_profile, fuzz_ipc_jsonrpc, fuzz_json, fuzz_manifest, fuzz_wasm_module`)
 
 | CTest Suite | Registered Tests |
 | :--- | :---: |
-| `UxLayoutSettings` | 6 |
-| `api_extensions` | 7 |
+| `UxLayoutSettings` | 5 |
+| `api_extensions` | 10 |
 | `audio_catalog` | 8 |
+| `backup_restore` | 8 |
 | `binding_profiles` | 14 |
-| `configuration` | 4 |
-| `core_hooks` | 16 |
+| `configuration` | 5 |
+| `core_hooks` | 15 |
 | `extensions` | 8 |
 | `gameplay_charts` | 8 |
 | `hook_contracts` | 3 |
-| `mod_isolation` | 9 |
-| `mods_sandbox` | 23 |
+| `mod_isolation` | 17 |
+| `mods_sandbox` | 26 |
 | `ops_extensions` | 5 |
 | `package_trust` | 7 |
 | `runtime_contracts` | 21 |
@@ -65,7 +66,7 @@
 | `sdk_contracts` | 9 |
 | `ui_ipc` | 14 |
 | `wasm_host` | 4 |
-| `wp210` | 4 |
+| `wp210` | 5 |
 | `wp220` | 4 |
 | `wp230` | 7 |
 

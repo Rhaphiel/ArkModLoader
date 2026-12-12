@@ -89,6 +89,40 @@ void test_shadow_chain_clone_and_destroy() {
     shadow.clear();
 }
 
+void test_shadow_around_proceed_and_detach() {
+    using namespace core;
+    PolyNode node;
+    ShadowVTableManager shadow;
+    auto** original = *reinterpret_cast<void***>(&node);
+    ARK_CHECK(shadow.track(&node, {original, kTagSlot + 1, true}));
+    std::vector<int> order;
+    ARK_CHECK(shadow.hook_instance_vslot_around("outer", &node, kTagSlot, VCallSignature::Int_This, 10,
+        [&](ArkVCallFrame& frame, ArkVCallProceedFn proceed, void* context) {
+            order.push_back(1);
+            proceed(&frame, context);
+            proceed(&frame, context);
+            ARK_CHECK(frame.return_gpr[0] == 7);
+            order.push_back(3);
+            frame.return_gpr[0] = 42;
+        }));
+    ARK_CHECK(shadow.hook_instance_vslot_around("inner", &node, kTagSlot, VCallSignature::Int_This, 5,
+        [&](ArkVCallFrame& frame, ArkVCallProceedFn proceed, void* context) {
+            order.push_back(2);
+            ARK_CHECK(shadow.detach(&node));
+            proceed(&frame, context);
+            ARK_CHECK(frame.return_gpr[0] == 5);
+            frame.return_gpr[0] += 2;
+        }));
+    void** stale = *reinterpret_cast<void***>(&node);
+    const auto call = [entry = reinterpret_cast<int (*)(void*)>(stale[kTagSlot])](PolyNode& value) { return entry(&value); };
+    ARK_CHECK(call(node) == 42);
+    ARK_CHECK(order == (std::vector<int>{1, 2, 3}));
+    ShadowVTableManager::advance_frame();
+    ShadowVTableManager::advance_frame();
+    ARK_CHECK(reinterpret_cast<int (*)(void*)>(stale[kTagSlot])(&node) == 5);
+    ShadowVTableManager::advance_frame();
+}
+
 void test_event_order_and_prefilter() {
     runtime::TypedEventBus events;
     struct Event {};
@@ -240,6 +274,7 @@ void test_dispatch_native_lua_and_reentrant_unload() {
 } // namespace
 
 ARK_REGISTER_TEST(wp210, test_shadow_chain_clone_and_destroy);
+ARK_REGISTER_TEST(wp210, test_shadow_around_proceed_and_detach);
 ARK_REGISTER_TEST(wp210, test_event_order_and_prefilter);
 ARK_REGISTER_TEST(wp210, test_node_fields_isolation_and_reuse);
 ARK_REGISTER_TEST(wp210, test_dispatch_native_lua_and_reentrant_unload);

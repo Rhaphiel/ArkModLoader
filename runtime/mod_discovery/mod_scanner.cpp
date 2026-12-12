@@ -98,6 +98,14 @@ std::optional<DiscoveredMod> ModScanner::parse_manifest_json(
     if (script && script->is_str() && !script->as_str().empty()) {
         mod.manifest.entry_script = join_path(mod_dir, script->as_str());
     }
+    if (const auto* limit = root.find("lua_memory_limit_mb")) {
+        if (!mod.manifest.has_lua_entry() || !limit->is_int() ||
+            (limit->as_int() != 16 && limit->as_int() != 32)) {
+            if (out_error) *out_error = "'lua_memory_limit_mb' requires a Lua entry and a value of 16 or 32";
+            return std::nullopt;
+        }
+        mod.manifest.lua_memory_limit_mib = static_cast<uint32_t>(limit->as_int());
+    }
 
     if (const auto* wasm = root.find("wasm_entry")) {
         if (!wasm->is_str() || wasm->as_str().size() > 512 || !wasm->as_str().ends_with(".wasm") ||

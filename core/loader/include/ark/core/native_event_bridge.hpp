@@ -22,6 +22,12 @@ public:
                                            void* user_data) = 0;
     virtual void unsubscribe_scene_enter(uint64_t owner_id, uint64_t handle) = 0;
 
+    virtual uint64_t subscribe_scene_init(uint64_t owner_id,
+                                           std::string_view mod_id,
+                                           ArkSceneCallback cb,
+                                           void* user_data) = 0;
+    virtual void unsubscribe_scene_init(uint64_t owner_id, uint64_t handle) = 0;
+
     virtual uint64_t subscribe_scene_exit(uint64_t owner_id,
                                           std::string_view mod_id,
                                           ArkSceneCallback cb,

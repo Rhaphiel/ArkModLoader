@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import io
+import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
 from amod_packager import ed25519_public_key, ed25519_sign
 from patcher import ark_patcher, macho_ipa

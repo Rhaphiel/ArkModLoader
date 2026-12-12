@@ -239,8 +239,6 @@ private:
     std::unordered_map<uint64_t, std::string> patched_display_nodes_;
     uint64_t patched_display_root_ = kInvalidNodeHandle;
     std::string patched_display_owner_mod_;
-    uint64_t pending_display_root_ = kInvalidNodeHandle;
-    uint32_t pending_display_retry_ticks_ = 0;
 };
 
 StandalonePartnersExtension* active_extension() noexcept;

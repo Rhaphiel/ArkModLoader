@@ -1,5 +1,6 @@
 #include "script_host/bindings/lua_bind_common.hpp"
 #include "script_host/bindings/lua_bindings.hpp"
+#include "script_host/lua_json_codec.hpp"
 
 #include "hook_service/hook_arbitration_service.hpp"
 #include "host/net_transport.hpp"
@@ -59,6 +60,69 @@ struct LuaHookStackPayload {
     int value_index = 0;
 };
 
+enum class StackHook { Observe, Modify, Replace };
+
+bool invoke_stack_hook(LuaScriptHost& host, lua_State* vm, int ref, const LuaHookStackPayload& payload,
+                       StackHook operation) {
+    lua_rawgeti(payload.L, LUA_REGISTRYINDEX, LUA_RIDX_MAINTHREAD);
+    const bool same_registry = lua_tothread(payload.L, -1) == vm;
+    lua_pop(payload.L, 1);
+    const bool returns_value = operation != StackHook::Observe;
+    host.reset_watchdog();
+    if (same_registry) {
+        lua_rawgeti(payload.L, LUA_REGISTRYINDEX, ref);
+        lua_pushvalue(payload.L, payload.value_index);
+        if (lua_pcall(payload.L, 1, returns_value ? 1 : 0, 0) != LUA_OK) {
+            const char* message = lua_tostring(payload.L, -1);
+            host.log(ARK_LOG_ERROR, message ? message : "Lua hook failed");
+            lua_pop(payload.L, 1);
+            return false;
+        }
+        if (returns_value) {
+            if (operation == StackHook::Replace || !lua_isnil(payload.L, -1)) lua_replace(payload.L, payload.value_index);
+            else lua_pop(payload.L, 1);
+        }
+        return true;
+    }
+
+    std::string encoded;
+    json::JsonVal value;
+    if (!lua_bind::encode_json(payload.L, payload.value_index, encoded) ||
+        !json::MiniJsonParser(encoded).parse(value) || !lua_checkstack(vm, 2)) return false;
+
+    struct Call {
+        const json::JsonVal& arg;
+        int ref;
+        StackHook operation;
+    } call{value, ref, operation};
+    lua_pushcfunction(vm, [](lua_State* state) {
+        const auto& call = *static_cast<const Call*>(lua_touserdata(state, 1));
+        luaL_checkstack(state, lua_bind::kJsonDecodeStackSlots, "hook payload nesting");
+        lua_bind::push_json(state, call.arg, true);
+        lua_rawgeti(state, LUA_REGISTRYINDEX, call.ref);
+        lua_pushvalue(state, -2);
+        const bool returns_value = call.operation != StackHook::Observe;
+        lua_call(state, 1, returns_value ? 1 : 0);
+        if (call.operation == StackHook::Modify && lua_isnil(state, -1)) lua_pop(state, 1);
+        return returns_value ? 1 : 0;
+    });
+    lua_pushlightuserdata(vm, &call);
+    if (lua_pcall(vm, 1, returns_value ? 1 : 0, 0) != LUA_OK) {
+        const char* message = lua_tostring(vm, -1);
+        host.log(ARK_LOG_ERROR, message ? message : "Lua hook failed");
+        lua_pop(vm, 1);
+        return false;
+    }
+    if (!returns_value) return true;
+    encoded.clear();
+    const bool converted = lua_bind::encode_json(vm, -1, encoded) && json::MiniJsonParser(encoded).parse(value);
+    lua_pop(vm, 1);
+    if (!converted || !lua_checkstack(payload.L, lua_bind::kJsonDecodeStackSlots)) return false;
+    lua_bind::push_json(payload.L, value, true);
+    lua_replace(payload.L, payload.value_index);
+    return true;
+}
+
 } // namespace
 
 int lua_hooks_observe(lua_State* L) {
@@ -79,15 +143,17 @@ int lua_hooks_observe(lua_State* L) {
         [host, ref, mod_id](const HookPayload& payload) {
             if (ref->vm_token.expired()) return;
             std::lock_guard lock(host->vm_mutex());
-            if (!host->vm_state() || host->vm_token() != ref->vm_token.lock()) return;
+            LuaScriptHost::ScopedVm selected(*host, ref->vm_token.lock());
+            if (!selected.state()) return;
             LuaScriptHost::ScopedModExecution exec(host, mod_id, "lua.hooks.observe", false);
             lua_State* vm = host->vm_state();
-            lua_rawgeti(vm, LUA_REGISTRYINDEX, ref->ref);
             if (payload.type_tag == "lua_stack" && payload.data) {
                 const auto* lp = static_cast<const LuaHookStackPayload*>(payload.data);
-                if (lp->L == vm) lua_pushvalue(vm, lp->value_index);
-                else lua_pushnil(vm);
-            } else if (const auto adapter = host->find_hook_payload(payload.type_tag);
+                if (!invoke_stack_hook(*host, vm, ref->ref, *lp, StackHook::Observe)) exec.mark_error();
+                return;
+            }
+            lua_rawgeti(vm, LUA_REGISTRYINDEX, ref->ref);
+            if (const auto adapter = host->find_hook_payload(payload.type_tag);
                        payload.data && adapter && adapter->push) {
                 adapter->push(vm, payload.data);
             } else {
@@ -129,24 +195,13 @@ int lua_hooks_modify(lua_State* L) {
         [host, ref, mod_id](HookPayload& payload) {
             if (ref->vm_token.expired()) return;
             std::lock_guard lock(host->vm_mutex());
-            if (!host->vm_state() || host->vm_token() != ref->vm_token.lock()) return;
+            LuaScriptHost::ScopedVm selected(*host, ref->vm_token.lock());
+            if (!selected.state()) return;
             LuaScriptHost::ScopedModExecution exec(host, mod_id, "lua.hooks.modify", false);
             lua_State* vm = host->vm_state();
             if (payload.type_tag == "lua_stack" && payload.data) {
-                auto* lp = static_cast<LuaHookStackPayload*>(payload.data);
-                if (lp->L != vm) return;
-                lua_rawgeti(vm, LUA_REGISTRYINDEX, ref->ref);
-                lua_pushvalue(vm, lp->value_index);
-                host->reset_watchdog();
-                if (lua_pcall(vm, 1, 1, 0) != LUA_OK) {
-                    exec.mark_error();
-                    const char* emsg = lua_tostring(vm, -1);
-                    host->log(ARK_LOG_ERROR, std::string("ark.hooks modifier error: ") + (emsg ? emsg : ""));
-                    lua_pop(vm, 1);
-                    return;
-                }
-                if (!lua_isnil(vm, -1)) lua_replace(vm, lp->value_index);
-                else lua_pop(vm, 1);
+                const auto* lp = static_cast<const LuaHookStackPayload*>(payload.data);
+                if (!invoke_stack_hook(*host, vm, ref->ref, *lp, StackHook::Modify)) exec.mark_error();
             } else if (const auto adapter = host->find_hook_payload(payload.type_tag);
                        payload.data && adapter && adapter->modify) {
                 adapter->modify(host, ref->ref, payload.data);
@@ -195,7 +250,8 @@ int lua_hooks_claim_replace(lua_State* L) {
         on_release_cb = [host, release_ref, mod_id](std::string_view reason) {
             if (release_ref->vm_token.expired()) return;
             std::lock_guard lock(host->vm_mutex());
-            if (!host->vm_state() || host->vm_token() != release_ref->vm_token.lock()) return;
+            LuaScriptHost::ScopedVm selected(*host, release_ref->vm_token.lock());
+            if (!selected.state()) return;
             LuaScriptHost::ScopedModExecution exec(host, mod_id, "lua.hooks.on_release", false);
             lua_State* vm = host->vm_state();
             lua_rawgeti(vm, LUA_REGISTRYINDEX, release_ref->ref);
@@ -215,24 +271,15 @@ int lua_hooks_claim_replace(lua_State* L) {
         [host, fn_ref, mod_id](HookPayload& payload) -> bool {
             if (fn_ref->vm_token.expired()) return false;
             std::lock_guard lock(host->vm_mutex());
-            if (!host->vm_state() || host->vm_token() != fn_ref->vm_token.lock()) return false;
+            LuaScriptHost::ScopedVm selected(*host, fn_ref->vm_token.lock());
+            if (!selected.state()) return false;
             LuaScriptHost::ScopedModExecution exec(host, mod_id, "lua.hooks.replace", false);
             lua_State* vm = host->vm_state();
             if (payload.type_tag == "lua_stack" && payload.data) {
-                auto* lp = static_cast<LuaHookStackPayload*>(payload.data);
-                if (lp->L != vm) return false;
-                lua_rawgeti(vm, LUA_REGISTRYINDEX, fn_ref->ref);
-                lua_pushvalue(vm, lp->value_index);
-                host->reset_watchdog();
-                if (lua_pcall(vm, 1, 1, 0) != LUA_OK) {
-                    exec.mark_error();
-                    const char* emsg = lua_tostring(vm, -1);
-                    host->log(ARK_LOG_ERROR, std::string("ark.hooks replace error: ") + (emsg ? emsg : ""));
-                    lua_pop(vm, 1);
-                    return false;
-                }
-                lua_replace(vm, lp->value_index);
-                return true;
+                const auto* lp = static_cast<const LuaHookStackPayload*>(payload.data);
+                const bool invoked = invoke_stack_hook(*host, vm, fn_ref->ref, *lp, StackHook::Replace);
+                if (!invoked) exec.mark_error();
+                return invoked;
             }
             const auto adapter = host->find_hook_payload(payload.type_tag);
             return payload.data && adapter && adapter->replace && adapter->replace(host, fn_ref->ref, payload.data);

@@ -1040,6 +1040,7 @@ def cmd_patch_ipa(
     enable_file_sharing: bool = True,
     profile_path: Optional[Path] = None,
     enable_static_bridge: bool = True,
+    require_static_bridge: bool = True,
     bundle_id: Optional[str] = None,
     keep_bundle_id: bool = False,
     auto_adapt: bool = False,
@@ -1144,7 +1145,7 @@ def cmd_patch_ipa(
             adapted_profile_dict: Optional[Dict[str, Any]] = None
             adapted_profile_label = ""
 
-            if resolved_profile is None and auto_adapt:
+            if resolved_profile is None and (auto_adapt or (enable_static_bridge and require_static_bridge)):
                 adapted = _auto_adapt_ios_macho(
                     orig_macho,
                     exec_name=exec_name,
@@ -1190,11 +1191,15 @@ def cmd_patch_ipa(
                             f"__ARK_TEXT={sb_info.text_vmsize:,}B RX, __ARK_DATA={sb_info.data_vmsize:,}B RW"
                         )
                     else:
+                        if require_static_bridge:
+                            raise ValueError(f"Profile {plan_label} has no static bridge sites")
                         print(
                             f"[BRIDGE] Profile {plan_label} defines no static-bridge sites; "
                             "keeping VTable-only mode"
                         )
                 else:
+                    if require_static_bridge:
+                        raise ValueError(f"No static bridge profile for iOS UUID {macho_meta.uuid}")
                     print(
                         f"[WARN] No iOS binding profile matching UUID {macho_meta.uuid}; "
                         "emitting VTable-only IPA (pass --auto-adapt or --profile <path> to enable AOT static bridge)"

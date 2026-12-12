@@ -118,6 +118,7 @@ bool is_running_under_native_bridge() {
     return len > 0 && std::strcmp(prop, "0") != 0;
 }
 
+#if defined(ARK_DEBUG_ALLOW_DYNAMIC_TEXT_PATCH)
 using InlineProbeFn = int (*)(int);
 std::atomic<void*> g_inline_probe_slot{nullptr};
 std::atomic<void*> g_inline_probe_orig{nullptr};
@@ -172,6 +173,7 @@ bool probe_inline_hooks_runtime(ark::core::IHookBackend& backend, ark::core::ILo
     }
     return ok;
 }
+#endif
 
 void ensure_android_dir(const std::string& path) {
     // Pass 0777 (matching std::filesystem::create_directories) without calling chmod(),
@@ -222,7 +224,7 @@ runtime::RuntimeHostConfig make_android_runtime_config(
     cfg.supports_private_native_dcl = !internal_files_dir.empty();
     cfg.read_bundled_profiles = &read_android_apk_bundled_profiles;
     cfg.native_bridge = is_running_under_native_bridge();
-    auto dynamic_inline_gate = std::make_shared<std::atomic<bool>>(true);
+    auto dynamic_inline_gate = std::make_shared<std::atomic<bool>>(false);
     cfg.image = create_elf_binary_image("libcocos2dcpp.so");
     const auto* image_ptr = cfg.image.get();
     cfg.hook_backend = create_android_hook_backend(image_ptr, dynamic_inline_gate);
@@ -232,7 +234,13 @@ runtime::RuntimeHostConfig make_android_runtime_config(
     cfg.install_crash_signal_handler = &install_posix_crash_guard;
     cfg.probe_inline_hooks = [image_ptr, dynamic_inline_gate](ark::core::IHookBackend& backend,
                                                               ark::core::ILogger* logger) {
-        const bool dynamic_ok = probe_inline_hooks_runtime(backend, logger);
+        bool dynamic_ok = false;
+#if defined(ARK_DEBUG_ALLOW_DYNAMIC_TEXT_PATCH)
+        dynamic_inline_gate->store(true, std::memory_order_release);
+        dynamic_ok = probe_inline_hooks_runtime(backend, logger);
+#else
+        (void)backend;
+#endif
         dynamic_inline_gate->store(dynamic_ok, std::memory_order_release);
         if (image_ptr && image_ptr->aot_bridge() != nullptr) {
             if (logger) {

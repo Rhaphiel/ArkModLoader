@@ -11,6 +11,7 @@ namespace {
 
 #if (defined(__aarch64__) && (defined(__ANDROID__) || defined(__APPLE__)))
 extern "C" const unsigned char ark_vcall_thunks_begin[];
+extern "C" void ark_vcall_invoke_original(void* target, ArkVCallFrame& frame);
 #else
 template <typename T>
 uint64_t encode(T value) {
@@ -44,16 +45,19 @@ R typed_thunk(void* instance, Args... args) {
     };
     (void)pack;
     (pack(args), ...);
-    auto* original = ShadowVTableManager::route(instance, Slot, frame);
-    if (original) {
-        gp = 1;
-        fp = 0;
+    const auto invoke = [](void* original, ArkVCallFrame& call) {
+        size_t arg_gp = 1;
+        size_t arg_fp = 0;
         // Braced initialization keeps arguments in declaration order.
-        const std::tuple<Args...> unpacked{forward_arg<Args>(frame, gp, fp)...};
-        return std::apply([&](Args... forwarded) {
-            return reinterpret_cast<R (*)(void*, Args...)>(original)(instance, forwarded...);
-        }, unpacked);
-    }
+        const std::tuple<Args...> unpacked{forward_arg<Args>(call, arg_gp, arg_fp)...};
+        const auto forward = [&](Args... forwarded) {
+            return reinterpret_cast<R (*)(void*, Args...)>(original)(decode<void*>(call.gpr[0]), forwarded...);
+        };
+        if constexpr (std::is_void_v<R>) std::apply(forward, unpacked);
+        else if constexpr (std::is_same_v<R, float>) call.return_fpr[0] = encode(std::apply(forward, unpacked));
+        else call.return_gpr[0] = encode(std::apply(forward, unpacked));
+    };
+    if (auto* original = ShadowVTableManager::route(instance, Slot, frame, invoke)) invoke(original, frame);
     if constexpr (std::is_same_v<R, float>) return decode<R>(frame.return_fpr[0]);
     else if constexpr (!std::is_void_v<R>) return decode<R>(frame.return_gpr[0]);
 }
@@ -128,7 +132,11 @@ extern "C" void* ark_vcall_route(void* instance, size_t slot, ArkVCallFrame* fra
     static_assert(offsetof(ArkVCallFrame, return_gpr) == 136);
     static_assert(offsetof(ArkVCallFrame, return_fpr) == 152);
     static_assert(sizeof(ArkVCallFrame) == 184);
-    return ShadowVTableManager::route(instance, slot, *frame);
+#if (defined(__aarch64__) && (defined(__ANDROID__) || defined(__APPLE__)))
+    return ShadowVTableManager::route(instance, slot, *frame, &ark_vcall_invoke_original);
+#else
+    return ShadowVTableManager::route(instance, slot, *frame, nullptr);
+#endif
 }
 
 } // namespace ark::core

@@ -30,7 +30,13 @@ class LuaVmCore {
 public:
     using LuaCFunction = int (*)(lua_State*);
 
-    explicit LuaVmCore(size_t max_memory_bytes = 64u * 1024u * 1024u);
+    struct MemoryBudget {
+        std::atomic<size_t> used{0};
+        std::atomic<size_t> peak{0};
+        std::atomic<size_t> limit{0};
+    };
+
+    explicit LuaVmCore(size_t max_memory_bytes, std::shared_ptr<MemoryBudget> budget = {});
     ~LuaVmCore();
 
     LuaVmCore(const LuaVmCore&) = delete;
@@ -80,6 +86,7 @@ private:
         std::atomic<size_t> limit_bytes{64u * 1024u * 1024u};
         std::atomic<uint64_t> total_alloc_bytes{0};
         std::atomic<uint64_t> total_freed_bytes{0};
+        std::shared_ptr<MemoryBudget> budget;
     };
 
     struct ActiveExecFrame {

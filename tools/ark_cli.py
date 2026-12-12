@@ -284,20 +284,12 @@ def verify_mod_directory(mod_dir: Path) -> Dict[str, Any]:
     if not mod_json_path.is_file():
         raise FileNotFoundError(f"Missing mod.json at {mod_json_path}")
 
-    manifest = json.loads(mod_json_path.read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict):
-        raise ValueError("mod.json root must be a JSON object")
-
-    # Validate against formal Draft 2020-12 manifest schema (including optional 'spritesheets')
-    schema = validate_schemas.load_schema("schemas/mod.manifest.schema.json")
-    errs = validate_schemas.validate_instance(manifest, schema)
-    if errs:
-        raise ValueError("mod.json schema validation failed: " + "; ".join(errs))
+    manifest = validate_schemas.read_mod_manifest(mod_json_path)
 
     if "spritesheets" in manifest:
         sprite_atlas.parse_manifest_spritesheets(manifest)
 
-    entry = manifest.get("entry_script")
+    entry = manifest.get("entry_script", manifest.get("entry"))
     if isinstance(entry, str) and entry:
         if entry.endswith((".so", ".dylib", ".dll")):
             if not (base_dir / entry).is_file() and not (base_dir / "plugin.cpp").is_file():
@@ -598,6 +590,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     try:
         return handler(rest)
+    except validate_schemas.ToolInstallationError as exc:
+        print(f"[INSTALL ERROR] {exc}", file=sys.stderr)
+        return 3
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1

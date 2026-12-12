@@ -160,6 +160,7 @@ public:
     /* Semantic Node-ID layer (`ark.node-ids`) & Visual Node Tree Inspector backend */
     bool set_node_id_raw(void* cocos_node, void* owner_scene, std::string_view node_id) override;
     bool set_node_id(ArkNodeHandle handle, std::string_view node_id) override;
+    ArkNodeHandle draw_inspector_highlight(ArkNodeHandle root, const NodeBounds& bounds) override;
     [[nodiscard]] std::string get_node_id_raw(void* cocos_node) const;
     [[nodiscard]] std::string get_node_id(ArkNodeHandle handle) const override;
     [[nodiscard]] ArkNodeHandle get_by_id(std::string_view node_id,

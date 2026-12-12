@@ -4,19 +4,19 @@
 > Runtime reflection is also available directly inside Lua via `ark.registry.api_metadata([namespace], [stability])`.
 > For Lua ↔ C-ABI parity coverage, see [`docs/SDK_PARITY_REPORT.md`](SDK_PARITY_REPORT.md); for Lua stability guarantees, see [`ADR-003`](adr/ADR-003-lua-api-stability-policy.md).
 
-- **C-ABI Version**: `v2.1` (frozen) — `30` versioned tables, `506` C functions
+- **C-ABI Version**: `v2.2` (frozen) — `30` versioned tables, `510` C functions
 - **Lua SDK**: `46` namespaces (including root `ark`), `767` functions (`682` stable / `85` experimental / `0` deprecated), `17` root constants
 
 ## C-ABI Tables (`sdk/c_api/`)
 
 | Table | Header | ModBus ID | Version | Methods |
 |---|---|---|---|---:|
-| `ArkShadowVTableAPI` | [`ark_api.h`](../sdk/c_api/ark_api.h) | `ark:shadow_vtable` | `1.1` | 4 |
-| `ArkHostAPI` | [`ark_api.h`](../sdk/c_api/ark_api.h) | `core` | `2.1` | 18 |
+| `ArkShadowVTableAPI` | [`ark_api.h`](../sdk/c_api/ark_api.h) | `ark:shadow_vtable` | `1.2` | 6 |
+| `ArkHostAPI` | [`ark_api.h`](../sdk/c_api/ark_api.h) | `core` | `2.2` | 18 |
 | `ArkDispatchAPI` | [`ark_api.h`](../sdk/c_api/ark_api.h) | `ark:dispatch` | `1.0` | 3 |
 | `ArkEventV2API` | [`ark_api.h`](../sdk/c_api/ark_api.h) | `ark:event_v2` | `1.0` | 3 |
 | `ArkHostVfsAPI` | [`ark_host_vfs_api.h`](../sdk/c_api/ark_host_vfs_api.h) | `ark:vfs` | `1.2` | 11 |
-| `ArkHostLifecycleAPI` | [`ark_host_lifecycle_api.h`](../sdk/c_api/ark_host_lifecycle_api.h) | `ark:lifecycle` | `1.0` | 7 |
+| `ArkHostLifecycleAPI` | [`ark_host_lifecycle_api.h`](../sdk/c_api/ark_host_lifecycle_api.h) | `ark:lifecycle` | `1.1` | 9 |
 | `ArkHostHookAPI` | [`ark_host_hook_api.h`](../sdk/c_api/ark_host_hook_api.h) | `ark:hook` | `1.1` | 16 |
 | `ArkHostBindingAPI` | [`ark_host_binding_api.h`](../sdk/c_api/ark_host_binding_api.h) | `ark:binding` | `1.1` | 8 |
 | `ArkHostBindingMetaAPI` | [`ark_host_binding_meta_api.h`](../sdk/c_api/ark_host_binding_meta_api.h) | `ark:binding_meta` | `1.0` | 2 |

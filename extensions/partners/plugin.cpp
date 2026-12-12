@@ -374,6 +374,7 @@ bool StandalonePartnersExtension::init(const ArkModContext* ctx, const ArkHostAP
     subs_.add(sdk_.on_binary_event(ARK_GAMEPLAY_TOPIC_NOTE_JUDGED,
                                    &StandalonePartnersExtension::on_note_judged_cb, this));
     subs_.add(sdk_.on_frame_tick(&StandalonePartnersExtension::on_frame_tick_cb, this));
+    subs_.add(sdk_.on_scene_init(&StandalonePartnersExtension::on_scene_enter_cb, this));
     subs_.add(sdk_.on_scene_enter(&StandalonePartnersExtension::on_scene_enter_cb, this));
     subs_.add(sdk_.on_scene_exit(&StandalonePartnersExtension::on_scene_exit_cb, this));
 
@@ -539,17 +540,7 @@ void StandalonePartnersExtension::on_scene_enter_cb(const ArkSceneEventInfo* ev,
     if (!self || !ev || !ev->scene_name || ev->root_node_handle == kInvalidNodeHandle) return;
     if (!is_partner_display_scene(ev->scene_name)) return;
     if (!self->selected_custom_partner_id().empty()) {
-        if (self->apply_native_display(ev->root_node_handle, -1)) {
-            std::lock_guard lock(self->display_mutex_);
-            self->pending_display_root_ = kInvalidNodeHandle;
-            self->pending_display_retry_ticks_ = 0;
-        } else {
-            // Arcaea fires onEnter() ~1s before scene init() constructs child labels;
-            // schedule bounded per-frame retries until init() populates the display tree.
-            std::lock_guard lock(self->display_mutex_);
-            self->pending_display_root_ = ev->root_node_handle;
-            self->pending_display_retry_ticks_ = 0;
-        }
+        (void)self->apply_native_display(ev->root_node_handle, -1);
     }
 }
 
@@ -557,14 +548,6 @@ void StandalonePartnersExtension::on_scene_exit_cb(const ArkSceneEventInfo* ev, 
     auto* self = static_cast<StandalonePartnersExtension*>(ud);
     if (!self || !ev || !ev->scene_name) return;
     if (!is_partner_display_scene(ev->scene_name)) return;
-    {
-        std::lock_guard lock(self->display_mutex_);
-        if (ev->root_node_handle == kInvalidNodeHandle ||
-            self->pending_display_root_ == ev->root_node_handle) {
-            self->pending_display_root_ = kInvalidNodeHandle;
-            self->pending_display_retry_ticks_ = 0;
-        }
-    }
     (void)self->restore_native_display();
 }
 
@@ -1256,29 +1239,6 @@ void StandalonePartnersExtension::on_frame_tick(float dt) {
     }
     if (clear_cutin) clear_cutin_nodes();
 
-    uint64_t retry_display_root = kInvalidNodeHandle;
-    {
-        std::lock_guard lock(display_mutex_);
-        if (pending_display_root_ != kInvalidNodeHandle) {
-            ++pending_display_retry_ticks_;
-            if (pending_display_retry_ticks_ > 180) {
-                pending_display_root_ = kInvalidNodeHandle;
-                pending_display_retry_ticks_ = 0;
-            } else if (pending_display_retry_ticks_ <= 30 || (pending_display_retry_ticks_ % 5) == 0) {
-                retry_display_root = pending_display_root_;
-            }
-        }
-    }
-    if (retry_display_root != kInvalidNodeHandle) {
-        if (!ui_tree_ || !ui_tree_->is_handle_valid || !ui_tree_->is_handle_valid(retry_display_root) ||
-            selected_custom_partner_id().empty() || apply_native_display(retry_display_root, -1)) {
-            std::lock_guard lock(display_mutex_);
-            if (pending_display_root_ == retry_display_root) {
-                pending_display_root_ = kInvalidNodeHandle;
-                pending_display_retry_ticks_ = 0;
-            }
-        }
-    }
 
     if (!in_gameplay_.load(std::memory_order_acquire)) return;
     if (sandbox_mode_.load(std::memory_order_acquire) != ARK_SANDBOX_OFFLINE) return;
@@ -1492,7 +1452,7 @@ PartnerServiceStatus StandalonePartnersExtension::status() const {
 } // namespace ark_partners_ext
 
 ARK_SDK_PLUGIN_EXPORT uint32_t ark_mod_min_api_version(void) {
-    return ARK_API_MAKE_VERSION(2u, 1u);
+    return ARK_API_MAKE_VERSION(2u, 2u);
 }
 
 ARK_SDK_PLUGIN_EXPORT bool ark_mod_init(const ArkModContext* ctx,

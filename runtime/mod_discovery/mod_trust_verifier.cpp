@@ -190,7 +190,7 @@ void HotReloadManager::apply_sandbox_policy_locked(const core::ModManifest& m,
     st.risk_reason = pol.risk_reason;
 }
 
-ArkSandboxMode HotReloadManager::recompute_all_sandbox_policies_locked() {
+HotReloadManager::SandboxUpdate HotReloadManager::recompute_all_sandbox_policies_locked() {
     ArkSandboxMode next = ARK_SANDBOX_STANDARD;
     for (auto& st : mods_) {
         if (st.protected_mod) {
@@ -222,8 +222,7 @@ ArkSandboxMode HotReloadManager::recompute_all_sandbox_policies_locked() {
             break;
         }
     }
-    sandbox_mode_ = next;
-    return next;
+    return set_sandbox_locked(next);
 }
 
 void HotReloadManager::evaluate_manifest_gate(const core::ModManifest& m,
@@ -312,8 +311,7 @@ bool HotReloadManager::grant_mod_permissions(std::string_view mod_id, uint32_t m
         }
         should_reload = auto_reload && !mod->is_native_binary && mod->enabled && !mod->incompatible_api;
     }
-    if (should_reload) (void)reload_mod(id);
-    return true;
+    return !should_reload || apply_saved_change(id, true, out_error);
 }
 
 bool HotReloadManager::revoke_mod_permissions(std::string_view mod_id, bool auto_reload,
@@ -461,9 +459,7 @@ PlatformSecurityStatus HotReloadManager::platform_security_status() const {
 void HotReloadManager::set_server_environment(bool is_official,
                                               ArkNetworkMode network_mode,
                                               std::string_view connected_url) {
-    ArkSandboxMode next_sandbox = ARK_SANDBOX_STANDARD;
-    bool sandbox_changed = false;
-    SandboxChangedCallback sb_cb;
+    SandboxUpdate update{};
     {
         std::lock_guard lock(mutex_);
         server_is_official_ = is_official;
@@ -473,17 +469,9 @@ void HotReloadManager::set_server_environment(bool is_official,
         } else if (is_official && network_mode == ARK_NET_MODE_OFFICIAL) {
             connected_server_url_.clear();
         }
-        const ArkSandboxMode prev_sb = sandbox_mode_;
-        next_sandbox = recompute_all_sandbox_policies_locked();
-        if (next_sandbox != prev_sb) {
-            sandbox_changed = true;
-            sb_cb = sandbox_cb_;
-        }
+        update = recompute_all_sandbox_policies_locked();
     }
-    if (sandbox_changed) {
-        if (b_.script_engine) b_.script_engine->set_sandbox_mode(next_sandbox);
-        if (sb_cb) sb_cb(next_sandbox);
-    }
+    publish_sandbox(update);
 }
 
 ServerEnvironmentInfo HotReloadManager::server_environment() const {
@@ -493,45 +481,25 @@ ServerEnvironmentInfo HotReloadManager::server_environment() const {
 
 void HotReloadManager::report_mod_high_risk_edit(std::string_view mod_id, std::string_view reason) {
     if (mod_id.empty() || mod_id == kBuiltinModManagerId) return;
-    ArkSandboxMode next_sandbox = ARK_SANDBOX_STANDARD;
-    bool sandbox_changed = false;
-    SandboxChangedCallback sb_cb;
+    SandboxUpdate update{};
     {
         std::lock_guard lock(mutex_);
         high_risk_edit_mods_[std::string(mod_id)] =
             reason.empty() ? "检测到判定或上传数据包高风险修改 (EDIT)" : std::string(reason);
-        const ArkSandboxMode prev_sb = sandbox_mode_;
-        next_sandbox = recompute_all_sandbox_policies_locked();
-        if (next_sandbox != prev_sb) {
-            sandbox_changed = true;
-            sb_cb = sandbox_cb_;
-        }
+        update = recompute_all_sandbox_policies_locked();
     }
-    if (sandbox_changed) {
-        if (b_.script_engine) b_.script_engine->set_sandbox_mode(next_sandbox);
-        if (sb_cb) sb_cb(next_sandbox);
-    }
+    publish_sandbox(update);
 }
 
 void HotReloadManager::clear_mod_high_risk_edit(std::string_view mod_id) {
     if (mod_id.empty()) return;
-    ArkSandboxMode next_sandbox = ARK_SANDBOX_STANDARD;
-    bool sandbox_changed = false;
-    SandboxChangedCallback sb_cb;
+    SandboxUpdate update{};
     {
         std::lock_guard lock(mutex_);
         if (high_risk_edit_mods_.erase(std::string(mod_id)) == 0) return;
-        const ArkSandboxMode prev_sb = sandbox_mode_;
-        next_sandbox = recompute_all_sandbox_policies_locked();
-        if (next_sandbox != prev_sb) {
-            sandbox_changed = true;
-            sb_cb = sandbox_cb_;
-        }
+        update = recompute_all_sandbox_policies_locked();
     }
-    if (sandbox_changed) {
-        if (b_.script_engine) b_.script_engine->set_sandbox_mode(next_sandbox);
-        if (sb_cb) sb_cb(next_sandbox);
-    }
+    publish_sandbox(update);
 }
 
 

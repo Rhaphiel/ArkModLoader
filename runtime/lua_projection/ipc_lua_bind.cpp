@@ -27,17 +27,19 @@ void invoke_ipc_lua_event(LuaScriptHost* host,
                           PushArgsFn&& push_args) {
     if (fn_ref->vm_token.expired()) return;
     std::lock_guard lock(host->vm_mutex());
-    lua_State* vm = host->vm_state();
-    if (!vm || host->vm_token() != fn_ref->vm_token.lock()) return;
+    LuaScriptHost::ScopedVm selected(*host, fn_ref->vm_token.lock());
+    lua_State* vm = selected.state();
+    if (!vm) return;
     LuaScriptHost::ScopedModExecution exec(host, mod_id, phase, false);
-    lua_rawgeti(vm, LUA_REGISTRYINDEX, fn_ref->ref);
-    push_args(vm);
+    std::string error;
     host->reset_watchdog();
-    if (lua_pcall(vm, 3, 0, 0) != LUA_OK) {
+    if (!lua_bind::protected_invoke(vm, [&](lua_State* state) {
+            lua_rawgeti(state, LUA_REGISTRYINDEX, fn_ref->ref);
+            push_args(state);
+            lua_call(state, 3, 0);
+        }, &error)) {
         exec.mark_error();
-        const char* emsg = lua_tostring(vm, -1);
-        host->log(ARK_LOG_ERROR, std::string(err_prefix) + (emsg ? emsg : ""));
-        lua_pop(vm, 1);
+        host->log(ARK_LOG_ERROR, std::string(err_prefix) + error);
     }
 }
 
@@ -157,31 +159,27 @@ int lua_ipc_register_rpc(lua_State* L) {
             out.error_code = IpcJsonRpcRouter::kErrInternalError;
             if (fn_ref->vm_token.expired()) { out.error_message = "Lua VM reloaded"; return out; }
             std::lock_guard lock(host->vm_mutex());
-            lua_State* vm = host->vm_state();
-            if (!vm || host->vm_token() != fn_ref->vm_token.lock()) {
+            LuaScriptHost::ScopedVm selected(*host, fn_ref->vm_token.lock());
+            lua_State* vm = selected.state();
+            if (!vm) {
                 out.error_message = "Lua VM unavailable";
                 return out;
             }
             LuaScriptHost::ScopedModExecution exec(host, mod_id, "lua.ipc.rpc", false);
-            const int base_top = lua_gettop(vm);
-            lua_rawgeti(vm, LUA_REGISTRYINDEX, fn_ref->ref);
-            lua_bind::push_json(vm, params, true);
-            lua_pushinteger(vm, static_cast<lua_Integer>(client_id));
             host->reset_watchdog();
-            if (lua_pcall(vm, 2, 2, 0) != LUA_OK) {
-                exec.mark_error();
-                const char* emsg = lua_tostring(vm, -1);
-                out.error_message = emsg ? emsg : "RPC handler error";
-                lua_settop(vm, base_top);
-                return out;
-            }
-            if (lua_isnil(vm, base_top + 1) && lua_type(vm, base_top + 2) == LUA_TSTRING) {
-                out.error_message = lua_tostring(vm, base_top + 2);
-            } else {
-                out.ok = true;
-                out.result = lua_bind::lua_to_json(vm, base_top + 1);
-            }
-            lua_settop(vm, base_top);
+            const bool called = lua_bind::protected_invoke(vm, [&](lua_State* state) {
+                lua_rawgeti(state, LUA_REGISTRYINDEX, fn_ref->ref);
+                lua_bind::push_json(state, params, true);
+                lua_pushinteger(state, static_cast<lua_Integer>(client_id));
+                lua_call(state, 2, 2);
+                if (lua_isnil(state, 1) && lua_type(state, 2) == LUA_TSTRING) {
+                    out.error_message = lua_tostring(state, 2);
+                } else {
+                    out.result = lua_bind::lua_to_json(state, 1);
+                    out.ok = true;
+                }
+            }, &out.error_message);
+            if (!called) exec.mark_error();
             return out;
         },
         &err);

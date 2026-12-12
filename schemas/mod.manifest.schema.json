@@ -5,6 +5,16 @@
   "description": "Validates Lua mods (v1/v2) and native C-ABI extensions (v3) across examples/, extensions/, and mods_builtin/.",
   "type": "object",
   "required": ["id", "version"],
+  "dependentSchemas": {
+    "lua_memory_limit_mb": {
+      "anyOf": [{"required": ["entry_script"]}, {"required": ["entry"]}],
+      "properties": {
+        "entry_script": {"minLength": 1, "pattern": "^(?!.*\\.(so|dll|dylib)$)"},
+        "entry": {"minLength": 1, "pattern": "^(?!.*\\.(so|dll|dylib)$)"}
+      }
+    },
+    "wasm_memory_limit_mb": {"required": ["wasm_entry"]}
+  },
   "additionalProperties": false,
   "properties": {
     "manifest_version": {
@@ -70,8 +80,15 @@
       ],
       "description": "Declared sandbox isolation switch (true/\"offline\" or false/\"standard\")."
     },
+    "entry": {"type": "string", "description": "Legacy Lua entry alias."},
     "entry_script": {
       "type": "string"
+    },
+    "lua_memory_limit_mb": {
+      "type": "integer",
+      "enum": [16, 32],
+      "default": 16,
+      "description": "Per-mod Lua heap ceiling in MiB, within the shared user heap budget."
     },
     "wasm_entry": {
       "type": "string",
@@ -88,6 +105,7 @@
     },
     "native_entry": {
       "type": "string",
+      "pattern": "\\.(so|dll|dylib)$",
       "description": "Optional native library (.so/.dll/.dylib) paired with entry_script for hybrid native+Lua mods."
     },
     "asset_root": {

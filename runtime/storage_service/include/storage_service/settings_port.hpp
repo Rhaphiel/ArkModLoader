@@ -163,6 +163,9 @@ public:
     [[nodiscard]] virtual size_t item_count() const = 0;
 
     virtual bool reload_from_disk() { return false; }
+    virtual bool save_persisted() const { return true; }
+    virtual void set_writes_paused(bool /*paused*/) {}
+    [[nodiscard]] virtual bool writes_paused() const { return false; }
     virtual size_t sync_declarative_mod_settings(const core::ModManifest&) { return 0; }
     virtual void clear_declarative_mod_settings(std::string_view) {}
 };

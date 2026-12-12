@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ArkModLoader VERSION 2.8.1 LANGUAGES C CXX)
+project(ArkModLoader VERSION 2.9.0 LANGUAGES C CXX)
 set(ARK_LOADER_VERSION_STRING "${PROJECT_VERSION}-beta")
 
 set(CMAKE_C_STANDARD 11)
@@ -10,13 +10,21 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(ARK_BUILD_TESTS "Build host unit tests" ON)
+option(ARK_DEBUG_ALLOW_DYNAMIC_TEXT_PATCH "Enable developer-only mobile text patch fallback" OFF)
+if(ARK_DEBUG_ALLOW_DYNAMIC_TEXT_PATCH)
+    add_compile_definitions(ARK_DEBUG_ALLOW_DYNAMIC_TEXT_PATCH=1)
+endif()
 option(ARK_BUILD_ARM64_EXEC_TEST "Build standalone AArch64 trampoline execution smoke test (M8.12)" OFF)
 option(ARK_EXT_PRESENTATION "Build first-party Live Art, Partners, Story/VN and World" ON)
 option(ARK_EXT_PLAY "Build first-party Modes and Replay" ON)
 option(ARK_EXT_OPS "Build first-party Diagnostics and Community Self-Updater" ON)
 option(ARK_MONOLITHIC_BUNDLE "Statically bundle selected first-party extensions into the loader" OFF)
 option(ARK_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer on Clang/GCC host builds" OFF)
+option(ARK_ENABLE_TSAN "Enable ThreadSanitizer on Clang/GCC host builds" OFF)
 option(ARK_BUILD_FUZZERS "Build Clang libFuzzer targets for untrusted input parsers (ASan + UBSan)" OFF)
+if(ARK_ENABLE_TSAN AND (ARK_ENABLE_SANITIZERS OR ARK_BUILD_FUZZERS))
+    message(FATAL_ERROR "ThreadSanitizer requires its own build")
+endif()
 
 function(ark_apply_sanitizers target)
     if ((ARK_ENABLE_SANITIZERS OR ARK_BUILD_FUZZERS) AND NOT MSVC AND NOT ANDROID AND NOT IOS)
@@ -29,6 +37,9 @@ function(ark_apply_sanitizers target)
             target_compile_options(${target} PRIVATE -fsanitize=fuzzer-no-link)
         endif()
         target_link_options(${target} PUBLIC -fsanitize=address,undefined)
+    elseif(ARK_ENABLE_TSAN AND NOT MSVC AND NOT ANDROID AND NOT IOS)
+        target_compile_options(${target} PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+        target_link_options(${target} PUBLIC -fsanitize=thread)
     endif()
 endfunction()
 
@@ -152,7 +163,6 @@ add_library(ark_fabric STATIC
     core/src/c_abi_verify.c
     core/src/crash_breadcrumb.cpp
     core/src/crypto.cpp
-    core/src/hook_chain.cpp
     core/src/shadow_vtable_manager.cpp
     core/src/vcall_dispatcher.cpp
     core/src/manifest.cpp
@@ -599,6 +609,14 @@ if (ARK_BUILD_TESTS AND NOT ANDROID AND NOT IOS)
         set_tests_properties("${target}.in_process" PROPERTIES
             LABELS in_process RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 
+        if(ARK_ENABLE_SANITIZERS OR ARK_ENABLE_TSAN)
+            add_test(NAME "${target}.in_process_stress"
+                     COMMAND $<TARGET_FILE:${target}> --stress
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+            set_tests_properties("${target}.in_process_stress" PROPERTIES
+                LABELS in_process_stress RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+        endif()
+
         foreach(src IN LISTS ARGN)
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${src}")
             file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/${src}" _reg_lines
@@ -679,6 +697,7 @@ if (ARK_BUILD_TESTS AND NOT ANDROID AND NOT IOS AND ARK_EXT_PRESENTATION AND ARK
         tests/test_aot_static_bridge.cpp
         tests/test_package_trust.cpp
         tests/test_api_extensions.cpp
+        tests/test_backup_restore.cpp
         tests/test_ux_layout_settings.cpp
     )
     target_link_libraries(ark_test_sdk_audit PRIVATE ark_miniz)
@@ -700,6 +719,23 @@ if (ARK_BUILD_TESTS AND NOT ANDROID AND NOT IOS AND ARK_EXT_PRESENTATION AND ARK
         target_compile_options(ark_bench_frame_hot PRIVATE -Wall -Wextra)
     endif()
     ark_apply_sanitizers(ark_bench_frame_hot)
+
+    # Mod lifecycle, independent-process GC/memory, large catalog & scan benchmark executable
+    add_executable(ark_bench_mod_lifecycle tests/bench_mod_lifecycle.cpp)
+    target_include_directories(ark_bench_mod_lifecycle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(ark_bench_mod_lifecycle PRIVATE
+        ark_runtime
+        ark_loader
+        ark_arcaea_bindings
+        ark_sdk_cpp
+        ark_test_all_modules
+    )
+    if (MSVC)
+        target_compile_options(ark_bench_mod_lifecycle PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(ark_bench_mod_lifecycle PRIVATE -Wall -Wextra)
+    endif()
+    ark_apply_sanitizers(ark_bench_mod_lifecycle)
 endif()
 
 # -----------------------------------------------------------------------------

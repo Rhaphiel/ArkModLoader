@@ -31,6 +31,7 @@ _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
+import validate_schemas  # noqa: E402
 import wasm_project  # noqa: E402
 from sprite_atlas import (  # noqa: E402
     build_mod_spritesheets,
@@ -358,7 +359,7 @@ def pack_amod(
     mod_json_path = mod_dir / "mod.json"
     if not mod_json_path.is_file():
         raise FileNotFoundError(f"Missing mod.json in {mod_dir}")
-    manifest = json.loads(mod_json_path.read_text(encoding="utf-8"))
+    manifest = validate_schemas.read_mod_manifest(mod_json_path)
     if int(manifest.get("manifest_version", 1)) < 2:
         raise ValueError(".amod requires Manifest v2 (manifest_version >= 2)")
     mod_id = str(manifest.get("id", ""))
@@ -386,8 +387,6 @@ def pack_amod(
 
     if "wasm_entry" in manifest:
         wasm_entry = wasm_project.entry_path(manifest["wasm_entry"])
-        if manifest.get("native_entry") or str(manifest.get("entry_script", "")).endswith((".so", ".dll", ".dylib")):
-            raise ValueError("A WebAssembly Mod cannot declare a native library entry")
         if wasm_entry not in payload_map:
             raise ValueError(f"Missing WebAssembly payload {wasm_entry}; run ark build first")
         wasm_project.validate_binary(payload_map[wasm_entry])

@@ -14,6 +14,8 @@
 
 需要先准备一个已集成 ArkModLoader 的 Android 测试包。启动后可用 `adb logcat -s 'ArkModLoader/Bootstrap:I'` 查看 `Ready` 行中的 `dir=`，即下文所说的加载器数据目录。
 
+Lua Mod 清单可将 `lua_memory_limit_mb` 设为 `32`，将独立 Lua VM 的堆上限从默认 16 MiB 提高至 32 MiB。跨 Mod 消息使用 `ark.events` 或值序列化的 `ark.dispatch`。
+
 ## Lua
 
 1. 把 [mod.json](../tests/fixtures/mods/starter_lua_mod/mod.json) 和 [main.lua](../tests/fixtures/mods/starter_lua_mod/main.lua) 复制到加载器数据目录的 `mods/example.starter_lua/`。编写自己的 Mod 时，修改清单中的 `id`、`name` 和 `version`，保持 `entry_script` 与实际文件名一致。

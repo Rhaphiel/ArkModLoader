@@ -60,6 +60,8 @@ public:
     using BindImageProfile = std::function<void(IBinaryImage&, const RttiResolver&)>;
     using ProbeGameTargets = std::function<CoreTargetProbeResult(const IBinaryImage&, const RttiResolver&)>;
 
+    // Standalone embedders may supply an initial list. RuntimeHost passes
+    // none: its HotReloadManager owns discovery, dependency resolution and VFS.
     bool early_init(const std::vector<ModManifest>& discovered_mods = {},
                     const BindImageProfile& bind_profile = {},
                     const ProbeGameTargets& probe_targets = {});

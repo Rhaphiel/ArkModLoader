@@ -295,7 +295,7 @@ private:
  * service exporters with deterministic RAII bind/unbind semantics that safely support both
  * LIFO nested and FIFO out-of-order multi-instance lifecycles while keeping `get()` wait-free.
  */
-template <typename Service>
+template <typename Service, typename Tag = void>
 class ServiceInstanceSlot {
 public:
     class Guard {
@@ -390,6 +390,21 @@ public:
     [[nodiscard]] static Service* get() noexcept {
         return state().active.load(std::memory_order_acquire);
     }
+
+    // For short callbacks racing unbind. Guard::reset waits for the reader.
+    // Never bind, unbind, or wait for another thread while holding this access.
+    class Access {
+    public:
+        Access() : lock_(state().mutex), service_(get()) {}
+        Access(const Access&) = delete;
+        Access& operator=(const Access&) = delete;
+        explicit operator bool() const noexcept { return service_ != nullptr; }
+        Service* operator->() const noexcept { return service_; }
+
+    private:
+        std::lock_guard<std::mutex> lock_;
+        Service* service_;
+    };
 
 private:
     struct State {

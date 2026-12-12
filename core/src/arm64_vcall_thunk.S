@@ -95,6 +95,49 @@ Lark_vcall_return:
     ret
 .cfi_endproc
 
+// Called only for typed signatures that have no stack-passed arguments.
+// x0 = original function, x1 = the route entry's ArkVCallFrame.
+.p2align 2
+.globl ARK_SYM(ark_vcall_invoke_original)
+#if !defined(__APPLE__)
+.hidden ARK_SYM(ark_vcall_invoke_original)
+#endif
+ARK_SYM(ark_vcall_invoke_original):
+.cfi_startproc
+    hint #34
+    stp x29, x30, [sp, #-32]!
+.cfi_def_cfa_offset 32
+.cfi_offset 29, -32
+.cfi_offset 30, -24
+    str x19, [sp, #16]
+.cfi_offset 19, -16
+    mov x29, sp
+.cfi_def_cfa x29, 32
+    mov x16, x0
+    mov x19, x1
+    ldp x0, x1, [x19, #0]
+    ldp x2, x3, [x19, #16]
+    ldp x4, x5, [x19, #32]
+    ldp x6, x7, [x19, #48]
+    ldp d0, d1, [x19, #64]
+    ldp d2, d3, [x19, #80]
+    ldp d4, d5, [x19, #96]
+    ldp d6, d7, [x19, #112]
+    ldr x8, [x19, #128]
+    blr x16
+    stp x0, x1, [x19, #136]
+    stp d0, d1, [x19, #152]
+    stp d2, d3, [x19, #168]
+    ldr x19, [sp, #16]
+.cfi_restore 19
+.cfi_def_cfa sp, 32
+    ldp x29, x30, [sp], #32
+.cfi_restore 29
+.cfi_restore 30
+.cfi_def_cfa_offset 0
+    ret
+.cfi_endproc
+
 #if !defined(__APPLE__)
 .section .note.GNU-stack,"",%progbits
 #endif

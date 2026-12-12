@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -14,6 +16,8 @@
 #include "ui_service/ui_bridge_port.hpp"
 
 namespace ark::runtime {
+
+struct SceneLifecycleState;
 
 using ScenePreInitListener = std::function<void(std::string_view scene_name, void* native_scene)>;
 using SceneInitListener  = std::function<void(std::string_view scene_name, ArkNodeHandle root_handle)>;
@@ -61,6 +65,7 @@ public:
     bool purge_texture_cache() override;
 
 private:
+    std::shared_ptr<SceneLifecycleState> state_;
     const core::RttiResolver& resolver_;
     core::NativeHookRegistry& hook_registry_;
     IUiBridgePort& bridge_;

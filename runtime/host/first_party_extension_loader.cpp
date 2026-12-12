@@ -245,7 +245,22 @@ void RuntimeHost::load_first_party_extensions() {
             }
             continue;
         }
-        if (loaded.min_api_version) {
+        if (!loaded.min_api_version) {
+            const std::string fail_reason =
+                "Native extension '" + manifest.id +
+                "' is missing required ark_mod_min_api_version entry point (host ABI " +
+                std::to_string(provided_abi >> 16) + "." + std::to_string(provided_abi & 0xFFFFu) + ")";
+            unavailable_reasons[manifest.id] = fail_reason;
+            modules_.record_external_capability_node(
+                make_native_extension_capability_node(
+                    manifest, preflight, ModuleActivationState::DegradedHookFailed, fail_reason));
+            if (logger_raw_) {
+                logger_raw_->log(ARK_LOG_WARN, "RuntimeHost", fail_reason);
+            }
+            if (loaded.close_library) loaded.close_library();
+            continue;
+        }
+        {
             const uint32_t required = loaded.min_api_version();
             if (!verify_loaded_extension_abi(manifest, required, provided_abi, err)) {
                 const std::string fail_reason = err.empty() ? "Incompatible extension ABI" : err;

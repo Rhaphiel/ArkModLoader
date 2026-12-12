@@ -31,6 +31,9 @@ c_api:
       value: "0x00010000u"
     - kind: api_table
       name: ArkHostLuaBridgeAPI
+      doc: |-
+        Since 2.3.0, register_lua_scene_role and unregister_lua_scene_role
+        always return false. Both slots remain for binary compatibility.
       methods:
         - name: register_lua_namespace
           return_type: bool

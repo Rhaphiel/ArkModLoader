@@ -243,6 +243,7 @@ bool StandaloneLiveArtExtension::init(const ArkModContext* ctx, const ArkHostAPI
     api_export_ = sdk_.export_api(ARK_LIVE_ART_API_NAME, ARK_LIVE_ART_API_VERSION,
                                   &kLiveArtApi, static_cast<uint32_t>(sizeof(ArkLiveArtAPI)));
 
+    subs_.add(sdk_.on_scene_init(&StandaloneLiveArtExtension::on_scene_enter_cb, this));
     subs_.add(sdk_.on_scene_enter(&StandaloneLiveArtExtension::on_scene_enter_cb, this));
     subs_.add(sdk_.on_scene_exit(&StandaloneLiveArtExtension::on_scene_exit_cb, this));
     subs_.add(sdk_.on_frame_tick(&StandaloneLiveArtExtension::on_frame_tick_cb, this));
@@ -827,7 +828,6 @@ uint64_t StandaloneLiveArtExtension::bind_background_character(std::string_view 
     partner_bindings_.push_back({id, std::string(mod_id), partner_id, hide_static_art, spec});
     for (auto& sc : active_bg_scenes_) {
         sc.attached = false;
-        sc.retry_ticks = 0;
     }
     pending_bg_rebind_ = true;
     return id;
@@ -855,7 +855,6 @@ bool StandaloneLiveArtExtension::unbind_background_character(std::string_view mo
             }
             for (auto& sc : active_bg_scenes_) {
                 sc.attached = false;
-                sc.retry_ticks = 0;
             }
             pending_bg_rebind_ = !partner_bindings_.empty();
         }
@@ -874,7 +873,6 @@ void StandaloneLiveArtExtension::on_bg_char_initialized(void* bg_char, int32_t p
     pending_bg_chars_[bg_char] = 0;
     for (auto& sc : active_bg_scenes_) {
         sc.attached = false;
-        sc.retry_ticks = 0;
     }
     pending_bg_rebind_ = true;
 }
@@ -1384,19 +1382,8 @@ void StandaloneLiveArtExtension::process_pending_background_attachments() {
             return;
         }
         for (auto& sc : active_bg_scenes_) {
-            if (!sc.attached) {
-                if (sc.scene_name == "MainMenuScene") {
-                    // MainMenuScene::onEnter runs 1-3 seconds BEFORE MainMenuScene::init() builds
-                    // m_partnerContainer + m_partnerSprite! Poll rapidly at first, then keep watching
-                    // every 15 ticks indefinitely until MainMenuScene initializes or exits.
-                    ++sc.retry_ticks;
-                    if (sc.retry_ticks <= 30 || (sc.retry_ticks % 15) == 0) {
-                        todo.push_back(sc);
-                    }
-                } else if (sc.retry_ticks < 180) {
-                    ++sc.retry_ticks;
-                    todo.push_back(sc);
-                }
+            if (!sc.attached && pending_bg_rebind_) {
+                todo.push_back(sc);
             } else if (sc.attached && sc.scene_name == "MainMenuScene") {
                 if (++sc.watch_ticks >= 15) {
                     sc.watch_ticks = 0;
@@ -1448,15 +1435,12 @@ void StandaloneLiveArtExtension::process_pending_background_attachments() {
     // 2. Active scene search fallback
     for (const auto& sc : todo) {
         const bool ok = try_attach_background_character(
-            sc.scene_name, sc.scene_root, sc.raw_scene, fallback_partner_id, sc.retry_ticks >= 5);
+            sc.scene_name, sc.scene_root, sc.raw_scene, fallback_partner_id, true);
         if (ok) {
             std::lock_guard lock(mutex_);
             for (auto& live : active_bg_scenes_) {
                 if (live.raw_scene == sc.raw_scene) live.attached = true;
             }
-        } else if (sc.retry_ticks == 10) {
-            log(ARK_LOG_INFO, "LiveArt: BackgroundCharacter not found in " + sc.scene_name +
-                                  " after 10 ticks (will keep watching via hook_bg_char_init)");
         }
     }
 
@@ -1505,13 +1489,12 @@ void StandaloneLiveArtExtension::on_scene_enter(std::string_view scene_name, uin
                 sc.scene_name = std::string(scene_name);
                 sc.scene_root = scene_root;
                 sc.attached = false;
-                sc.retry_ticks = 0;
                 found = true;
                 break;
             }
         }
         if (!found) {
-            active_bg_scenes_.push_back({std::string(scene_name), scene_root, raw_scene, false, 0});
+            active_bg_scenes_.push_back({std::string(scene_name), scene_root, raw_scene, false});
         }
     }
 
@@ -1656,7 +1639,6 @@ void StandaloneLiveArtExtension::tick(float dt) {
                     for (auto& sc : active_bg_scenes_) {
                         if (sc.raw_scene == inst.owner_scene) {
                             sc.attached = false;
-                            sc.retry_ticks = 0;
                             sc.last_main_menu_sprite_raw = nullptr;
                         }
                     }
@@ -1897,7 +1879,7 @@ void* StandaloneLiveArtExtension::hook_apple_event_acceleration_ctor(void* self,
 } // namespace ark_live_art_ext
 
 ARK_SDK_PLUGIN_EXPORT uint32_t ark_mod_min_api_version(void) {
-    return ARK_API_MAKE_VERSION(2u, 0u);
+    return ARK_API_MAKE_VERSION(2u, 2u);
 }
 
 ARK_SDK_PLUGIN_EXPORT bool ark_mod_init(const ArkModContext* ctx,

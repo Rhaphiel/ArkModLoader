@@ -2,10 +2,12 @@
 #include "ark/core/event_result.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace ark::core {
@@ -18,17 +20,6 @@ constexpr size_t kDestructorSlots = 1;
 constexpr size_t kAbiPrefix = 2;
 constexpr size_t kDestructorSlots = 2;
 #endif
-
-struct ManagerIndex {
-    std::recursive_mutex mutex;
-    std::unordered_map<void*, ShadowVTableManager*> owners;
-    std::atomic<size_t> tracked_count{0};
-};
-
-ManagerIndex& index() {
-    static auto* value = new ManagerIndex;
-    return *value;
-}
 
 void** load_vptr(void* instance) {
     auto* location = static_cast<void***>(instance);
@@ -67,9 +58,27 @@ struct Patch {
 struct Clone {
     void** original = nullptr;
     size_t slots = 0;
+    size_t prefix_slots = 0;
     std::vector<Patch> patches;
     std::vector<void*> storage;
 };
+
+struct ManagerIndex {
+    std::recursive_mutex mutex;
+    std::unordered_map<void*, ShadowVTableManager*> owners;
+    std::atomic<size_t> tracked_count{0};
+    std::array<std::vector<std::shared_ptr<Clone>>, 3> retired;
+    size_t epoch = 0;
+
+    void retire_clone(std::shared_ptr<Clone> clone) {
+        if (clone) retired[epoch].push_back(std::move(clone));
+    }
+};
+
+ManagerIndex& index() {
+    static auto* value = new ManagerIndex;
+    return *value;
+}
 
 // Rebuild immutably so instances sharing a table never observe one another's changes.
 struct Instance {
@@ -77,6 +86,7 @@ struct Instance {
     ShadowVTableManager::OnDestroy on_destroy;
     std::shared_ptr<Clone> table;
     uint64_t generation;
+    std::shared_ptr<std::atomic_bool> destroyed;
 };
 
 struct Hook {
@@ -88,6 +98,7 @@ struct Hook {
     VCallSignature signature;
     int32_t priority;
     ShadowVTableManager::Callback callback;
+    ShadowVTableManager::AroundCallback around;
     std::atomic<bool> active{true};
 
     [[nodiscard]] bool matches(void* ptr, void** table) const {
@@ -95,8 +106,44 @@ struct Hook {
     }
 };
 
+struct VCallChain {
+    struct Continuation {
+        VCallChain& chain;
+        bool used = false;
+    };
+
+    ArkVCallFrame& frame;
+    const std::vector<std::shared_ptr<Hook>>& callbacks;
+    void* original;
+    ShadowVTableManager::InvokeOriginal invoke;
+    std::shared_ptr<std::atomic_bool> destroyed;
+    size_t cursor = 0;
+    EventDelivery delivery{};
+
+    static void proceed(ArkVCallFrame* frame, void* ctx) {
+        auto& continuation = *static_cast<Continuation*>(ctx);
+        if (frame != &continuation.chain.frame || std::exchange(continuation.used, true)) return;
+        continuation.chain.run();
+    }
+
+    void run() {
+        while (cursor < callbacks.size() && !destroyed->load(std::memory_order_acquire)) {
+            const auto& hook = callbacks[cursor++];
+            if (!hook->active.load(std::memory_order_acquire)) continue;
+            if (hook->around) {
+                Continuation continuation{*this};
+                hook->around(frame, &proceed, &continuation);
+                return;
+            }
+            if (!delivery.add(hook->callback(frame))) break;
+        }
+        if (delivery.allows_default() && !destroyed->load(std::memory_order_acquire)) invoke(original, frame);
+    }
+};
+
 bool valid_target(ShadowVTableManager::Target target) {
     return target.vtable && target.slots > 0 && target.slots <= kVCallSlotCount &&
+           target.prefix_slots >= kAbiPrefix && target.prefix_slots <= 64 &&
            (!target.virtual_destructor || target.slots >= kDestructorSlots);
 }
 
@@ -135,6 +182,7 @@ struct ShadowVTableManager::State {
             for (const auto& candidate : clones) {
                 auto value = candidate.lock();
                 if (value && value->original == entry.target.vtable && value->slots == entry.target.slots &&
+                    value->prefix_slots == entry.target.prefix_slots &&
                     value->patches == patches) {
                     table = std::move(value);
                     break;
@@ -144,13 +192,16 @@ struct ShadowVTableManager::State {
                 table = std::make_shared<Clone>();
                 table->original = entry.target.vtable;
                 table->slots = entry.target.slots;
+                table->prefix_slots = entry.target.prefix_slots;
                 table->patches = std::move(patches);
-                table->storage.assign(table->original - kAbiPrefix, table->original + table->slots);
-                for (const auto& patch : table->patches) table->storage[kAbiPrefix + patch.slot] = patch.entry;
+                table->storage.assign(table->original - table->prefix_slots, table->original + table->slots);
+                for (const auto& patch : table->patches) table->storage[table->prefix_slots + patch.slot] = patch.entry;
                 clones.push_back(table);
             }
         }
-        store_vptr(ptr, table ? table->storage.data() + kAbiPrefix : entry.target.vtable);
+        if (entry.table == table) return;
+        store_vptr(ptr, table ? table->storage.data() + table->prefix_slots : entry.target.vtable);
+        index().retire_clone(std::move(entry.table));
         entry.table = std::move(table);
     }
 
@@ -161,13 +212,15 @@ struct ShadowVTableManager::State {
     }
 
     uint64_t add(std::string_view owner, void* instance, Target target, size_t slot,
-                 VCallSignature signature, int32_t priority, Callback&& callback) {
-        if (owner.empty() || !callback || !valid_slot(target, slot) || !vcall_thunk(slot, signature)) return 0;
+                 VCallSignature signature, int32_t priority, Callback&& callback, AroundCallback&& around = {}) {
+        if (owner.empty() || (!callback && !around) || !valid_slot(target, slot) ||
+            !vcall_thunk(slot, signature) || (around && signature == VCallSignature::Arm64Registers)) return 0;
         for (const auto& hook : hooks) {
             if (hook->original == target.vtable && hook->slot == slot && hook->signature != signature) return 0;
         }
         auto hook = std::make_shared<Hook>(
-            next_id++, std::string(owner), instance, target.vtable, slot, signature, priority, std::move(callback));
+            next_id++, std::string(owner), instance, target.vtable, slot, signature, priority,
+            std::move(callback), std::move(around));
         const auto pos = std::upper_bound(hooks.begin(), hooks.end(), priority,
                                          [](int32_t p, const auto& h) { return p > h->priority; });
         hooks.insert(pos, hook);
@@ -186,7 +239,9 @@ bool ShadowVTableManager::track(void* instance, Target target, OnDestroy&& on_de
     if (auto it = state_->instances.find(instance); it != state_->instances.end()) {
         const auto& existing = it->second.target;
         if (existing.vtable != target.vtable || existing.slots != target.slots ||
-            existing.virtual_destructor != target.virtual_destructor) return false;
+            existing.virtual_destructor != target.virtual_destructor || existing.prefix_slots != target.prefix_slots) {
+            return false;
+        }
         if (on_destroy) {
             it->second.on_destroy = std::move(on_destroy);
             state_->refresh(instance, it->second);
@@ -194,7 +249,8 @@ bool ShadowVTableManager::track(void* instance, Target target, OnDestroy&& on_de
         return true;
     }
     if (registry.owners.contains(instance) || load_vptr(instance) != target.vtable) return false;
-    auto [it, inserted] = state_->instances.emplace(instance, Instance{target, std::move(on_destroy), {}, state_->next_generation++});
+    auto [it, inserted] = state_->instances.emplace(instance, Instance{
+        target, std::move(on_destroy), {}, state_->next_generation++, {}});
     (void)inserted;
     registry.owners.emplace(instance, this);
     registry.tracked_count.store(registry.owners.size(), std::memory_order_release);
@@ -208,8 +264,9 @@ bool ShadowVTableManager::detach(void* instance) {
     const auto it = state_->instances.find(instance);
     if (it == state_->instances.end()) return false;
     if (it->second.table) {
-        auto* expected = it->second.table->storage.data() + kAbiPrefix;
+        auto* expected = it->second.table->storage.data() + it->second.table->prefix_slots;
         restore_vptr(instance, expected, it->second.target.vtable);
+        registry.retire_clone(std::move(it->second.table));
     }
     registry.owners.erase(instance);
     registry.tracked_count.store(registry.owners.size(), std::memory_order_release);
@@ -263,6 +320,20 @@ uint64_t ShadowVTableManager::hook_class_vslot(std::string_view owner, Target ta
     return state_->add(owner, nullptr, target, slot, signature, priority, std::move(callback));
 }
 
+uint64_t ShadowVTableManager::hook_instance_vslot_around(std::string_view owner, void* instance, size_t slot,
+                                                        VCallSignature signature, int32_t priority, AroundCallback&& callback) {
+    std::lock_guard lock(index().mutex);
+    const auto it = state_->instances.find(instance);
+    if (it == state_->instances.end()) return 0;
+    return state_->add(owner, instance, it->second.target, slot, signature, priority, {}, std::move(callback));
+}
+
+uint64_t ShadowVTableManager::hook_class_vslot_around(std::string_view owner, Target target, size_t slot,
+                                                     VCallSignature signature, int32_t priority, AroundCallback&& callback) {
+    std::lock_guard lock(index().mutex);
+    return state_->add(owner, nullptr, target, slot, signature, priority, {}, std::move(callback));
+}
+
 bool ShadowVTableManager::unhook(uint64_t handle, std::string_view owner) {
     std::lock_guard lock(index().mutex);
     const auto it = std::find_if(state_->hooks.begin(), state_->hooks.end(), [&](const auto& hook) {
@@ -297,24 +368,41 @@ void ShadowVTableManager::clear() {
     state_->clones.clear();
 }
 
-void* ShadowVTableManager::route(void* instance, size_t slot, ArkVCallFrame& frame) {
+void ShadowVTableManager::advance_frame() {
+    auto& registry = index();
+    std::lock_guard lock(registry.mutex);
+    registry.epoch = (registry.epoch + 1) % registry.retired.size();
+    registry.retired[registry.epoch].clear();
+}
+
+void* ShadowVTableManager::route(void* instance, size_t slot, ArkVCallFrame& frame, InvokeOriginal invoke) {
     auto& registry = index();
     std::vector<std::shared_ptr<Hook>> callbacks;
     ShadowVTableManager* manager = nullptr;
     uint64_t generation = 0;
     void* original = nullptr;
+    std::shared_ptr<std::atomic_bool> destroyed;
     {
         std::lock_guard lock(registry.mutex);
         const auto it = registry.owners.find(instance);
-        if (it == registry.owners.end()) return nullptr;
+        if (it == registry.owners.end()) return load_vptr(instance)[slot];
         manager = it->second;
-        const auto& state = *manager->state_;
-        const auto& entry = state.instances.at(instance);
+        auto& state = *manager->state_;
+        auto& entry = state.instances.at(instance);
+        if (slot >= entry.target.slots) return nullptr;
         generation = entry.generation;
         original = entry.target.vtable[slot];
         for (const auto& hook : state.hooks) {
             if (hook->slot == slot && hook->matches(instance, entry.target.vtable)) callbacks.push_back(hook);
         }
+        if (invoke && std::any_of(callbacks.begin(), callbacks.end(), [](const auto& hook) { return bool(hook->around); })) {
+            if (!entry.destroyed) entry.destroyed = std::make_shared<std::atomic_bool>(false);
+            destroyed = entry.destroyed;
+        }
+    }
+    if (destroyed) {
+        VCallChain{frame, callbacks, original, invoke, std::move(destroyed)}.run();
+        return nullptr;
     }
     EventDelivery delivery;
     for (const auto& hook : callbacks) {
@@ -334,9 +422,10 @@ void* ShadowVTableManager::before_destroy(void* instance, size_t slot) {
     {
         std::lock_guard lock(registry.mutex);
         const auto it = registry.owners.find(instance);
-        if (it == registry.owners.end()) return nullptr;
+        if (it == registry.owners.end()) return load_vptr(instance)[slot];
         auto& manager = *it->second;
         auto& entry = manager.state_->instances.at(instance);
+        if (entry.destroyed) entry.destroyed->store(true, std::memory_order_release);
         original = entry.target.vtable[slot];
         notify = std::move(entry.on_destroy);
         manager.detach(instance);

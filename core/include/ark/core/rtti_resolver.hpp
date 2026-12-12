@@ -15,6 +15,7 @@ namespace ark::core {
 struct BaseClassLink {
     std::string name;
     int64_t byte_offset = 0;
+    bool is_virtual = false;
 };
 
 struct ResolvedClass {
@@ -23,6 +24,7 @@ struct ResolvedClass {
     uintptr_t vtable_vaddr = 0; /* Points to vfunc[0] (the vptr stored in object instances) */
     std::vector<BaseClassLink> bases;
     std::vector<uintptr_t> vfuncs;
+    size_t vtable_prefix_slots = 2;
 
     [[nodiscard]] size_t vfunc_count() const noexcept { return vfuncs.size(); }
     [[nodiscard]] std::optional<uintptr_t> slot_vaddr(size_t index) const noexcept {

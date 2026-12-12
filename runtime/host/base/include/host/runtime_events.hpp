@@ -19,8 +19,9 @@ inline constexpr int32_t kFrameModule = 100;
 inline constexpr int32_t kFrameLuaProjection = 0;
 inline constexpr int32_t kFrameCAbiProjection = -100;
 
-/* SceneInitEvent: modules (topological) -> Lua projection */
+/* SceneInitEvent: modules (topological) -> C-ABI and Lua projections */
 inline constexpr int32_t kSceneInitModule = 0;
+inline constexpr int32_t kSceneInitCAbiProjection = -100;
 inline constexpr int32_t kSceneInitLuaProjection = -200;
 
 /* SceneEnterEvent: modules (topological) -> C-ABI projection (attaches state before Lua) */

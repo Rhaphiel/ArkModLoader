@@ -243,9 +243,9 @@ void test_lean_core_and_modbus_c_abi() {
     using namespace ark::runtime;
     namespace fs = std::filesystem;
 
-    // 1. Core ArkHostAPI is converged at v2.1 (18-method bootstrap + 8 layered host ModBus tables)
-    static_assert(ARK_API_VERSION_MAJOR == 2u && ARK_API_VERSION_MINOR == 1u,
-                  "Core C-ABI is converged at v2.1 via single-source IDL (ADR-005 / ADR-R4)");
+    // 1. Core ArkHostAPI is converged at v2.2 (18-method bootstrap + 8 layered host ModBus tables)
+    static_assert(ARK_API_VERSION_MAJOR == 2u && ARK_API_VERSION_MINOR == 2u,
+                  "Core C-ABI is converged at v2.2 via single-source IDL (ADR-005 / ADR-R4)");
 
     // 2. RuntimeHost exports "ark:gameplay" on ModBus automatically during startup
     const fs::path tmp = fs::temp_directory_path() / "ark_m7_5_modbus_cabi_test";
@@ -606,10 +606,10 @@ void test_c_abi_v1_freeze_and_layout_locks() {
     using namespace ark::runtime;
     namespace fs = std::filesystem;
 
-    // 1. Converged v2.1 C-ABI (ADR-005 / ADR-R4) version packing & decoupled Lua loader_api (ADR-003)
-    static_assert(ARK_API_VERSION_PACKED == ARK_API_MAKE_VERSION(2u, 1u));
+    // 1. Converged v2.2 C-ABI (ADR-005 / ADR-R4) version packing & decoupled Lua loader_api (ADR-003)
+    static_assert(ARK_API_VERSION_PACKED == ARK_API_MAKE_VERSION(2u, 2u));
     static_assert(ARK_API_VERSION_MAJOR_OF(ARK_API_VERSION_PACKED) == 2u);
-    static_assert(ARK_API_VERSION_MINOR_OF(ARK_API_VERSION_PACKED) == 1u);
+    static_assert(ARK_API_VERSION_MINOR_OF(ARK_API_VERSION_PACKED) == 2u);
     ARK_CHECK(ModManifest::current_loader_api_version() == (SemVer{1, 2, 0}));
     ARK_CHECK(ModManifest::current_c_abi_version() == ARK_API_VERSION_PACKED);
 
@@ -1492,30 +1492,47 @@ void test_native_lua_bridge_and_standalone_replay_isolation() {
         _G.pings = {}
         assert(ns.on_ping(function(payload)
             table.insert(_G.pings, payload.seq .. ":" .. payload.tag)
+            return payload.seq, 2.0 ^ 63
         end))
     )LUA"));
     ARK_CHECK(state.retained_cb != ARK_INVALID_LUA_CALLBACK_REF);
 
-    // Invoke retained Lua callback from native C++ with a dynamically constructed ArkLuaTableHandle argument!
     struct PingArgs {
         const ArkHostLuaBridgeAPI* api;
         int64_t seq;
         const char* tag;
     } ping1{lua_bridge, 7, "v2.0"};
-    ARK_CHECK(lua_bridge->lua_invoke_callback(
-        third_a, state.retained_cb,
-        [](ArkLuaCallContext* call, void* ud) {
-            const auto* p = static_cast<const PingArgs*>(ud);
-            const ArkLuaTableHandle t = p->api->lua_create_table(call, 0, 2);
-            const ArkValue s = mk_int(p->seq);
-            const ArkValue g = mk_str(p->tag);
-            p->api->lua_table_set_field(call, t, "seq", &s);
-            p->api->lua_table_set_field(call, t, "tag", &g);
-            const ArkValue tv = mk_tbl(t);
-            p->api->lua_push_result(call, &tv);
-        },
-        &ping1));
-    ARK_CHECK(run("lua.privileged", "assert(#_G.pings == 1 and _G.pings[1] == '7:v2.0')"));
+    auto setup = [](ArkLuaCallContext* call, void* ud) {
+        const auto* p = static_cast<const PingArgs*>(ud);
+        if (!p->tag) {
+            p->api->lua_set_error(call, "missing tag");
+            return;
+        }
+        const auto table = p->api->lua_create_table(call, 0, 2);
+        const ArkValue seq = mk_int(p->seq);
+        const ArkValue tag = mk_str(p->tag);
+        p->api->lua_table_set_field(call, table, "seq", &seq);
+        p->api->lua_table_set_field(call, table, "tag", &tag);
+        const ArkValue value = mk_tbl(table);
+        p->api->lua_push_result(call, &value);
+    };
+    auto check_result = [](ArkLuaCallContext* call, const ArkValue* values, size_t count, void* ud) {
+        const auto* expected = static_cast<const PingArgs*>(ud);
+        if (count != 2 || values[0].type != ARK_VAL_INT || values[0].int_val != expected->seq ||
+            values[1].type != ARK_VAL_NUMBER || values[1].num_val != 0x1p63 || values[1].int_val != 0) {
+            expected->api->lua_set_error(call, "invalid ping result");
+        }
+    };
+    auto invoke = [&](PingArgs& input) {
+        return lua_bridge->lua_invoke_callback_ex(third_a, state.retained_cb, setup, &input, check_result, &ping1);
+    };
+    PingArgs missing{lua_bridge, 6, nullptr};
+    PingArgs mismatch{lua_bridge, 6, "bad"};
+    ARK_CHECK(!invoke(missing));
+    ARK_CHECK(!invoke(mismatch));
+    ARK_CHECK(invoke(ping1));
+    ARK_CHECK(run("lua.privileged",
+        "assert(#_G.pings == 2 and _G.pings[1] == '6:bad' and _G.pings[2] == '7:v2.0')"));
 
     // Unloading the Lua caller mod automatically prunes its retained native callbacks!
     lua.remove_callbacks_for_mod("lua.privileged");
@@ -1911,15 +1928,15 @@ void test_c_abi_v2_convergence_and_cpp_sdk() {
     using namespace ark::runtime;
     namespace fs = std::filesystem;
 
-    // 1. C-ABI v2.1 layout lock & version decoupling (ADR-003 vs ADR-005 / ADR-R4)
-    static_assert(ARK_API_VERSION_PACKED == ARK_API_MAKE_VERSION(2u, 1u));
+    // 1. C-ABI v2.2 layout lock & version decoupling (ADR-003 vs ADR-005 / ADR-R4)
+    static_assert(ARK_API_VERSION_PACKED == ARK_API_MAKE_VERSION(2u, 2u));
     if constexpr (sizeof(void*) == 8u) {
         static_assert(sizeof(ArkHostAPI) == 152u, "ArkHostAPI v2.0 must be exactly 2 headers + 18 bootstrap methods");
     }
     ARK_CHECK(ModManifest::current_loader_api_version() == (SemVer{1, 2, 0}));
-    ARK_CHECK(ModManifest::current_c_abi_version() == 0x00020001u);
+    ARK_CHECK(ModManifest::current_c_abi_version() == 0x00020002u);
 
-    // 2. ModResolver strictly rejects legacy v1.2 abi_min and future v2.2 abi_min while accepting v2.0 & v2.1
+    // 2. ModResolver strictly rejects legacy v1.2 abi_min and future v2.3 abi_min while accepting v2.0 through v2.2
     {
         auto make_v3 = [](std::string id, std::string abi_min, uint32_t packed) {
             ModManifest mf{};
@@ -1939,7 +1956,8 @@ void test_c_abi_v2_convergence_and_cpp_sdk() {
         ARK_CHECK(plan_ok_v20.ok());
         auto plan_ok_v21 = ModResolver::resolve({make_v3("ext.v21", "2.1", ARK_API_MAKE_VERSION(2u, 1u))});
         ARK_CHECK(plan_ok_v21.ok());
-        auto plan_future = ModResolver::resolve({make_v3("ext.v22", "2.2", ARK_API_MAKE_VERSION(2u, 2u))});
+        ARK_CHECK(ModResolver::resolve({make_v3("ext.v22", "2.2", ARK_API_MAKE_VERSION(2u, 2u))}).ok());
+        auto plan_future = ModResolver::resolve({make_v3("ext.v23", "2.3", ARK_API_MAKE_VERSION(2u, 3u))});
         ARK_CHECK(!plan_future.ok());
     }
 

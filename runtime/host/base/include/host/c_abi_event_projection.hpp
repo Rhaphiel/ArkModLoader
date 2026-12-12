@@ -41,6 +41,12 @@ public:
                                    void* user_data) override;
     void unsubscribe_scene_enter(uint64_t owner_id, uint64_t handle) override;
 
+    uint64_t subscribe_scene_init(uint64_t owner_id,
+                                   std::string_view mod_id,
+                                   ArkSceneCallback cb,
+                                   void* user_data) override;
+    void unsubscribe_scene_init(uint64_t owner_id, uint64_t handle) override;
+
     uint64_t subscribe_scene_exit(uint64_t owner_id,
                                   std::string_view mod_id,
                                   ArkSceneCallback cb,
@@ -87,10 +93,12 @@ private:
     };
 
     static void on_scene_enter_raw(void* ctx, const SceneEnterEvent& ev);
+    static void on_scene_init_raw(void* ctx, const SceneInitEvent& ev);
     static void on_scene_exit_raw(void* ctx, const SceneExitEvent& ev);
     static void on_frame_tick_raw(void* ctx, const FrameTickEvent& ev);
 
     void handle_scene_enter(const RuntimeSceneEvent& ev);
+    void handle_scene_init(const RuntimeSceneEvent& ev);
     void handle_scene_exit(const RuntimeSceneEvent& ev);
     void handle_frame_tick(float dt);
 
@@ -102,6 +110,10 @@ private:
     std::vector<SceneSubscription> scene_enter_subs_;
     std::shared_ptr<const std::vector<SceneSubscription>> scene_enter_snapshot_;
     std::atomic<size_t> scene_enter_sub_count_{0};
+
+    std::vector<SceneSubscription> scene_init_subs_;
+    std::shared_ptr<const std::vector<SceneSubscription>> scene_init_snapshot_;
+    std::atomic<size_t> scene_init_sub_count_{0};
 
     std::vector<SceneSubscription> scene_exit_subs_;
     std::shared_ptr<const std::vector<SceneSubscription>> scene_exit_snapshot_;

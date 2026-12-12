@@ -91,7 +91,9 @@ function(ark_define_infra_libraries)
         SOURCES
             runtime/mod_discovery/mod_scanner.cpp
             runtime/mod_discovery/hot_reload_manager.cpp
+            runtime/mod_discovery/reload_plan.cpp
             runtime/mod_discovery/install_transaction_engine.cpp
+            runtime/mod_discovery/full_backup.cpp
             runtime/mod_discovery/mod_trust_verifier.cpp
             runtime/mod_discovery/system_bundle_provisioner.cpp
         PUBLIC_DEPENDS host_base safety

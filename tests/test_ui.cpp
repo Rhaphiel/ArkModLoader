@@ -168,6 +168,10 @@ void test_scene_lifecycle_and_settings_registry() {
     SceneLifecycleService lifecycle(resolver, hook_reg, bridge, fx);
 
     ARK_CHECK(lifecycle.install_scene_vtable("GameScene", gs_vt, GameplaySeams::kGameSceneExpectedSlots));
+    {
+        SceneLifecycleService competitor(resolver, hook_reg, bridge, fx);
+        ARK_CHECK(!competitor.install_scene_vtable("GameScene", gs_vt, GameplaySeams::kGameSceneExpectedSlots));
+    }
 
     ArkNodeHandle init_root = kInvalidNodeHandle;
     ArkNodeHandle enter_root = kInvalidNodeHandle;
@@ -223,6 +227,15 @@ void test_scene_lifecycle_and_settings_registry() {
     ARK_CHECK(gs_vt[CocosNodeSlots::kOnEnter] == reinterpret_cast<void*>(&mock_scene_on_enter));
     ARK_CHECK(gs_vt[CocosNodeSlots::kOnExit]  == reinterpret_cast<void*>(&mock_scene_on_exit));
     ARK_CHECK(gs_vt[CocosNodeSlots::kCleanup] == reinterpret_cast<void*>(&mock_scene_cleanup));
+    {
+        SceneLifecycleService next(resolver, hook_reg, bridge, fx);
+        ARK_CHECK(next.install_scene_vtable("GameScene", gs_vt, GameplaySeams::kGameSceneExpectedSlots));
+        init_root = kInvalidNodeHandle;
+        ARK_CHECK(reinterpret_cast<InitFn>(gs_vt[CocosNodeSlots::kInit])(&fake_scene));
+        ARK_CHECK(next.is_scene_initialized(&fake_scene) && !lifecycle.is_scene_initialized(&fake_scene));
+        ARK_CHECK(init_root == kInvalidNodeHandle);
+        reinterpret_cast<Fn>(gs_vt[CocosNodeSlots::kCleanup])(&fake_scene);
+    }
 
     // 2. SettingsRegistry multi-mod categories, callbacks & file persistence
     SettingsRegistry reg;

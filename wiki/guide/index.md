@@ -4,7 +4,7 @@
 
 ::: warning 内部测试与 AI 协作声明
 - 声明：本项目完全由 Gemini 4 Neon、GPT-6.2 Sol/Astra、Claude opus 5.5 合作完成；可能存在表述不准确、代码 BUG、乱七八糟的无用代码或 AI 幻觉等问题，欢迎合作改善。
-- 当前对应版本：**ArkModLoader `2.8.1-beta`（测试版）**，代码、绑定档案与接口仍在持续完善中，请勿用于重要官方账号环境。
+- 当前对应版本：**ArkModLoader `2.9.0-beta`（测试版）**，代码、绑定档案与接口仍在持续完善中，请勿用于重要官方账号环境。
 :::
 
 1. 本项目仅用于技术研究、离线自定义游玩实验与社区生态学习，与 **lowiro** 无任何官方关联。
@@ -25,8 +25,8 @@
 
 相比直接修改 `libcocos2dcpp.so` 字节或手工改 Smali，本项目希望把二进制适配、Hook 管理、脚本沙箱与具体 Mod 逻辑拆分开：
 
-- **游戏内管理**：内置 `ark.mod_manager`（**v1.2.1**）模块化面板（随加载器内嵌源码启动、自动跟随游戏切换简/繁体中文、默认隐藏无配置项扩展、全 12 路径 CJK 防缺字字体覆写），提供 Mod 与第一方扩展列表、启停、热重载、权限查看、各扩展与声明式设置页、120Hz 性能浮窗、节点树 Inspector、一键备份/恢复以及启动崩溃时的安全模式与逃生门提示。
-- **双端与 Wasm 开发接口**：支持 **Lua 5.4.7 脚本 Mod**（46 个命名空间 / 767 个函数，含 `ark.reflect` 受控反射、`ark.wasm` 混合调用与内置只读 `ark_stdlib`）、**纯解释态 WebAssembly（WAMR 2.4.6）Mod**（双端免重签热重载）与 **C11 / C++20 原生 Mod**（C-ABI v2.1 / 30 张接口表 / 506 个 C 函数，含 `ark:json`、`ark:binding_meta`、`ark:shadow_vtable` v1.1、`ark:dispatch` 与 `ark:event_v2`），并生成 LuaLS 类型补全文件。
+- **游戏内管理**：内置 `ark.mod_manager`（**v1.2.1**）模块化面板（随加载器内嵌源码启动、独立 16 MiB Lua VM、自动跟随游戏切换简/繁体中文、默认隐藏无配置项扩展、全 12 路径 CJK 防缺字字体覆写），提供 Mod 与第一方扩展列表、启停、热重载、权限查看、各扩展与声明式设置页、120Hz 性能浮窗、节点树 Inspector、事务型一键备份/恢复（默认 v1 / 可选 v2 SHA-256）以及启动崩溃时的安全模式与逃生门提示。
+- **双端与 Wasm 开发接口**：支持 **Lua 5.4.7 脚本 Mod**（每 Mod 独立 Lua VM，46 个命名空间 / 767 个函数，含 `ark.reflect` 受控反射、`ark.wasm` 混合调用与内置只读 `ark_stdlib`）、**纯解释态 WebAssembly（WAMR 2.4.6）Mod**（双端免重签热重载）与 **C11 / C++20 原生 Mod**（C-ABI v2.2 / 30 张接口表 / 510 个 C 函数，含 `ark:json`、`ark:binding_meta`、`ark:shadow_vtable` v1.2、`ark:dispatch` 与 `ark:event_v2`），并生成 LuaLS 类型补全文件。
 - **多版本绑定管理**：使用 `bindings/arkbind/*.arkbind` 单源生成布局与视图字段，并通过 **Schema v3.1** GNU Build-ID / `LC_UUID` 绑定档案（`BindingProfile`，含网络环境元数据，兼容外部 Schema v2/v3）集中管理符号、偏移与 AOT 位点需求，降低随游戏更新时的迁移工作量。
 
 ---

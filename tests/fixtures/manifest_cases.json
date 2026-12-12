@@ -1,0 +1,16 @@
+[
+  {"error_field": "", "manifest": {"id": "asset.only", "version": "1.0.0"}},
+  {"error_field": "", "manifest": {"id": "lua.legacy", "version": "1.0.0", "entry": "main.lua", "lua_memory_limit_mb": 16}},
+  {"error_field": "", "manifest": {"id": "lua.higher", "version": "1.0.0", "entry_script": "main.lua", "lua_memory_limit_mb": 32}},
+  {"error_field": "lua_memory_limit_mb", "manifest": {"id": "lua.noentry", "version": "1.0.0", "lua_memory_limit_mb": 16}},
+  {"error_field": "lua_memory_limit_mb", "manifest": {"id": "lua.wrongtype", "version": "1.0.0", "entry_script": "main.lua", "lua_memory_limit_mb": "16"}},
+  {"error_field": "lua_memory_limit_mb", "manifest": {"id": "lua.native", "version": "1.0.0", "entry_script": "plugin.so", "lua_memory_limit_mb": 16}},
+  {"error_field": "lua_memory_limit_mb", "manifest": {"id": "lua.badlimit", "version": "1.0.0", "entry_script": "main.lua", "lua_memory_limit_mb": 64}},
+  {"error_field": "", "manifest": {"id": "wasm.higher", "version": "1.0.0", "wasm_entry": "main.wasm", "wasm_memory_limit_mb": 64}},
+  {"error_field": "wasm_memory_limit_mb", "manifest": {"id": "wasm.noentry", "version": "1.0.0", "wasm_memory_limit_mb": 16}},
+  {"error_field": "wasm_memory_limit_mb", "manifest": {"id": "wasm.badlimit", "version": "1.0.0", "wasm_entry": "main.wasm", "wasm_memory_limit_mb": 65}},
+  {"error_field": "wasm_entry", "manifest": {"id": "wasm.native", "version": "1.0.0", "wasm_entry": "main.wasm", "native_entry": "plugin.so"}},
+  {"error_field": "wasm_entry", "manifest": {"id": "wasm.legacy", "version": "1.0.0", "wasm_entry": "main.wasm", "entry": "plugin.so"}},
+  {"error_field": "native_entry", "manifest": {"id": "native.invalid", "version": "1.0.0", "native_entry": "main.lua"}},
+  {"error_field": "manifest_version", "manifest": {"id": "version.future", "version": "1.0.0", "manifest_version": 99}}
+]

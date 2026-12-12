@@ -33,8 +33,10 @@ python tools/audit_sdk_static.py
 # 2. 生成物与 Schema 漂移检查
 python tools/check_generated_artifacts.py
 
-# 3. Python 工具脚本单元测试
-python tools/test_tools_suite.py
+# 3. Python 工具脚本单元测试（全部三套）
+python -B -m unittest tools/test_tools_suite.py
+python -B -m unittest tools/test_offline_toolchain.py
+python -B -m unittest tools/test_portable_patcher.py
 ```
 
 ::: tip 修改单源文件后的同步命令
@@ -127,7 +129,7 @@ Windows 用户可直接使用 **ArkPatcher 绿色便携版（`ArkModLoader.exe`�
 python tools/patcher/ark_patcher.py inspect <input.apk>
 
 # 注入 libarkloader.so（默认将包名改为 gem.arc.aml / 国服 gem.arc.aml.cn 以免覆盖官方原包；
-# 默认 --aot-bridge auto：当匹配已核验或 --auto-adapt 生成的 Profile 时注入 16KB 对齐 RX/RW 静态桥接段，可选 on / off；
+# 默认 --aot-bridge on，未知 Build-ID 会自动尝试适配。可选 auto 或 off。
 # 仅在 --mod-so 包含 libark_updater_ext.so 时才会自动注入 REQUEST_INSTALL_PACKAGES 与 ArkApkUpdater DEX）
 python tools/patcher/ark_patcher.py patch `
   --apk <input.apk> `
@@ -139,7 +141,7 @@ python tools/patcher/ark_patcher.py patch `
 
 > 关于两个可选网络层扩展（`ark.diagnostics` / `ark.updater`）的裁剪规则、客户端服务器设置及自建更新源/崩溃接收服务器教程，请参阅 [网络扩展：社区更新与崩溃诊断（含服务器搭建）](/guide/ops-extensions-and-server)。
 
-启动测试包后，可通过 logcat 查看加载器数据目录（`dir=`）与当前版本（`2.8.1-beta`）：
+启动测试包后，可通过 logcat 查看加载器数据目录（`dir=`）与当前版本（`2.9.0-beta`）：
 
 ```bash
 adb logcat -s "ArkModLoader/Bootstrap:I"
@@ -219,7 +221,7 @@ python tools/patcher/ark_patcher.py inspect-ipa <Arcaea-7.3.1-Original.ipa>
 python tools/patcher/ark_patcher.py patch-ipa `
   --ipa <Arcaea-7.3.1-Original.ipa> `
   --loader build/ios-arm64-cross/libarkloader.dylib `
-  --out build/Arcaea-7.3.1-ArkModLoader-2.8.1-beta-unsigned.ipa
+  --out build/Arcaea-7.3.1-ArkModLoader-2.9.0-beta-unsigned.ipa
 
 # 可选：若以 -DARK_MONOLITHIC_BUNDLE=OFF 构建独立扩展，可按需传入 --mod-dylib（或在 ArkPatcher 便携版勾选）
 python tools/patcher/ark_patcher.py patch-ipa `
@@ -233,7 +235,7 @@ python tools/patcher/ark_patcher.py patch-ipa `
   --mod-dylib build/ios-arm64-cross-release/libark_replay_ext.dylib `
   --mod-dylib build/ios-arm64-cross-release/libark_diagnostics_ext.dylib `
   --mod-dylib build/ios-arm64-cross-release/libark_updater_ext.dylib `
-  --out build/Arcaea-7.3.1-ArkModLoader-2.8.1-beta-standalone-unsigned.ipa
+  --out build/Arcaea-7.3.1-ArkModLoader-2.9.0-beta-standalone-unsigned.ipa
 ```
 
 3. **重签与真机安装**：

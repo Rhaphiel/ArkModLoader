@@ -110,7 +110,12 @@ runtime::RuntimeHostConfig make_ios_runtime_config(const std::string& base_files
     cfg.logger = create_ios_logger(base_files_dir + "/logs");
     cfg.storage = create_ios_storage(base_files_dir);
     cfg.query_platform_security = [static_bridge]() {
-        const auto policy = evaluate_ios_adaptive_policy(static_bridge.get(), true);
+#if defined(ARK_DEBUG_ALLOW_DYNAMIC_TEXT_PATCH)
+        constexpr bool allow_dynamic_text_patch = true;
+#else
+        constexpr bool allow_dynamic_text_patch = false;
+#endif
+        const auto policy = evaluate_ios_adaptive_policy(static_bridge.get(), allow_dynamic_text_patch);
         runtime::PlatformSecurityStatus st{};
         st.platform = "ios-arm64";
         st.native_abi = "arm64";

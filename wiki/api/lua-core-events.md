@@ -59,7 +59,7 @@ Lifecycle, scene, note judgement, and per-frame event hooks *（引入版本：`
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
 | `ark.events.on_note_judged` | `(cb: fun(event: table, stats: table)) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkGameplayAPI.subscribe_note_judged` | 音符判定结算回调，包含精确 delta_ms、judge_type 与实时遥测 stats |
 | `ark.events.on_gl_ready` | `(cb: fun()) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Cocos2d-x OpenGL / AppDelegate 就绪时触发一次 |
-| `ark.events.on_scene_init` | `(cb: fun(scene_name: string, root: integer)) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | 场景完成 init() 初始化后触发 |
+| `ark.events.on_scene_init` | `(cb: fun(scene_name: string, root: integer)) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkHostLifecycleAPI.subscribe_scene_init` | 场景完成 init() 初始化后触发 |
 | `ark.events.on_scene_enter` | `(cb: fun(scene_name: string, root: integer)) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkHostLifecycleAPI.subscribe_scene_enter` | 场景进入 onEnter() 时触发 |
 | `ark.events.on_scene_exit` | `(cb: fun(scene_name: string, root: integer)) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkHostLifecycleAPI.subscribe_scene_exit` | 场景退出 onExit() 时触发 |
 | `ark.events.on_frame` | `(cb: fun(dt: number, run: table)) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkHostLifecycleAPI.subscribe_frame_tick` | 每帧更新回调（60–120fps，运行于 main_gl 线程） |

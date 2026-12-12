@@ -38,6 +38,18 @@
 namespace ark::ios {
 namespace {
 
+bool only_current_thread() noexcept {
+    const auto task = mach_task_self();
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(task, &threads, &count) != KERN_SUCCESS) return false;
+    for (mach_msg_type_number_t i = 0; i < count; ++i) {
+        (void)mach_port_deallocate(task, threads[i]);
+    }
+    (void)vm_deallocate(task, reinterpret_cast<vm_address_t>(threads), count * sizeof(thread_t));
+    return count == 1;
+}
+
 void invalidate_ios_icache(void* addr, size_t len) noexcept {
     if (!addr || len == 0) return;
 #if defined(ARK_IOS_HAS_OSCACHECONTROL)
@@ -472,7 +484,7 @@ public:
                 return covered == changes.size() && static_bridge_->replace_code_words(changes);
             }
         }
-        if (!is_cs_debugged_dynamic_unlocked()) {
+        if (!is_cs_debugged_dynamic_unlocked() || !only_current_thread()) {
             return false;
         }
         return replace_code_words_dynamic_wx_locked(changes);
@@ -545,7 +557,11 @@ private:
     }
 
     static bool is_cs_debugged_dynamic_unlocked() noexcept {
+#if defined(ARK_DEBUG_ALLOW_DYNAMIC_TEXT_PATCH)
         return evaluate_ios_adaptive_policy(nullptr, true).allow_dynamic_wx_inline_fallback;
+#else
+        return false;
+#endif
     }
 
     bool freeze_trampoline_page_wx(vm_address_t page_addr, size_t used_bytes) const noexcept {
@@ -584,8 +600,9 @@ private:
 
     bool patch_code_bytes_wx(void* target, const uint8_t* bytes, size_t len, bool* out_written = nullptr) const noexcept {
         if (out_written) *out_written = false;
-        if (!target || !bytes || len == 0 || page_size_ == 0) return false;
+        if (!target || !bytes || len == 0 || page_size_ == 0 || !only_current_thread()) return false;
         const uintptr_t start = reinterpret_cast<uintptr_t>(target);
+        if (start % alignof(uint32_t) != 0) return false;
         if (start > std::numeric_limits<uintptr_t>::max() - len - page_size_) return false;
         const uintptr_t page_begin = start & ~(static_cast<uintptr_t>(page_size_) - 1u);
         const uintptr_t page_end =

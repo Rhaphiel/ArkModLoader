@@ -1201,7 +1201,7 @@ def cmd_patch(
                                            encoding="utf-8", errors="replace", creationflags=android_tool_creationflags())
             icon_paths = icon_resource_paths(zcheck.read("AndroidManifest.xml"), dump, zcheck.read)
     ensure_provider = provider_dex is not None or (bs_dex is None and not allow_unbootstrapped)
-    aot_bridge = aot_bridge or "auto"
+    aot_bridge = aot_bridge or "on"
     if bs_dex is not None:
         print(f"[CHECK] Verified DEX bootstrap in {bs_dex}")
     elif not ensure_provider:
@@ -1231,13 +1231,17 @@ def cmd_patch(
             return 1
         prof_arc, profile_info = APK_SELECTED_PROFILE, {}
     else:
-        prof_arc, prof_bytes, profile_info = prepare_apk_auto_adapt(
-            apk_path,
-            auto_adapt=auto_adapt,
-            base_profile_path=base_profile_path,
-            base_binary_path=base_binary_path,
-            profiles_dir=profiles_dir,
-        )
+        try:
+            prof_arc, prof_bytes, profile_info = prepare_apk_auto_adapt(
+                apk_path,
+                auto_adapt=auto_adapt or aot_bridge == "on",
+                base_profile_path=base_profile_path,
+                base_binary_path=base_binary_path,
+                profiles_dir=profiles_dir,
+            )
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"[ERROR] Android binding profile: {exc}", file=sys.stderr)
+            return 1
     if prof_arc is not None and prof_bytes is not None:
         extra_bytes_map[prof_arc] = prof_bytes
 
@@ -1277,6 +1281,8 @@ def cmd_patch(
                 else:
                     raise ValueError("No matched or auto-adapted Android profile")
                 plan = load_static_bridge_plan_from_profile_dict(profile, platform="android")
+                if not (plan.inline_targets or plan.gate_targets or plan.imm_targets):
+                    raise ValueError("Matched Android profile has no static bridge sites")
                 with zipfile.ZipFile(apk_path) as source:
                     payload = inject_static_bridge_into_elf(source.read(GAME_SO_ARCNAME), plan)
                 game_so = tmp / "libcocos2dcpp.so"
@@ -1393,7 +1399,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_pat.add_argument("--auto-adapt", action="store_true",
                        help="Automatically relocate bindings & bundle assets/ark_profiles/auto-<short_id>.profile.json when game Build-ID is unknown")
     p_pat.add_argument("--aot-bridge", choices=("auto", "on", "off"), default=None,
-                       help="Set the Android static bridge mode (default: auto)")
+                       help="Set the Android static bridge mode (default: on, with unknown Build-ID adaptation)")
     p_pat.add_argument("--base-profile", type=Path, default=None, help="Optional baseline profile JSON for --auto-adapt")
     p_pat.add_argument("--base-binary", type=Path, default=None, help="Optional baseline libcocos2dcpp.so for --auto-adapt")
     p_pat.add_argument("--profiles-dir", type=Path, default=None, help="Optional custom directory of reviewed *.profile.json")
@@ -1411,7 +1417,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ipa.add_argument("--mod-dylib", action="append", default=[], type=Path, help="Optional standalone extension/mod .dylib to bundle in Frameworks/")
     p_ipa.add_argument("--out", required=True, type=Path, help="Output unsigned injected IPA path")
     p_ipa.add_argument("--profile", type=Path, default=None, help="Explicit iOS binding profile JSON for AOT static bridge (auto-detected by Mach-O UUID when omitted)")
-    p_ipa.add_argument("--no-static-bridge", action="store_true", help="Disable AOT __ARK_TEXT/__ARK_DATA static-bridge injection (emit VTable-only IPA)")
+    ipa_aot = p_ipa.add_mutually_exclusive_group()
+    ipa_aot.add_argument("--aot-bridge", choices=("auto", "on", "off"), default="on",
+                         help="Set the iOS static bridge mode (default: on, with unknown UUID adaptation)")
+    ipa_aot.add_argument("--no-static-bridge", dest="aot_bridge", action="store_const", const="off",
+                         help="Alias for --aot-bridge off")
     p_ipa.add_argument("--strip-plugins", action="store_true", help="Remove PlugIns/ and Watch/ app extensions (helpful for free Apple ID sideloading)")
     p_ipa.add_argument("--no-file-sharing", action="store_true", help="Do not set UIFileSharingEnabled / UISupportsDocumentBrowser in Info.plist")
     p_ipa.add_argument("--bundle-id", default=None,
@@ -1444,7 +1454,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             strip_plugins=args.strip_plugins,
             enable_file_sharing=not args.no_file_sharing,
             profile_path=args.profile,
-            enable_static_bridge=not args.no_static_bridge,
+            enable_static_bridge=args.aot_bridge != "off",
+            require_static_bridge=args.aot_bridge == "on",
             bundle_id=args.bundle_id,
             keep_bundle_id=args.keep_bundle_id,
             auto_adapt=args.auto_adapt,

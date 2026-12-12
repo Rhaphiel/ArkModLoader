@@ -60,6 +60,7 @@ public:
         (void)allowed;
     }
     virtual void reset_vm() = 0;
+    virtual void set_mod_memory_limit(std::string_view, uint32_t) {}
     virtual void remove_callbacks_for_mod(std::string_view mod_id) = 0;
     virtual void collect_garbage() {}
     [[nodiscard]] virtual size_t vm_memory_bytes() const { return 0; }

@@ -44,11 +44,6 @@ void LuaEventDispatcher::set_payload_pusher_locked(idl::LuaEventSlot slot, Paylo
     payload_pushers_[idx] = std::move(pusher);
 }
 
-bool LuaEventDispatcher::has_payload_pusher_locked(idl::LuaEventSlot slot) const noexcept {
-    const size_t idx = static_cast<size_t>(slot);
-    return idx < payload_pushers_.size() && static_cast<bool>(payload_pushers_[idx]);
-}
-
 bool LuaEventDispatcher::dispatch_slot(LuaScriptHost& host,
                                        idl::LuaEventSlot slot,
                                        RawArgPusher push_args,
@@ -63,24 +58,33 @@ bool LuaEventDispatcher::dispatch_slot(LuaScriptHost& host,
     {
         std::lock_guard lock(host.vm_mutex());
         const auto snap = event_channels_[idx].snapshot;
-        lua_State* L = host.vm_state();
-        if (!L || !snap || snap->empty()) return true;
+        if (!snap || snap->empty()) return true;
         err_cb = host.error_callback();
-        const auto vm_tok = host.vm_token();
         for (const auto& entry : *snap) {
-            L = host.vm_state();
-            if (!L || host.vm_token() != vm_tok || !entry->alive.load(std::memory_order_acquire)) {
-                continue;
-            }
+            if (!entry->alive.load(std::memory_order_acquire)) continue;
             if (entry->filtered && !entry->filter.matches(keys)) continue;
+            LuaScriptHost::ScopedVm selected(host, entry->owner_mod_id);
+            lua_State* L = selected.state();
+            if (!L || !lua_checkstack(L, 2)) continue;
             const int nresults = entry->result_requested ? 1 : 0;
             LuaScriptHost::ScopedModExecution exec(&host, entry->owner_mod_id, desc.phase_name, desc.is_frame);
-            lua_rawgeti(L, LUA_REGISTRYINDEX, entry->ref);
-            if (push_args) {
-                push_args(L, push_ctx);
-            }
+            struct Call {
+                int ref;
+                RawArgPusher push;
+                void* ctx;
+                int arg_count;
+                int result_count;
+            } call{entry->ref, push_args, push_ctx, desc.arg_count, nresults};
+            lua_pushcfunction(L, [](lua_State* state) {
+                const auto& call = *static_cast<const Call*>(lua_touserdata(state, 1));
+                lua_rawgeti(state, LUA_REGISTRYINDEX, call.ref);
+                if (call.push) call.push(state, call.ctx);
+                lua_call(state, call.arg_count, call.result_count);
+                return call.result_count;
+            });
+            lua_pushlightuserdata(L, &call);
             host.reset_watchdog();
-            if (lua_pcall(L, desc.arg_count, nresults, 0) != LUA_OK) {
+            if (lua_pcall(L, 1, nresults, 0) != LUA_OK) {
                 exec.mark_error();
                 const char* err = lua_tostring(L, -1);
                 std::string emsg = err ? err : (std::string(desc.lua_name) + " error");

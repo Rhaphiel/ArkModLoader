@@ -15,7 +15,7 @@ c_api:
     - ark_api.h
   mod_id: ark
   api_name: lifecycle
-  version: "1.0"
+  version: "1.1"
   doc: |-
     Layered Host Scene & Frame Lifecycle ModBus service (`"ark"`, `"lifecycle"`, ADR-005).
     Discovered via `host->import_mod_api("ark", "lifecycle", ARK_HOST_LIFECYCLE_API_VERSION, &exp)`.
@@ -28,7 +28,7 @@ c_api:
       value: "\"lifecycle\""
     - kind: macro
       name: ARK_HOST_LIFECYCLE_API_VERSION
-      value: "0x00010000u"
+      value: "0x00010001u"
     - kind: api_table
       name: ArkHostLifecycleAPI
       methods:
@@ -54,6 +54,14 @@ c_api:
           params: "const ArkModContext* ctx, ArkFrameTickCallback cb, void* user_data"
           lua_equiv: ark.events.on_frame
         - name: unsubscribe_frame_tick
+          return_type: void
+          params: "const ArkModContext* ctx, uint64_t handle"
+        - name: subscribe_scene_init
+          return_type: uint64_t
+          params: "const ArkModContext* ctx, ArkSceneCallback cb, void* user_data"
+          doc: "Runs after successful scene init. The root node is live even when the scene has not yet entered."
+          lua_equiv: ark.events.on_scene_init
+        - name: unsubscribe_scene_init
           return_type: void
           params: "const ArkModContext* ctx, uint64_t handle"
 lua:

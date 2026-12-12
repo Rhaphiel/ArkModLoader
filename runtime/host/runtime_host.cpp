@@ -135,6 +135,17 @@ private:
     ModuleRegistry* modules_ = nullptr;
 };
 
+HotReloadConfig hot_reload_paths(const std::string& base, const std::string& mods,
+                                 const std::string& profiles, const std::string& private_files) {
+    HotReloadConfig cfg;
+    cfg.base_files_dir = base;
+    cfg.mods_root_dir = mods;
+    cfg.profiles_dir = profiles;
+    cfg.private_files_dir = private_files;
+    cfg.state_file_path = base + "/mods_state.dat";
+    return cfg;
+}
+
 } // namespace
 
 RuntimeHost::RuntimeHost() = default;
@@ -188,6 +199,12 @@ RuntimeHostSummary RuntimeHost::start(RuntimeHostConfig config) {
         : std::move(config.profiles_dir);
     import_dir_ = base_files_dir + "/import";
     const std::string staging_root = base_files_dir + "/cache/platform_staging";
+
+    // A restore may have stopped between moving an old directory and publishing its replacement.
+    const auto restore_paths = hot_reload_paths(base_files_dir, mods_root_, profiles_dir_, private_files_dir_);
+    if (!HotReloadManager::recover_interrupted_restore(restore_paths, summary_.error)) {
+        return summary_;
+    }
 
     for (const std::string& dir : {
              base_files_dir, profiles_dir_, mods_root_, import_dir_,
@@ -425,6 +442,11 @@ void RuntimeHost::shutdown() {
     if (auto* rs_port = modules_.service<IRuntimeServicesRegistryPort>()) {
         rs_port->register_manager_ops({});
     }
+    if (lua_host_) {
+        lua_host_->set_mod_error_callback({});
+        lua_host_->set_manager_bindings(nullptr, nullptr);
+    }
+    modules_.provide_service<HotReloadManager>(nullptr);
     hot_reload_.reset();
     modules_.provide_service<WasmHostService>(nullptr);
     wasm_host_.reset();
@@ -467,8 +489,8 @@ bool RuntimeHost::can_modify_virtual_calls() const {
 
 uint64_t RuntimeHost::register_shadow_hook(const ArkModContext* ctx, uint64_t node, const char* class_name,
                                            const char* slot_name, int32_t priority, ArkVCallCallback callback,
-                                           void* user_data, bool whole_class) {
-    if (!class_name || !slot_name || !callback || !can_modify_virtual_calls()) return 0;
+                                           void* user_data, bool whole_class, ArkVCallAroundCallback around) {
+    if (!class_name || !slot_name || (!callback && !around) || !can_modify_virtual_calls()) return 0;
     const auto owner = loader_->contexts().resolve(ctx);
     if (!owner || !(owner->capabilities & ARK_CAP_NATIVE_HOOK)) return 0;
     const auto profile = image_raw_->binding_profile();
@@ -501,10 +523,25 @@ uint64_t RuntimeHost::register_shadow_hook(const ArkModContext* ctx, uint64_t no
         return callback(&frame, user_data);
     };
     const core::ShadowVTableManager::Target target{
-        reinterpret_cast<void**>(resolved->vtable_vaddr), length->second, true};
-    const uint64_t handle = whole_class
-        ? shadow.hook_class_vslot(owner->mod_id, target, slot->second, sig, priority, std::move(handler))
-        : shadow.hook_instance_vslot(owner->mod_id, raw, slot->second, sig, priority, std::move(handler));
+        reinterpret_cast<void**>(resolved->vtable_vaddr), length->second, true, resolved->vtable_prefix_slots};
+    uint64_t handle;
+    if (around) {
+        auto wrapper = [this, around, user_data](ArkVCallFrame& frame, ArkVCallProceedFn proceed, void* context) {
+            if (can_modify_virtual_calls()) {
+                modules_.service<ISandboxIsolationPort>()->mark_session_modified("shadow_vtable");
+                around(&frame, proceed, context, user_data);
+            } else {
+                proceed(&frame, context);
+            }
+        };
+        handle = whole_class
+            ? shadow.hook_class_vslot_around(owner->mod_id, target, slot->second, sig, priority, std::move(wrapper))
+            : shadow.hook_instance_vslot_around(owner->mod_id, raw, slot->second, sig, priority, std::move(wrapper));
+    } else {
+        handle = whole_class
+            ? shadow.hook_class_vslot(owner->mod_id, target, slot->second, sig, priority, std::move(handler))
+            : shadow.hook_instance_vslot(owner->mod_id, raw, slot->second, sig, priority, std::move(handler));
+    }
     if (handle) {
         if (whole_class) ui->track_existing_class_nodes();
         modules_.service<ISandboxIsolationPort>()->mark_session_modified("shadow_vtable");
@@ -536,6 +573,16 @@ void RuntimeHost::export_shadow_vtable_api() {
             if (!instance) return 0u;
             return reinterpret_cast<uintptr_t>(core::ShadowVTableManager::canonical_vtable(instance));
         },
+        .hook_instance_vslot_around = [](const ArkModContext* ctx, uint64_t node, const char* cls,
+                                         const char* slot, int32_t priority, ArkVCallAroundCallback callback, void* user) {
+            auto* host = active_instance();
+            return host ? host->register_shadow_hook(ctx, node, cls, slot, priority, nullptr, user, false, callback) : 0u;
+        },
+        .hook_class_vslot_around = [](const ArkModContext* ctx, uint64_t node, const char* cls,
+                                      const char* slot, int32_t priority, ArkVCallAroundCallback callback, void* user) {
+            auto* host = active_instance();
+            return host ? host->register_shadow_hook(ctx, node, cls, slot, priority, nullptr, user, true, callback) : 0u;
+        },
     };
     (void)loader_->mod_bus().export_native_api("ark", "shadow_vtable", api.api_version, &api, api.struct_size);
 }
@@ -550,6 +597,7 @@ void RuntimeHost::handle_director_frame(float dt) {
     }
     frame_tick_ch_.publish(FrameTickEvent{dt});
     post_frame_ch_.publish(PostFrameEvent{dt});
+    core::ShadowVTableManager::advance_frame();
 }
 
 void RuntimeHost::notify_gl_ready() {
@@ -571,6 +619,15 @@ void RuntimeHost::handle_gl_ready() {
 }
 
 void RuntimeHost::wire_script_and_hot_reload() {
+    initialize_script_host();
+    bind_platform_ui();
+    initialize_mod_manager();
+    bind_developer_tools();
+    register_manager_operations();
+    bind_runtime_events();
+}
+
+void RuntimeHost::initialize_script_host() {
     ScriptHostConfig cfg;
     cfg.mod_bus = &loader_->mod_bus();
     cfg.logger = logger_raw_;
@@ -590,17 +647,64 @@ void RuntimeHost::wire_script_and_hot_reload() {
 
     register_kernel_lua_projections(modules_, *lua_host_);
     modules_.register_lua_bindings(*lua_host_);
+}
 
-    HotReloadConfig hrc;
+void RuntimeHost::bind_platform_ui() {
+    if (auto* pb = modules_.service<PlatformBridgeService>()) {
+        if (auto* ui_bridge = modules_.service<IUiBridgePort>()) {
+            pb->set_visible_size_provider([ui_bridge]() -> std::pair<float, float> {
+                const auto sz = ui_bridge->get_visible_size();
+                return {sz.x, sz.y};
+            });
+        }
+        if (auto* layout = modules_.service<LayoutEngine>()) {
+            layout->set_safe_area_provider([pb]() -> LayoutSafeAreaInsets {
+                const auto ins = pb->get_safe_area_insets();
+                return LayoutSafeAreaInsets{ins.top, ins.bottom, ins.left, ins.right};
+            });
+        }
+        if (auto* inj = modules_.service<SettingsUiInjector>()) {
+            if (!inj->has_text_input_handler()) {
+                inj->set_text_input_handler([pb](const std::string& title, const std::string& hint,
+                                                 const std::string& current,
+                                                 std::function<void(bool, const std::string&)> done) {
+                    (void)pb->show_text_input("__ark.settings_ui", title, hint, current, "OK", "Cancel",
+                        [cb = std::move(done)](uint64_t, bool accepted, const std::string& text) {
+                            if (cb) cb(accepted, text);
+                        });
+                });
+            }
+            if (!inj->has_file_pick_handler()) {
+                inj->set_file_pick_handler([pb](const std::string& mime,
+                                                std::function<void(bool, const std::string&)> done) {
+                    (void)pb->pick_file("__ark.settings_ui", mime.empty() ? std::string("*/*") : mime,
+                        [cb = std::move(done)](uint64_t, bool ok, const std::string& staged_path, const std::string&) {
+                            if (cb) cb(ok, staged_path);
+                        });
+                });
+            }
+        }
+    }
+    if (auto* inj = modules_.service<SettingsUiInjector>()) {
+        if (auto* i18n = modules_.service<I18nThemeService>()) {
+            inj->set_locale_provider([i18n]() -> std::string { return i18n->locale(); });
+        }
+    }
+    if (auto* nm = modules_.service<NativeMenuService>()) {
+        if (auto* ui_tree = modules_.service<IUiTreePort>()) {
+            nm->set_node_id_tagger([ui_tree](void* raw, void* scene, std::string_view id) {
+                (void)ui_tree->set_node_id_raw(raw, scene, id);
+            });
+        }
+    }
+}
+
+void RuntimeHost::initialize_mod_manager() {
+    auto hrc = hot_reload_paths(runtime_ctx_.base_files_dir, mods_root_, profiles_dir_, private_files_dir_);
     hrc.platform = runtime_ctx_.platform;
-    hrc.base_files_dir = runtime_ctx_.base_files_dir;
-    hrc.private_files_dir = private_files_dir_;
     hrc.native_abi = arch_;
     hrc.supports_private_native_dcl = supports_private_native_dcl_;
-    hrc.mods_root_dir = mods_root_;
     hrc.import_dir = import_dir_;
-    hrc.profiles_dir = profiles_dir_;
-    hrc.state_file_path = runtime_ctx_.base_files_dir + "/mods_state.dat";
     if (auto_provision_builtin_manager_) {
         const auto cache = core::path_from_utf8(private_files_dir_.empty() ? runtime_ctx_.base_files_dir : private_files_dir_) /
                            "cache" / "builtin_mods";
@@ -691,53 +795,6 @@ void RuntimeHost::wire_script_and_hot_reload() {
             (void)ui_bridge->register_mod_spritesheets(mod_id, asset_root);
         };
     }
-    if (auto* pb = modules_.service<PlatformBridgeService>()) {
-        if (auto* ui_bridge = modules_.service<IUiBridgePort>()) {
-            pb->set_visible_size_provider([ui_bridge]() -> std::pair<float, float> {
-                const auto sz = ui_bridge->get_visible_size();
-                return {sz.x, sz.y};
-            });
-        }
-        if (auto* layout = modules_.service<LayoutEngine>()) {
-            layout->set_safe_area_provider([pb]() -> LayoutSafeAreaInsets {
-                const auto ins = pb->get_safe_area_insets();
-                return LayoutSafeAreaInsets{ins.top, ins.bottom, ins.left, ins.right};
-            });
-        }
-        if (auto* inj = modules_.service<SettingsUiInjector>()) {
-            if (!inj->has_text_input_handler()) {
-                inj->set_text_input_handler([pb](const std::string& title, const std::string& hint,
-                                                 const std::string& current,
-                                                 std::function<void(bool, const std::string&)> done) {
-                    (void)pb->show_text_input("__ark.settings_ui", title, hint, current, "OK", "Cancel",
-                        [cb = std::move(done)](uint64_t, bool accepted, const std::string& text) {
-                            if (cb) cb(accepted, text);
-                        });
-                });
-            }
-            if (!inj->has_file_pick_handler()) {
-                inj->set_file_pick_handler([pb](const std::string& mime,
-                                                std::function<void(bool, const std::string&)> done) {
-                    (void)pb->pick_file("__ark.settings_ui", mime.empty() ? std::string("*/*") : mime,
-                        [cb = std::move(done)](uint64_t, bool ok, const std::string& staged_path, const std::string&) {
-                            if (cb) cb(ok, staged_path);
-                        });
-                });
-            }
-        }
-    }
-    if (auto* inj = modules_.service<SettingsUiInjector>()) {
-        if (auto* i18n = modules_.service<I18nThemeService>()) {
-            inj->set_locale_provider([i18n]() -> std::string { return i18n->locale(); });
-        }
-    }
-    if (auto* nm = modules_.service<NativeMenuService>()) {
-        if (auto* ui_tree = modules_.service<IUiTreePort>()) {
-            nm->set_node_id_tagger([ui_tree](void* raw, void* scene, std::string_view id) {
-                (void)ui_tree->set_node_id_raw(raw, scene, id);
-            });
-        }
-    }
     hrc.on_mod_discovered = [this](const core::ModManifest& manifest) {
         if (auto* settings = modules_.service<ISettingsPort>()) {
             (void)settings->sync_declarative_mod_settings(manifest);
@@ -746,6 +803,24 @@ void RuntimeHost::wire_script_and_hot_reload() {
     hrc.on_mod_deleted = [this](std::string_view mod_id) {
         if (auto* settings = modules_.service<ISettingsPort>()) {
             settings->clear_declarative_mod_settings(mod_id);
+        }
+    };
+    hrc.on_backup_prepare = [this]() -> bool {
+        bool ok = true;
+        if (auto* settings = modules_.service<ISettingsPort>()) {
+            ok = settings->save_persisted() && ok;
+        }
+        if (auto* mod_storage = modules_.service<IModStoragePort>()) {
+            ok = mod_storage->save_all() && ok;
+        }
+        return ok;
+    };
+    hrc.set_backup_writes_paused = [this](bool paused) {
+        if (auto* settings = modules_.service<ISettingsPort>()) {
+            settings->set_writes_paused(paused);
+        }
+        if (auto* mod_storage = modules_.service<IModStoragePort>()) {
+            mod_storage->set_writes_paused(paused);
         }
     };
     hrc.on_backup_restored = [this]() {
@@ -812,7 +887,9 @@ void RuntimeHost::wire_script_and_hot_reload() {
     hrc.logger = logger_raw_;
     hot_reload_ = std::make_unique<HotReloadManager>(std::move(hrc));
     modules_.provide_service(hot_reload_.get());
+}
 
+void RuntimeHost::bind_developer_tools() {
     if (auto* ipc = modules_.service<IpcBridgeService>()) {
         ipc->rpc_router().bind_developer_tools([this, ipc, outline = std::make_shared<ArkNodeHandle>(0)](
             std::string_view method, std::string_view mod_id, const core::json::JsonVal& params) {
@@ -904,19 +981,14 @@ void RuntimeHost::wire_script_and_hot_reload() {
             }
             const auto bounds = ui->get_design_bounds(selected);
             if (!bounds || bounds->width <= 0 || bounds->height <= 0) return fail("Node has no design bounds");
-            const auto draw = ui->create_draw_node("ark.mod_manager", root, 32767);
-            if (!draw) return fail("DrawNode unavailable", Router::kErrInternalError);
-            if (!ui->draw_rect(draw, bounds->cx - bounds->width / 2, bounds->cy - bounds->height / 2,
-                               bounds->width, bounds->height, 2.5f, {56, 224, 255, 255})) {
-                (void)ui->remove_node(draw);
-                return fail("Could not draw highlight", Router::kErrInternalError);
-            }
-            *outline = draw;
-            (void)tree->set_node_id(draw, "ark:inspector/remote-highlight");
+            *outline = tree->draw_inspector_highlight(root, *bounds);
+            if (!*outline) return fail("Could not draw highlight", Router::kErrInternalError);
             return ok(bounds_json(*bounds));
         });
     }
+}
 
+void RuntimeHost::register_manager_operations() {
     if (auto* rs_port = modules_.service<IRuntimeServicesRegistryPort>()) {
         RuntimeServicesManagerOps mops{};
         mops.ctx = this;
@@ -978,7 +1050,11 @@ void RuntimeHost::wire_script_and_hot_reload() {
         mops.reload_all = [](void* ctx) -> bool {
             auto* self = static_cast<RuntimeHost*>(ctx);
             if (!self || !self->hot_reload_) return false;
-            (void)self->hot_reload_->reload_all_mods();
+            const auto result = self->hot_reload_->reload_all_mods();
+            if (result.safe_mode || result.requires_restart || result.quarantined) return false;
+            for (const auto& mod : self->hot_reload_->list_mods()) {
+                if (mod.enabled && (!mod.loaded || mod.requires_restart)) return false;
+            }
             return true;
         };
         rs_port->register_manager_ops(mops);
@@ -989,7 +1065,9 @@ void RuntimeHost::wire_script_and_hot_reload() {
     };
 
     lua_host_->set_manager_bindings(hot_reload_.get(), crash_guard_.get());
+}
 
+void RuntimeHost::bind_runtime_events() {
     // Project TypedEventBus lifecycle, domain & frame events onto LuaScriptHost and ArkLoader.
     host_subs_.clear();
     bind_kernel_lua_event_projections(modules_.events(), *lua_host_, host_subs_);

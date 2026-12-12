@@ -21,7 +21,7 @@ extern "C" {
 
 #define ARK_HOST_LIFECYCLE_API_MOD_ID "ark"
 #define ARK_HOST_LIFECYCLE_API_NAME "lifecycle"
-#define ARK_HOST_LIFECYCLE_API_VERSION 0x00010000u
+#define ARK_HOST_LIFECYCLE_API_VERSION 0x00010001u
 
 typedef struct ArkHostLifecycleAPI {
     uint32_t api_version;
@@ -34,6 +34,8 @@ typedef struct ArkHostLifecycleAPI {
     bool (*is_scene_handle_valid)(ArkSceneHandle handle);
     uint64_t (*subscribe_frame_tick)(const ArkModContext* ctx, ArkFrameTickCallback cb, void* user_data);
     void (*unsubscribe_frame_tick)(const ArkModContext* ctx, uint64_t handle);
+    uint64_t (*subscribe_scene_init)(const ArkModContext* ctx, ArkSceneCallback cb, void* user_data);
+    void (*unsubscribe_scene_init)(const ArkModContext* ctx, uint64_t handle);
 } ArkHostLifecycleAPI;
 
 #ifdef __cplusplus

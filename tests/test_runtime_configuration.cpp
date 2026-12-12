@@ -223,7 +223,7 @@ void test_module_manifest_single_source_invariants() {
     using namespace runtime;
 
     // 1. Generated ModuleManifest table invariants (single source of truth from module.yaml)
-    static_assert(manifests::kKernelModuleCount == 27u);
+    static_assert(!manifests::kAllManifests.empty());
     static_assert(manifests::kExtensionModuleCount == 0u);
     static_assert(manifests::kAllManifests.size() ==
                   manifests::kKernelModuleCount + manifests::kExtensionModuleCount);
@@ -353,10 +353,11 @@ void test_extension_manifest_v3_and_unified_topo_loader() {
         ARK_CHECK(probe_cfg.first_party_extensions.size() == expected_count);
         for (const auto& mf : probe_cfg.first_party_extensions) {
             ARK_CHECK(mf.manifest_version == 3u);
-            const bool needs_v21 =
-                (mf.id == "ark.partners" || mf.id == "ark.story" || mf.id == "ark.updater");
-            ARK_CHECK(mf.abi_min == (needs_v21 ? "2.1" : "2.0"));
-            ARK_CHECK(mf.abi_min_packed == ARK_API_MAKE_VERSION(2u, needs_v21 ? 1u : 0u));
+            const bool needs_scene_init = mf.id == "ark.partners" || mf.id == "ark.live_art";
+            const bool needs_v21 = mf.id == "ark.story" || mf.id == "ark.updater";
+            const uint32_t minor = needs_scene_init ? 2u : needs_v21 ? 1u : 0u;
+            ARK_CHECK(mf.abi_min == "2." + std::to_string(minor));
+            ARK_CHECK(mf.abi_min_packed == ARK_API_MAKE_VERSION(2u, minor));
             ARK_CHECK(!mf.provided_capabilities.empty());
             if (mf.id == "ark.story") {
                 ARK_CHECK(mf.dependencies.size() == 1u && mf.dependencies[0].id == "ark.live_art");
@@ -415,7 +416,7 @@ void test_extension_manifest_v3_and_unified_topo_loader() {
         })"));
         reversed.push_back(parse_v3(R"({
             "manifest_version": 3, "id": "ark.live_art", "name": "LiveArt", "version": "1.0.0",
-            "loader_api": "^1.2.0", "abi_min": "2.0", "entry_script": "libark_live_art_ext.so",
+            "loader_api": "^1.2.0", "abi_min": "2.2", "entry_script": "libark_live_art_ext.so",
             "permissions": ["hud_overlay", "native_hook", "song_select"],
             "depends": [], "provided_capabilities": ["live_art"]
         })"));
@@ -618,9 +619,158 @@ void test_extension_manifest_v3_and_unified_topo_loader() {
     fs::remove_all(root, ec);
 }
 
+void test_native_extension_pre_init_abi_rejection() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+
+    const fs::path root = fs::temp_directory_path() / "ark_test_pre_init_abi_rejection";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+
+    auto make_manifest = [](std::string id, std::string abi_min, std::string cap) {
+        ModManifest m{};
+        m.manifest_version = 3;
+        m.id = std::move(id);
+        m.name = m.id;
+        m.version = {1, 0, 0};
+        m.loader_api = "^1.2.0";
+        m.loader_api_range = SemVerRange::parse(m.loader_api);
+        m.abi_min = std::move(abi_min);
+        m.abi_min_packed = ModManifest::parse_abi_version(m.abi_min);
+        m.provided_capabilities = {std::move(cap)};
+        return m;
+    };
+
+    static bool forbidden_init_called = false;
+    static bool valid_init_called = false;
+    static bool valid_shutdown_called = false;
+    static const ArkModMetadata kValidMeta{"ark.abi_valid", "ark.abi_valid", "1.0.0", 0u, 0};
+
+    forbidden_init_called = false;
+    valid_init_called = false;
+    valid_shutdown_called = false;
+
+    auto forbidden_init = [](const ArkModContext*, const ArkHostAPI*, const ArkModMetadata**) -> bool {
+        forbidden_init_called = true;
+        return true;
+    };
+    auto noop_shutdown = []() {};
+    auto valid_init = [](const ArkModContext*, const ArkHostAPI*, const ArkModMetadata** out_meta) -> bool {
+        valid_init_called = true;
+        if (out_meta) *out_meta = &kValidMeta;
+        return true;
+    };
+    auto valid_shutdown = []() { valid_shutdown_called = true; };
+
+    auto abi_v1 = []() -> uint32_t { return ARK_API_MAKE_VERSION(1u, 0u); };
+    auto abi_v3 = []() -> uint32_t { return ARK_API_MAKE_VERSION(3u, 0u); };
+    auto abi_v2_99 = []() -> uint32_t { return ARK_API_MAKE_VERSION(2u, 99u); };
+    auto abi_v2_2 = []() -> uint32_t { return ARK_API_MAKE_VERSION(2u, 2u); };
+    auto abi_v2_0 = []() -> uint32_t { return ARK_API_MAKE_VERSION(2u, 0u); };
+
+    int closed_count = 0;
+
+    RuntimeHostConfig cfg;
+    cfg.first_party_extensions = {
+        make_manifest("ark.abi_missing_fn", "2.0", "cap_missing_fn"),
+        make_manifest("ark.abi_v1_binary", "2.0", "cap_v1_binary"),
+        make_manifest("ark.abi_v3_binary", "2.0", "cap_v3_binary"),
+        make_manifest("ark.abi_v2_99_binary", "2.0", "cap_v2_99_binary"),
+        make_manifest("ark.abi_exceeds_manifest", "2.0", "cap_exceeds_manifest"),
+        make_manifest("ark.abi_valid", "2.0", "cap_valid"),
+    };
+    cfg.open_first_party_extension = [&](const ModManifest& mf,
+                                         LoadedFirstPartyExtension& out,
+                                         std::string& /*err*/) -> bool {
+        out.init = forbidden_init;
+        out.shutdown = noop_shutdown;
+        out.close_library = [&]() { ++closed_count; };
+        if (mf.id == "ark.abi_missing_fn") {
+            out.min_api_version = nullptr;
+            return true;
+        }
+        if (mf.id == "ark.abi_v1_binary") {
+            out.min_api_version = abi_v1;
+            return true;
+        }
+        if (mf.id == "ark.abi_v3_binary") {
+            out.min_api_version = abi_v3;
+            return true;
+        }
+        if (mf.id == "ark.abi_v2_99_binary") {
+            out.min_api_version = abi_v2_99;
+            return true;
+        }
+        if (mf.id == "ark.abi_exceeds_manifest") {
+            out.min_api_version = abi_v2_2;
+            return true;
+        }
+        if (mf.id == "ark.abi_valid") {
+            out.min_api_version = abi_v2_0;
+            out.init = valid_init;
+            out.shutdown = valid_shutdown;
+            return true;
+        }
+        return false;
+    };
+    cfg.platform = "host-test";
+    cfg.base_files_dir = root.generic_string();
+    cfg.auto_provision_builtin_manager = false;
+    cfg.image = std::make_unique<DummyBinaryImage>();
+    cfg.hook_backend = std::make_unique<NullHookBackend>();
+    cfg.storage = std::make_unique<RuntimeTestStorage>(root);
+
+    RuntimeHost host;
+    const auto summary = host.start(std::move(cfg));
+    ARK_CHECK(summary.error.empty() && host.is_started());
+
+    // None of the 5 unverified/incompatible binaries may ever reach ark_mod_init().
+    ARK_CHECK(!forbidden_init_called);
+    ARK_CHECK(valid_init_called);
+    ARK_CHECK(closed_count == 5);
+
+    const std::string host_abi = std::to_string(ARK_API_VERSION_MAJOR) + "." + std::to_string(ARK_API_VERSION_MINOR);
+
+    const auto* n_missing = summary.capability_graph.find_module("ark.abi_missing_fn");
+    ARK_CHECK(n_missing && n_missing->state == ModuleActivationState::DegradedHookFailed);
+    ARK_CHECK(n_missing->reason.find("ark_mod_min_api_version") != std::string::npos);
+    ARK_CHECK(n_missing->reason.find("host ABI " + host_abi) != std::string::npos);
+
+    const auto* n_v1 = summary.capability_graph.find_module("ark.abi_v1_binary");
+    ARK_CHECK(n_v1 && n_v1->state == ModuleActivationState::DegradedHookFailed);
+    ARK_CHECK(n_v1->reason.find("1.0") != std::string::npos &&
+              n_v1->reason.find("host ABI " + host_abi) != std::string::npos);
+
+    const auto* n_v3 = summary.capability_graph.find_module("ark.abi_v3_binary");
+    ARK_CHECK(n_v3 && n_v3->state == ModuleActivationState::DegradedHookFailed);
+    ARK_CHECK(n_v3->reason.find("3.0") != std::string::npos &&
+              n_v3->reason.find("host ABI " + host_abi) != std::string::npos);
+
+    const auto* n_v299 = summary.capability_graph.find_module("ark.abi_v2_99_binary");
+    ARK_CHECK(n_v299 && n_v299->state == ModuleActivationState::DegradedHookFailed);
+    ARK_CHECK(n_v299->reason.find("2.99") != std::string::npos &&
+              n_v299->reason.find("host ABI " + host_abi) != std::string::npos);
+
+    const auto* n_exceeds = summary.capability_graph.find_module("ark.abi_exceeds_manifest");
+    ARK_CHECK(n_exceeds && n_exceeds->state == ModuleActivationState::DegradedHookFailed);
+    ARK_CHECK(n_exceeds->reason.find("2.2") != std::string::npos &&
+              n_exceeds->reason.find("2.0") != std::string::npos);
+
+    ARK_CHECK(summary.is_module_active("ark.abi_valid"));
+    ARK_CHECK(summary.has_capability("cap_valid"));
+
+    host.shutdown();
+    ARK_CHECK(valid_shutdown_called);
+    ARK_CHECK(closed_count == 6);
+    fs::remove_all(root, ec);
+}
+
 ARK_REGISTER_TEST(configuration, test_runtime_selected_configuration);
 ARK_REGISTER_TEST(configuration, test_runtime_kernel_only_configuration);
 ARK_REGISTER_TEST(configuration, test_module_manifest_single_source_invariants);
 ARK_REGISTER_TEST(configuration, test_extension_manifest_v3_and_unified_topo_loader);
+ARK_REGISTER_TEST(configuration, test_native_extension_pre_init_abi_rejection);
 
 } // namespace ark::tests

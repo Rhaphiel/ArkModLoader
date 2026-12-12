@@ -1,11 +1,16 @@
 #include "support/test_assert.hpp"
 
+#include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 
@@ -83,6 +88,7 @@ int main(int argc, char** argv) {
         &ark::bindings::arcaea_embedded_profile_source());
 
     bool list_only = false;
+    std::optional<uint32_t> stress_seed;
     std::string exact_case;
     std::string filter_substr;
 
@@ -90,6 +96,17 @@ int main(int argc, char** argv) {
         const std::string_view arg(argv[i]);
         if (arg == "--list-tests" || arg == "-ltc") {
             list_only = true;
+        } else if (arg == "--stress") {
+            stress_seed = std::random_device{}();
+        } else if (arg.starts_with("--stress=")) {
+            const auto value = arg.substr(9);
+            uint32_t seed = 0;
+            const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), seed);
+            if (ec != std::errc{} || end != value.data() + value.size()) {
+                std::cerr << "Invalid stress seed\n";
+                return 2;
+            }
+            stress_seed = seed;
         } else if (arg.starts_with("--test-case=")) {
             exact_case = std::string(arg.substr(12));
         } else if (arg.starts_with("-tc=")) {
@@ -99,7 +116,7 @@ int main(int argc, char** argv) {
         } else if (arg.starts_with("--filter=")) {
             filter_substr = std::string(arg.substr(9));
         } else if (arg == "--help" || arg == "-h") {
-            std::cout << "Usage: <test_binary> [--list-tests] [--test-case=<name>] [--filter=<substr>]\n";
+            std::cout << "Usage: <test_binary> [--list-tests] [--test-case=<name>] [--filter=<substr>] [--stress[=<seed>]]\n";
             return 0;
         } else {
             std::cerr << "Unknown test runner argument: " << arg << "\n";
@@ -119,40 +136,46 @@ int main(int argc, char** argv) {
     int cases_failed = 0;
     int cases_skipped = 0;
 
-    for (const auto& tc : tests) {
-        const std::string full_name = std::string(tc.suite) + "." + std::string(tc.name);
-        if (!exact_case.empty() && exact_case != tc.name && exact_case != full_name) {
-            continue;
-        }
-        if (!filter_substr.empty() && full_name.find(filter_substr) == std::string::npos) {
-            continue;
-        }
+    auto ordered = tests;
+    if (stress_seed) std::cout << "Stress seed " << *stress_seed << std::endl;
+    std::mt19937 random(stress_seed.value_or(0));
+    for (int round = 0; round < (stress_seed ? 3 : 1); ++round) {
+        if (stress_seed) std::shuffle(ordered.begin(), ordered.end(), random);
+        for (const auto& tc : ordered) {
+            const std::string full_name = std::string(tc.suite) + "." + std::string(tc.name);
+            if (!exact_case.empty() && exact_case != tc.name && exact_case != full_name) {
+                continue;
+            }
+            if (!filter_substr.empty() && full_name.find(filter_substr) == std::string::npos) {
+                continue;
+            }
 
-        ++cases_run;
-        g_current_test_skipped = false;
-        const int fail_before = g_tests_failed;
-        const auto t0 = std::chrono::steady_clock::now();
-        try {
-            tc.fn();
-        } catch (const std::exception& ex) {
-            ++g_tests_failed;
-            std::cerr << "[FAIL] " << full_name << " threw std::exception: " << ex.what() << "\n";
-        } catch (...) {
-            ++g_tests_failed;
-            std::cerr << "[FAIL] " << full_name << " threw unknown exception\n";
-        }
-        const auto t1 = std::chrono::steady_clock::now();
-        const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            ++cases_run;
+            g_current_test_skipped = false;
+            const int fail_before = g_tests_failed;
+            const auto t0 = std::chrono::steady_clock::now();
+            try {
+                tc.fn();
+            } catch (const std::exception& ex) {
+                ++g_tests_failed;
+                std::cerr << "[FAIL] " << full_name << " threw std::exception: " << ex.what() << "\n";
+            } catch (...) {
+                ++g_tests_failed;
+                std::cerr << "[FAIL] " << full_name << " threw unknown exception\n";
+            }
+            const auto t1 = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-        if (g_tests_failed != fail_before) {
-            ++cases_failed;
-            std::cerr << "[FAIL] " << full_name << " (" << std::fixed << std::setprecision(2) << ms << " ms)\n";
-        } else if (g_current_test_skipped) {
-            ++cases_skipped;
-            ++g_tests_skipped;
-            std::cout << "[SKIP] " << full_name << " (" << std::fixed << std::setprecision(2) << ms << " ms)\n";
-        } else {
-            std::cout << "[PASS] " << full_name << " (" << std::fixed << std::setprecision(2) << ms << " ms)\n";
+            if (g_tests_failed != fail_before) {
+                ++cases_failed;
+                std::cerr << "[FAIL] " << full_name << " (" << std::fixed << std::setprecision(2) << ms << " ms)\n";
+            } else if (g_current_test_skipped) {
+                ++cases_skipped;
+                ++g_tests_skipped;
+                std::cout << "[SKIP] " << full_name << " (" << std::fixed << std::setprecision(2) << ms << " ms)\n";
+            } else {
+                std::cout << "[PASS] " << full_name << " (" << std::fixed << std::setprecision(2) << ms << " ms)\n";
+            }
         }
     }
 

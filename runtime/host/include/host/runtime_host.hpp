@@ -164,9 +164,15 @@ private:
     bool can_modify_virtual_calls() const;
     uint64_t register_shadow_hook(const ArkModContext* ctx, uint64_t node, const char* class_name,
                                   const char* slot_name, int32_t priority, ArkVCallCallback callback,
-                                  void* user_data, bool whole_class);
+                                  void* user_data, bool whole_class, ArkVCallAroundCallback around = nullptr);
 
     void wire_script_and_hot_reload();
+    void initialize_script_host();
+    void bind_platform_ui();
+    void initialize_mod_manager();
+    void bind_developer_tools();
+    void register_manager_operations();
+    void bind_runtime_events();
     WasmImportBindings make_wasm_imports();
     void load_first_party_extensions();
     void sync_capability_graph_to_host();

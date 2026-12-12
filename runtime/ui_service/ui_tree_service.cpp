@@ -755,7 +755,8 @@ bool UiTreeService::track_node_lifetime(void* node) {
     const auto cls = identify_rtti_class(node);
     const auto* resolved = native_rtti_->find_class(cls);
     if (!resolved || !native_rtti_->is_derived_from(cls, "N7cocos2d4NodeE")) return false;
-    return shadow_->track(node, {reinterpret_cast<void**>(resolved->vtable_vaddr), resolved->vfunc_count(), true},
+    return shadow_->track(node, {reinterpret_cast<void**>(resolved->vtable_vaddr), resolved->vfunc_count(), true,
+                                 resolved->vtable_prefix_slots},
                           [ui = ui_](void* raw) { ui->on_native_node_destroyed(raw); });
 }
 
@@ -1608,6 +1609,19 @@ bool UiTreeService::set_node_id_raw(void* cocos_node, void* owner_scene, std::st
         (void)set_name_raw(cocos_node, node_id);
     }
     return true;
+}
+
+ArkNodeHandle UiTreeService::draw_inspector_highlight(ArkNodeHandle root, const NodeBounds& bounds) {
+    if (!ui_) return kInvalidNodeHandle;
+    const auto draw = ui_->create_draw_node("ark.mod_manager", root, 32767);
+    if (!draw) return kInvalidNodeHandle;
+    if (!ui_->draw_rect(draw, bounds.cx - bounds.width / 2, bounds.cy - bounds.height / 2,
+                        bounds.width, bounds.height, 2.5f, {56, 224, 255, 255})) {
+        (void)ui_->remove_node(draw);
+        return kInvalidNodeHandle;
+    }
+    (void)set_node_id(draw, "ark:inspector/remote-highlight");
+    return draw;
 }
 
 bool UiTreeService::set_node_id(ArkNodeHandle handle, std::string_view node_id) {

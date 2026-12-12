@@ -56,8 +56,9 @@
 namespace ark::ios {
 namespace {
 
+using runtime::PlatformBridgeService;
+
 struct IosBridgeState {
-    runtime::PlatformBridgeService* bridge = nullptr;
     std::string staging_root;
     std::string base_dir;
     core::ILogger* logger = nullptr;
@@ -422,9 +423,14 @@ runtime::ImageProcessResult render_placeholder_cover_ios_impl(const std::string&
 
 void copy_picked_item_to_staging(uint64_t req_id, BOOL directory_mode, NSURL* url) {
     auto st = shared_bridge_state();
-    if (!st || !st->bridge) return;
+    std::string staging_root;
+    {
+        std::lock_guard lock(st->mutex);
+        staging_root = st->staging_root;
+    }
     if (!url) {
-        st->bridge->post_picker_result(req_id, false, "", "Selection cancelled");
+        if (auto target = PlatformBridgeService::acquire_callback_target())
+            target->post_picker_result(req_id, false, "", "Selection cancelled");
         return;
     }
 
@@ -437,7 +443,7 @@ void copy_picked_item_to_staging(uint64_t req_id, BOOL directory_mode, NSURL* ur
         const std::string src = from_ns(url.path);
         const std::string leaf = std::filesystem::path(src).filename().string();
         std::filesystem::path stage_dir =
-            std::filesystem::path(st->staging_root) / ("pick_" + std::to_string(req_id));
+            std::filesystem::path(staging_root) / ("pick_" + std::to_string(req_id));
         std::error_code ec;
         std::filesystem::remove_all(stage_dir, ec);
         ec.clear();
@@ -470,7 +476,9 @@ void copy_picked_item_to_staging(uint64_t req_id, BOOL directory_mode, NSURL* ur
     if (accessed) {
         [url stopAccessingSecurityScopedResource];
     }
-    st->bridge->post_picker_result(req_id, ok, std::move(staged_path), std::move(error));
+    if (auto target = PlatformBridgeService::acquire_callback_target()) {
+        target->post_picker_result(req_id, ok, std::move(staged_path), std::move(error));
+    }
 }
 
 } // namespace
@@ -497,8 +505,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
     (void)controller;
     auto st = ark::ios::shared_bridge_state();
-    if (st && st->bridge) {
-        st->bridge->post_picker_result(self.requestId, false, "", "Selection cancelled");
+    if (auto target = ark::runtime::PlatformBridgeService::acquire_callback_target()) {
+        target->post_picker_result(self.requestId, false, "", "Selection cancelled");
     }
     if (st) {
         std::lock_guard lock(st->mutex);
@@ -516,19 +524,20 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
     auto st = shared_bridge_state();
     {
         std::lock_guard lock(st->mutex);
-        st->bridge = &bridge;
         st->staging_root = staging_root;
         st->logger = logger;
     }
 
     runtime::PlatformBridgeService::JniDispatch dispatch{};
 
-    dispatch.show_alert = [st](uint64_t req_id, const std::string& title,
+    dispatch.show_alert = [](uint64_t req_id, const std::string& title,
                                const std::string& message, const std::string& ok_label) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController* vc = top_view_controller();
             if (!vc) {
-                if (st->bridge) st->bridge->post_dialog_result(req_id, false, "No active UIViewController");
+                if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                    target->post_dialog_result(req_id, false, "No active UIViewController");
+                }
                 return;
             }
             UIAlertController* ac = [UIAlertController alertControllerWithTitle:to_ns(title)
@@ -538,18 +547,22 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
             [ac addAction:[UIAlertAction actionWithTitle:okTitle
                                                    style:UIAlertActionStyleDefault
                                                  handler:^(UIAlertAction*) {
-                                                     if (st->bridge) st->bridge->post_dialog_result(req_id, true, "");
+                                                     if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                                                         target->post_dialog_result(req_id, true, "");
+                                                     }
                                                  }]];
             [vc presentViewController:ac animated:YES completion:nil];
         });
     };
 
-    dispatch.show_confirm = [st](uint64_t req_id, const std::string& title, const std::string& message,
+    dispatch.show_confirm = [](uint64_t req_id, const std::string& title, const std::string& message,
                                  const std::string& ok_label, const std::string& cancel_label) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController* vc = top_view_controller();
             if (!vc) {
-                if (st->bridge) st->bridge->post_dialog_result(req_id, false, "No active UIViewController");
+                if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                    target->post_dialog_result(req_id, false, "No active UIViewController");
+                }
                 return;
             }
             UIAlertController* ac = [UIAlertController alertControllerWithTitle:to_ns(title)
@@ -560,24 +573,30 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
             [ac addAction:[UIAlertAction actionWithTitle:cancelTitle
                                                    style:UIAlertActionStyleCancel
                                                  handler:^(UIAlertAction*) {
-                                                     if (st->bridge) st->bridge->post_dialog_result(req_id, false, "");
+                                                     if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                                                         target->post_dialog_result(req_id, false, "");
+                                                     }
                                                  }]];
             [ac addAction:[UIAlertAction actionWithTitle:okTitle
                                                    style:UIAlertActionStyleDefault
                                                  handler:^(UIAlertAction*) {
-                                                     if (st->bridge) st->bridge->post_dialog_result(req_id, true, "");
+                                                     if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                                                         target->post_dialog_result(req_id, true, "");
+                                                     }
                                                  }]];
             [vc presentViewController:ac animated:YES completion:nil];
         });
     };
 
-    dispatch.show_text_input = [st](uint64_t req_id, const std::string& title, const std::string& hint,
+    dispatch.show_text_input = [](uint64_t req_id, const std::string& title, const std::string& hint,
                                     const std::string& initial_text, const std::string& ok_label,
                                     const std::string& cancel_label) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController* vc = top_view_controller();
             if (!vc) {
-                if (st->bridge) st->bridge->post_dialog_result(req_id, false, "");
+                if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                    target->post_dialog_result(req_id, false, "");
+                }
                 return;
             }
             UIAlertController* ac = [UIAlertController alertControllerWithTitle:to_ns(title)
@@ -592,27 +611,31 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
             [ac addAction:[UIAlertAction actionWithTitle:cancelTitle
                                                    style:UIAlertActionStyleCancel
                                                  handler:^(UIAlertAction*) {
-                                                     if (st->bridge) st->bridge->post_dialog_result(req_id, false, "");
+                                                     if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                                                         target->post_dialog_result(req_id, false, "");
+                                                     }
                                                  }]];
             [ac addAction:[UIAlertAction actionWithTitle:okTitle
                                                    style:UIAlertActionStyleDefault
                                                  handler:^(UIAlertAction*) {
                                                      UITextField* tf = ac.textFields.firstObject;
-                                                     if (st->bridge) {
-                                                         st->bridge->post_dialog_result(req_id, true, from_ns(tf.text));
+                                                     if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                                                         target->post_dialog_result(req_id, true, from_ns(tf.text));
                                                      }
                                                  }]];
             [vc presentViewController:ac animated:YES completion:nil];
         });
     };
 
-    dispatch.show_form = [st](uint64_t req_id, const std::string& title, const std::string& message,
+    dispatch.show_form = [](uint64_t req_id, const std::string& title, const std::string& message,
                               const std::string& fields_json, const std::string& ok_label,
                               const std::string& cancel_label) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController* vc = top_view_controller();
             if (!vc) {
-                if (st->bridge) st->bridge->post_dialog_result(req_id, false, "");
+                if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                    target->post_dialog_result(req_id, false, "");
+                }
                 return;
             }
             auto parsed = core::json::parse(fields_json);
@@ -646,7 +669,9 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
             [ac addAction:[UIAlertAction actionWithTitle:cancelTitle
                                                    style:UIAlertActionStyleCancel
                                                  handler:^(UIAlertAction*) {
-                                                     if (st->bridge) st->bridge->post_dialog_result(req_id, false, "");
+                                                     if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                                                         target->post_dialog_result(req_id, false, "");
+                                                     }
                                                  }]];
             [ac addAction:[UIAlertAction actionWithTitle:okTitle
                                                    style:UIAlertActionStyleDefault
@@ -658,7 +683,9 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
                                                      }
                                                      const std::string payload =
                                                          core::json::serialize(core::json::JsonVal{std::move(out)});
-                                                     if (st->bridge) st->bridge->post_dialog_result(req_id, true, payload);
+                                                     if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                                                         target->post_dialog_result(req_id, true, payload);
+                                                     }
                                                  }]];
             [vc presentViewController:ac animated:YES completion:nil];
         });
@@ -668,7 +695,9 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController* vc = top_view_controller();
             if (!vc) {
-                if (st->bridge) st->bridge->post_picker_result(req_id, false, "", "No active UIViewController");
+                if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                    target->post_picker_result(req_id, false, "", "No active UIViewController");
+                }
                 return;
             }
 #pragma clang diagnostic push
@@ -694,7 +723,9 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController* vc = top_view_controller();
             if (!vc) {
-                if (st->bridge) st->bridge->post_picker_result(req_id, false, "", "No active UIViewController");
+                if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                    target->post_picker_result(req_id, false, "", "No active UIViewController");
+                }
                 return;
             }
 #pragma clang diagnostic push
@@ -752,17 +783,21 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
         });
     };
 
-    dispatch.process_image = [st](uint64_t req_id, const std::string& spec_json) {
+    dispatch.process_image = [](uint64_t req_id, const std::string& spec_json) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             auto result = process_image_ios_impl(spec_json);
-            if (st->bridge) st->bridge->post_image_result(req_id, std::move(result));
+            if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                target->post_image_result(req_id, std::move(result));
+            }
         });
     };
 
-    dispatch.render_placeholder_cover = [st](uint64_t req_id, const std::string& spec_json) {
+    dispatch.render_placeholder_cover = [](uint64_t req_id, const std::string& spec_json) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             auto result = render_placeholder_cover_ios_impl(spec_json);
-            if (st->bridge) st->bridge->post_image_result(req_id, std::move(result));
+            if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                target->post_image_result(req_id, std::move(result));
+            }
         });
     };
 
@@ -992,12 +1027,14 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
             }
         };
 
-    dispatch.repackage_and_install_update = [st](uint64_t req_id, const std::string& spec_json) {
+    dispatch.repackage_and_install_update = [](uint64_t req_id, const std::string& spec_json) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             @autoreleasepool {
                 auto parsed = core::json::parse(spec_json);
                 if (!parsed || !parsed->is_obj()) {
-                    if (st->bridge) st->bridge->post_update_result(req_id, false, "", "Invalid update spec JSON");
+                    if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                        target->post_update_result(req_id, false, "", "Invalid update spec JSON");
+                    }
                     return;
                 }
                 const std::string output_path = json_get_string(*parsed, "output_path");
@@ -1072,12 +1109,16 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
                 }
 
                 const auto res = runtime::data::repackage_ios_app_bundle_to_ipa(
-                    req, [st, req_id](uint32_t pct, const std::string& stage) {
-                        if (st->bridge) st->bridge->post_update_progress(req_id, pct, stage);
+                    req, [req_id](uint32_t pct, const std::string& stage) {
+                        if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                            target->post_update_progress(req_id, pct, stage);
+                        }
                     });
 
                 if (!res.ok) {
-                    if (st->bridge) st->bridge->post_update_result(req_id, false, "", res.error);
+                    if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                        target->post_update_result(req_id, false, "", res.error);
+                    }
                     return;
                 }
 
@@ -1101,8 +1142,8 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
                 };
 
                 if (handoff == "export_only") {
-                    if (st->bridge) {
-                        st->bridge->post_update_result(req_id, true, res.output_path,
+                    if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                        target->post_update_result(req_id, true, res.output_path,
                                                        "Unsigned IPA exported to Documents");
                     }
                     return;
@@ -1209,8 +1250,8 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
                             });
                             dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
                             if (launched) {
-                                if (st->bridge) {
-                                    st->bridge->post_update_result(req_id, true, res.output_path,
+                                if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                                    target->post_update_result(req_id, true, res.output_path,
                                                                    "Handed unsigned IPA to " + handoff);
                                 }
                                 return;
@@ -1223,8 +1264,8 @@ void bind_ios_platform_bridge(runtime::PlatformBridgeService& bridge,
 
                 // Default (or fallback if target URL scheme is unavailable): present iOS Share Sheet
                 present_share_sheet();
-                if (st->bridge) {
-                    st->bridge->post_update_result(
+                if (auto target = PlatformBridgeService::acquire_callback_target()) {
+                    target->post_update_result(
                         req_id, true, res.output_path,
                         "Unsigned IPA ready; select SideStore / AltStore / TrollStore / Feather in Share Sheet");
                 }

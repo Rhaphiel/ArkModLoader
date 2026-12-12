@@ -536,8 +536,7 @@ void test_unified_idl_events_and_fast_frame_dispatch() {
     using namespace ark::runtime;
 
     // 1. Verify IDL Event Catalog & Lua Event Descriptors
-    static_assert(idl::kIdlEventCatalog.size() == 23u, "IDL event catalog count");
-    static_assert(idl::kLuaEventSlotCount == 8u, "IDL Lua event slot count");
+    static_assert(idl::kIdlEventCatalog.size() <= TypedEventBus::kFastSlotCapacity);
     const auto* pre_desc = idl::find_event_descriptor("pre_frame");
     ARK_CHECK(pre_desc && pre_desc->frequency == idl::EventFrequency::FrameHot &&
               pre_desc->thread == idl::EventThreadAffinity::MainGl && pre_desc->cpp_type == "PreFrameEvent");

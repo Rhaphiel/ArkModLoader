@@ -1,6 +1,7 @@
 #include "android_hal.hpp"
 
 #include <android/log.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <elf.h>
 #include <fcntl.h>
@@ -27,6 +28,19 @@
 namespace ark::android {
 
 namespace {
+
+bool only_current_thread() noexcept {
+    DIR* tasks = opendir("/proc/self/task");
+    if (!tasks) return false;
+    size_t count = 0;
+    errno = 0;
+    while (const auto* entry = readdir(tasks)) {
+        if (entry->d_name[0] != '.' && ++count > 1) break;
+    }
+    const bool single = errno == 0 && count == 1;
+    closedir(tasks);
+    return single;
+}
 
 constexpr uint32_t kArkBridgeNote = 0x41524B42;
 
@@ -547,7 +561,8 @@ public:
         return strategy == core::HookStrategy::ShadowVTable ||
                strategy == core::HookStrategy::VTableSlot ||
                strategy == core::HookStrategy::GotPlt ||
-               strategy == core::HookStrategy::InlineCode;
+               (strategy == core::HookStrategy::InlineCode &&
+                ((image_ && image_->aot_bridge()) || dynamic_inline_allowed()));
     }
 
     core::HookHandle hook_vtable_slot(void** vtable_slot_addr, void* replacement_fn) override {
@@ -583,7 +598,7 @@ public:
             });
             if (covered != 0) return covered == changes.size() && bridge->replace_code_words(changes);
         }
-        if (!dynamic_inline_allowed()) return false;
+        if (!dynamic_inline_allowed() || !only_current_thread()) return false;
         const uintptr_t self_page =
             reinterpret_cast<uintptr_t>(&replace_code_words_self_anchor) & ~(static_cast<uintptr_t>(page_size_) - 1u);
         std::vector<std::pair<uintptr_t, int>> pages;
@@ -884,7 +899,11 @@ private:
     }
 
     bool dynamic_inline_allowed() const noexcept {
-        return !dynamic_inline_gate_ || dynamic_inline_gate_->load(std::memory_order_acquire);
+#if defined(ARK_DEBUG_ALLOW_DYNAMIC_TEXT_PATCH)
+        return dynamic_inline_gate_ && dynamic_inline_gate_->load(std::memory_order_acquire);
+#else
+        return false;
+#endif
     }
 
     bool freeze_trampoline_page(void* page_mem, size_t used_bytes) const noexcept {
@@ -931,8 +950,9 @@ private:
     bool patch_code_bytes(void* target, const uint8_t* bytes, size_t len, bool* out_written = nullptr) const noexcept {
         if (out_written) *out_written = false;
         const size_t ps = page_size();
-        if (!target || !bytes || len == 0 || ps == 0) return false;
+        if (!target || !bytes || len == 0 || ps == 0 || !only_current_thread()) return false;
         const uintptr_t start = reinterpret_cast<uintptr_t>(target);
+        if (start % alignof(uint32_t) != 0) return false;
         if (start > std::numeric_limits<uintptr_t>::max() - len - ps) return false;
         const uintptr_t page_begin = start & ~(static_cast<uintptr_t>(ps) - 1u);
         const uintptr_t page_end = (start + len + ps - 1u) & ~(static_cast<uintptr_t>(ps) - 1u);

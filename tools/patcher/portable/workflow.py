@@ -270,6 +270,7 @@ def patch_package(options: PatchOptions, settings: Settings, data: Path) -> Path
         options.apk.path, options.loader, options.mod_libraries, options.output,
         strip_plugins=options.strip_plugins, enable_file_sharing=options.enable_file_sharing,
         profile_path=options.profile.path if options.profile else None, enable_static_bridge=options.aot_bridge != "off",
+        require_static_bridge=options.aot_bridge in (None, "on"),
         bundle_id=options.package_name, keep_bundle_id=options.keep_package_name,
         profiles_dir=Path(settings.profiles_directory) if settings.profiles_directory else None,
         updater_config=json_bytes(options.updater_settings) if options.updater_settings else None,

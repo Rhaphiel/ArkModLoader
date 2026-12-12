@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -495,7 +496,7 @@ void test_platform_image_processing_toast_and_key_guard() {
     using namespace ark::runtime;
 
     const fs::path tmp = make_temp_dir("platform");
-    MainThreadDispatcher dispatcher;
+    MainThreadDispatcher dispatcher(1);
     PlatformBridgeService bridge((tmp / "store").generic_string(), (tmp / "stage").generic_string(), nullptr, &dispatcher);
 
     // Toast via JNI dispatch
@@ -557,20 +558,36 @@ void test_platform_image_processing_toast_and_key_guard() {
 
     int key_cb_calls = 0;
     bridge.set_key_event_handler([&](const PlatformKeyEvent&) {
+        if (!dispatcher.is_main_thread()) return false;
         ++key_cb_calls;
         return true;
     });
     PlatformKeyEvent vol{};
     vol.key_code = 24;
     vol.key_name = "VOLUME_UP";
-    ARK_CHECK(!bridge.dispatch_native_key_event(vol));
+    ARK_CHECK(!PlatformBridgeService::dispatch_native_key_event(vol));
     ARK_CHECK(key_cb_calls == 0);
 
     PlatformKeyEvent back{};
     back.key_code = 4;
     back.key_name = "BACK";
-    ARK_CHECK(bridge.dispatch_native_key_event(back));
+    ARK_CHECK(PlatformBridgeService::dispatch_native_key_event(back));
     ARK_CHECK(key_cb_calls == 1);
+
+    auto window_key = [&] { return PlatformBridgeService::dispatch_native_key_event(back); };
+    auto forwarded = std::async(std::launch::async, window_key);
+    while (forwarded.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        dispatcher.drain();
+        std::this_thread::yield();
+    }
+    ARK_CHECK(forwarded.get() && key_cb_calls == 2);
+    ARK_CHECK(dispatcher.post([] {}) != 0);
+    ARK_CHECK(!std::async(std::launch::async, window_key).get());
+    ARK_CHECK(dispatcher.drain() == 1 && key_cb_calls == 2);
+    auto expired = std::async(std::launch::async, window_key);
+    ARK_CHECK(!expired.get());
+    dispatcher.drain();
+    ARK_CHECK(key_cb_calls == 2);
 
     std::error_code ec;
     fs::remove_all(tmp, ec);
@@ -866,6 +883,119 @@ void test_gameplay_timing_policy_segment_lead_and_autoplay_window() {
     ARK_CHECK(w_spike == 160);
 }
 
+void test_platform_terminal_delivery_and_shutdown() {
+    using namespace ark::runtime;
+    const auto tmp = make_temp_dir("platform_shutdown");
+    MainThreadDispatcher dispatcher(1);
+    int calls = 0;
+    {
+        PlatformBridgeService bridge((tmp / "store").string(), (tmp / "stage").string(), nullptr, &dispatcher);
+        ARK_CHECK(dispatcher.post([] {}) != 0);
+        auto callback = [&](uint64_t, bool, const std::string&) { ++calls; };
+        // The host fallback posts a terminal event synchronously into the full queue.
+        auto id = bridge.show_alert("demo", "title", "text", "OK", callback);
+        ARK_CHECK(id != 0);
+        bridge.post_dialog_result(id, true, "duplicate");
+        ARK_CHECK(dispatcher.drain() == 1 && calls == 0);
+        ARK_CHECK(dispatcher.drain() == 1 && calls == 1);
+        ARK_CHECK(bridge.status().pending_requests == 0);
+        bool released = false;
+        auto subscription = std::shared_ptr<void>(nullptr, [&](void*) {
+            released = bridge.status().pending_requests == 0;
+        });
+        const auto pending = bridge.show_alert("demo", "title", "text", "OK",
+            [&, subscription = std::move(subscription)](auto, auto, const auto&) { ++calls; });
+        ARK_CHECK(pending != 0);
+        bridge.unregister_mod("demo");
+        ARK_CHECK(released);
+        dispatcher.drain();
+        ARK_CHECK(calls == 1 && bridge.status().pending_requests == 0);
+        bridge.shutdown();
+        ARK_CHECK(bridge.status().pending_requests == 0);
+        ARK_CHECK(bridge.show_alert("demo", "title", "text", "OK", callback) == 0);
+    }
+    dispatcher.drain();
+    ARK_CHECK(calls == 1);
+    fs::remove_all(tmp);
+}
+
+void test_platform_late_results_after_rebind() {
+    using namespace ark::runtime;
+    using Bridge = PlatformBridgeService;
+    const auto tmp = make_temp_dir("platform_rebind");
+    MainThreadDispatcher dispatcher;
+    Bridge::JniDispatch jni{};
+    jni.show_alert = [](auto, const auto&, const auto&, const auto&) {};
+    std::vector<std::string> delivered;
+    auto request = [&](Bridge& service) {
+        return service.show_alert("demo", "title", "text", "OK",
+            [&](uint64_t, bool, const std::string& value) { delivered.push_back(value); });
+    };
+    uint64_t stale = 0;
+    {
+        Bridge first((tmp / "store").string(), (tmp / "stage").string(), nullptr, &dispatcher);
+        first.bind_jni_dispatch(jni);
+        stale = request(first);
+        ARK_CHECK(stale != 0);
+    }
+    ARK_CHECK(!Bridge::acquire_callback_target());
+    Bridge second((tmp / "store").string(), (tmp / "stage").string(), nullptr, &dispatcher);
+    second.bind_jni_dispatch(jni);
+    dispatcher.begin_mod_generation("demo");
+    const auto previous = request(second);
+    ARK_CHECK(previous != 0 && previous != stale);
+    dispatcher.end_mod_generation("demo");
+    second.unregister_mod("demo");
+    dispatcher.begin_mod_generation("demo");
+    const auto current = request(second);
+    ARK_CHECK(current != 0);
+    {
+        auto target = Bridge::acquire_callback_target();
+        ARK_CHECK(target);
+        target->post_dialog_result(stale, true, "old service");
+        target->post_dialog_result(previous, true, "old mod");
+        target->post_dialog_result(current, true, "current");
+    }
+    dispatcher.drain();
+    ARK_CHECK(delivered == std::vector<std::string>{"current"});
+    ARK_CHECK(second.status().pending_requests == 0);
+    fs::remove_all(tmp);
+}
+
+void test_platform_shutdown_joins_update_worker() {
+    using namespace ark::runtime;
+    using Bridge = PlatformBridgeService;
+    const auto tmp = make_temp_dir("platform_worker");
+    MainThreadDispatcher dispatcher;
+    std::promise<void> started, callback_released;
+    auto running = started.get_future();
+    auto released = callback_released.get_future();
+    bool finished = false;
+    int calls = 0;
+    Bridge bridge((tmp / "store").string(), (tmp / "stage").string(), nullptr, &dispatcher, {},
+        [&](const std::string&, const Bridge::UpdateProgress& progress) -> Bridge::UpdateResult {
+            started.set_value();
+            // A timeout only bounds a regression where shutdown joins before releasing callbacks.
+            if (released.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+                return {false, {}, "callback still retained"};
+            progress(100, "late progress");
+            finished = true;
+            return {true, {}, "late completion"};
+        });
+    auto lifetime = std::shared_ptr<void>(nullptr, [&](void*) { callback_released.set_value(); });
+    const auto id = bridge.repackage_and_install_update("demo", "{}", {},
+        [&, lifetime = std::move(lifetime)](auto, auto, const auto&, const auto&) { ++calls; });
+    ARK_CHECK(id != 0);
+    ARK_CHECK(running.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    bridge.shutdown();
+    ARK_CHECK(finished && bridge.status().pending_requests == 0);
+    ARK_CHECK(dispatcher.drain() == 0 && calls == 0);
+    fs::remove_all(tmp);
+}
+
+ARK_REGISTER_TEST(api_extensions, test_platform_late_results_after_rebind);
+ARK_REGISTER_TEST(api_extensions, test_platform_shutdown_joins_update_worker);
+ARK_REGISTER_TEST(api_extensions, test_platform_terminal_delivery_and_shutdown);
 ARK_REGISTER_TEST(api_extensions, test_vfs_rewrite_rules_protection_and_list_assets);
 ARK_REGISTER_TEST(api_extensions, test_catalog_extended_metadata_bg_resolution_and_categories);
 ARK_REGISTER_TEST(api_extensions, test_live_catalog_multi_diff_and_pack_lifecycle);

@@ -104,14 +104,14 @@ c_api:
     - stddef.h
     - stdint.h
   is_core_header: true
-  version: "2.1"
+  version: "2.2"
   declarations:
     - kind: macro
       name: ARK_API_VERSION_MAJOR
       value: "2u"
     - kind: macro
       name: ARK_API_VERSION_MINOR
-      value: "1u"
+      value: "2u"
     - kind: macro
       name: ARK_API_MAKE_VERSION
       params: "major, minor"
@@ -169,16 +169,24 @@ c_api:
           array: "4"
     - kind: macro
       name: ARK_SHADOW_VTABLE_API_VERSION
-      value: "0x00010001u"
+      value: "0x00010002u"
     - kind: callback
       name: ArkVCallCallback
       return_type: ArkEventResult
       params: "ArkVCallFrame* frame, void* user_data"
+    - kind: callback
+      name: ArkVCallProceedFn
+      return_type: void
+      params: "ArkVCallFrame* frame, void* proceed_ctx"
+    - kind: callback
+      name: ArkVCallAroundCallback
+      return_type: void
+      params: "ArkVCallFrame* frame, ArkVCallProceedFn proceed, void* proceed_ctx, void* user_data"
     - kind: api_table
       name: ArkShadowVTableAPI
       mod_id: ark
       api_name: shadow_vtable
-      version: "1.1"
+      version: "1.2"
       methods:
         - name: hook_instance_vslot
           return_type: uint64_t
@@ -195,6 +203,14 @@ c_api:
           return_type: uintptr_t
           params: "const void* instance"
           doc: "Resolve the canonical class vtable address for a live object instance, transparently unwrapping any active shadow vtable."
+        - name: hook_instance_vslot_around
+          return_type: uint64_t
+          params: "const ArkModContext* ctx, uint64_t node, const char* class_name, const char* slot_name, int32_t priority, ArkVCallAroundCallback callback, void* user_data"
+          doc: "Wrap a typed virtual call. Call proceed with the supplied frame and context at most once, synchronously, then read or change the return registers. Skipping proceed suppresses the remainder of the call. Keep the object alive until dispatch returns."
+        - name: hook_class_vslot_around
+          return_type: uint64_t
+          params: "const ArkModContext* ctx, uint64_t node, const char* class_name, const char* slot_name, int32_t priority, ArkVCallAroundCallback callback, void* user_data"
+          doc: "Wrap typed virtual calls for tracked instances of the verified class. Uses the same proceed contract as hook_instance_vslot_around."
     - kind: enum
       name: ArkLogLevel
       values:

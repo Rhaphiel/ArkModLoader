@@ -123,14 +123,14 @@
 | `ark:input_pipeline` | `ark_input_pipeline_api.h` | 20 | **234** | 2007 | 43 | 4 | 8 | 0 | 1 | `input_pipeline`, `touch` |
 | `ark:live_catalog` | `ark_live_catalog_api.h` | 19 | **175** | 752 | 27 | 1 | 29 | 0 | 3 | `live_catalog`, `catalog` |
 | `ark:runtime_services` | `ark_runtime_services_api.h` | 57 | **125** | 625 | 21 | 0 | 2 | 0 | 2 | `c_abi_bridge`, `storage`, `registry`, `audio`, `catalog`, `vfs` |
-| `ark:lifecycle` | `ark_host_lifecycle_api.h` | 7 | **79** | 446 | 7 | 1 | 10 | 0 | 2 | `ark_loader`, `scene_lifecycle`, `director_tick` |
+| `ark:lifecycle` | `ark_host_lifecycle_api.h` | 9 | **79** | 446 | 7 | 1 | 10 | 0 | 2 | `ark_loader`, `scene_lifecycle`, `director_tick` |
 | `ark:graphics_media` | `ark_graphics_media_api.h` | 25 | **69** | 2005 | 5 | 4 | 21 | 0 | 5 | `gfx` |
 | `ark:story_vn` | `ark_story_vn_api.h` | 12 | **56** | 2165 | 3 | 8 | 0 | 1 | 2 | `ark.story` |
 | `ark:partners` | `ark_partner_api.h` | 14 | **12** | 2090 | 0 | 5 | 0 | 0 | 1 | `ark.partners` |
 | `ark:live_art` | `ark_live_art_api.h` | 11 | **3** | 2111 | 0 | 1 | 1 | 0 | 0 | `ark.live_art` |
 | `ark:platform_bridge` | `ark_platform_bridge_api.h` | 25 | **2** | 2 | 0 | 0 | 2 | 0 | 0 | `platform_bridge`, `storage` |
 | `ark:i18n_theme` | `ark_i18n_theme_api.h` | 11 | **2** | 2019 | 0 | 0 | 0 | 0 | 0 | `i18n_theme` |
-| `ark_api.h` | `ark_api.h` | 28 | **0** | 0 | 0 | 0 | 0 | 0 | 0 | `ark_loader` |
+| `ark_api.h` | `ark_api.h` | 30 | **0** | 0 | 0 | 0 | 0 | 0 | 0 | `ark_loader` |
 | `ark:lua_bridge` | `ark_host_lua_bridge_api.h` | 19 | **0** | 0 | 0 | 0 | 0 | 0 | 0 | `ark_loader`, `script_host` |
 | `ark:replay` | `ark_replay_api.h` | 18 | **0** | 2114 | 0 | 0 | 0 | 0 | 0 | `ark.replay` |
 | `ark:hook` | `ark_host_hook_api.h` | 16 | **0** | 0 | 0 | 0 | 0 | 0 | 0 | `ark_loader`, `registry` |

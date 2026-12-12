@@ -6,6 +6,30 @@
 
 ---
 
+## [2.9.0-beta] — 2026-12-12
+
+### C-ABI v2.2、独立 Lua VM 隔离与默认 AOT 静态桥接
+- 发布 **C-ABI v2.2**（30 张接口表 / 510 个 C 函数，严格向后兼容 `abi_v2.0.lock.json`）：Shadow VTable v1.2 支持类型化 Around 回调，退役虚表保留三个 Director 帧周期；`ArkHostLifecycleAPI` v1.1 新增场景初始化事件，`partners` 与 `live_art` 改用原 `init()` 成功后的生命周期事件替代轮询；在 IDL 与 Wiki 中明确标注 `register_lua_scene_role` / `unregister_lua_scene_role` 保留槽位语义。
+- 内置 `ark.mod_manager` 使用独立 16 MiB Lua VM；用户 Mod 各持独立 Lua VM（默认 16 MiB，可通过 `lua_memory_limit_mb` 声明 32 MiB，用户合计上限 80 MiB），跨 Mod Event 与 Dispatch 统一由宿主投递。
+- APK 与 IPA 打包默认启用共享 **AOT 静态桥接 ABI v2** 并自动尝试适配未知 Build-ID / UUID；动态文本页回退仅在开发者构建选项 `ARK_DEBUG_ALLOW_DYNAMIC_TEXT_PATCH=ON` 下开启。
+- 强制要求原生扩展在进入 `ark_mod_init()` 前导出 `ark_mod_min_api_version`，不兼容或缺失入口时在加载前拒绝并在诊断中同时报告所需与实际宿主 ABI；新增 `docs/adr/ADR-006-runtime-compatibility.md` 与 `docs/MIGRATION_3_0.md` 明确暂缓破坏性 C-ABI v3.0 升级及迁移回退契约。
+
+### 事务型整机备份恢复、可选 v2 SHA-256 与写入暂停一致性
+- 将完整备份导出与恢复重构至 `runtime/mod_discovery/full_backup.cpp`：恢复采用两阶段暂存与版本化原子日志（`.ark_restore/pending/plan.json`），提交失败自动回滚保留原文件与存活 Lua 环境；宿主启动先于目录创建与配置读取执行 `recover_interrupted_restore()` 收敛中断事务。
+- 备份导出改用受检目录收集（`SecureZipWriter::collect_directory_entries_checked`），显式区分策略排除、合法空目录与 I/O 或符号链接错误，导出失败自动清理临时文件并保留已有归档。
+- 新增可选 `schema_version = 2` 备份格式（规范见 `docs/BACKUP_FORMAT.md`），记录逐文件字节数与 SHA-256 摘要，恢复时强制校验完整性与无未声明额外文件；默认导出仍保持 `v1` 以兼容旧版退回，遇到未来备份或内部 `ARKDOC` 版本时保留原件并透传明确版本诊断。
+- 备份导出与恢复接入 `ModStorageService` / `SettingsRegistry` 落盘与 RAII 写入暂停钩子（出错必恢复且在执行用户脚本前解除），并修复 `SettingsRegistry::reload_from_disk()` 恢复时缺失配置项残留旧内存值的问题；跨设备恢复按本机策略脱敏 `allow_unbundled_native_extensions` 并清理过期原生证明缓存。
+
+### 纯快照重载计划、生命周期收拢与实例隔离
+- 提取无副作用的 `runtime/mod_discovery/reload_plan.cpp`，单项重载按运行版本结合新旧依赖图计算影响范围、按逆依赖顺序卸载与隔离；识别受影响集合中的损坏清单避免误判为删除；管理器区分保存、激活失败与需重启状态，单项重载同步声明式设置。
+- 拆分 `RuntimeHost` 装配路径与 UI 绘制；选曲、场景与异常服务状态归属实例并支持同进程多实例切换与接管。
+- 平台异步任务在服务关闭时解绑回调、重建后丢弃旧请求并安全等待后台线程退出；Android 窗口按键转交已绑定的 GL 线程（未绑定、队列满或等待 50 ms 超时则交还系统）；扩大 Lua 原生回调与 IPC 保护调用边界，修复参数/结果显式报错被忽略与大浮点转整数越界。
+
+### 离线 CLI 工具包、性能基准与静态/测试治理
+- Python 工具包（`pyproject.toml`）随附清单 JSON Schema 资源，支持源码树外、中文/空格路径与只读 `site-packages` 离线安装；`ark` CLI 与 `tools/validate_schemas.py` 区分安装资源损坏（`ToolInstallationError`，退出码 `3`）与用户清单错误（退出码 `1`）；C++ `ModScanner` 与 Python 校验共享 14 份清单样本。
+- 新增常驻基准程序 `ark_bench_mod_lifecycle`（独立进程多 VM 重载与峰值内存、大曲库直接曲包聚合 5.0×–7.4× 加速等价性对照、目录扫描与重载计划耗时）；减少局部重载时的无关全局 GC 与重复沙箱广播，`get_visible_packs()` 跳过完整歌曲行构造排序，`HotReloadManager::disable_most_recent_mod()` 复用当次目录扫描快照。
+- 新增真实 Clang AST 边界与架构契约检查及 ASan/UBSan、TSan、只读 `installed_cli` CI 任务；拆分备份综合测试中不相关场景，清理无用旧代码与 4 条已有行为测试覆盖的重复 C++ 源码文本正则检查。
+
 ## [2.8.1-beta] — 2026-12-11
 
 - 修复 `LuaVmCore::bounded_pattern_call()` 对普通字面量子串 `string.find` / `match` / `gsub` / `gmatch` 按每次调用固定扣除 `2,000` 指令导致视觉/UI 树遍历类 Mod（如 `ark.theme.gemini_hakimi` 在 `SongSelectScene` 轮询场景树）超过 250 次短子串匹配即误触发看门狗隔离的问题：无量词模式改为按实际长度计费（`16 + input_size / 32 + pattern_size`），带量词模式按复杂度缩放计费并保留 ReDoS 上限拦截。

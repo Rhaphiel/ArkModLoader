@@ -16,12 +16,14 @@
  *   7. `BL` function call inside the 16-byte prologue returning cleanly into the trampoline
  *   8. `encode_indirect_dispatch` lock-free atomic head-slot switching with zero code re-patching
  *   9. Virtual-call thunk SIMD arguments and stack unwinding
+ *  10. Around-call scalar argument and return rewriting
  */
 
 #include "ark/core/arm64_trampoline.hpp"
 #include "ark_api.h"
 
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -415,6 +417,14 @@ struct VCallProbe {
     bool edit_low_lane = false;
 };
 
+float vcall_scalar_original(VCallProbe* probe, float value) {
+    _Unwind_Backtrace([](_Unwind_Context*, void* data) {
+        ++*static_cast<unsigned*>(data);
+        return _URC_NO_REASON;
+    }, &probe->unwind_frames);
+    return value + 1.0f;
+}
+
 using Vector = uint64x2_t;
 using VCall = Vector (*)(VCallProbe*, Vector, Vector, Vector, Vector, Vector, Vector, Vector, Vector);
 
@@ -446,12 +456,28 @@ void test_9_vcall_thunk_simd_and_unwind() {
     EXEC_CHECK(probe.unwind_frames >= 4);
 }
 
+void test_10_vcall_around_returns() {
+    VCallProbe probe;
+    const auto thunk = reinterpret_cast<float (*)(VCallProbe*, float)>(
+        reinterpret_cast<uintptr_t>(ark_vcall_thunks_begin + 18 * 12));
+    EXEC_CHECK(thunk(&probe, 10.0f) == 14.0f);
+    EXEC_CHECK(probe.unwind_frames >= 5);
+}
+
 #endif // defined(__aarch64__) && !defined(_WIN32)
 
 } // namespace
 
 #if defined(__aarch64__) && !defined(_WIN32)
+extern "C" void ark_vcall_invoke_original(void*, ArkVCallFrame&);
 extern "C" void* ark_vcall_route(VCallProbe* probe, size_t slot, ArkVCallFrame* frame) noexcept {
+    if (slot == 18) {
+        frame->fpr[0] = std::bit_cast<uint32_t>(12.0f);
+        ark_vcall_invoke_original(reinterpret_cast<void*>(&vcall_scalar_original), *frame);
+        EXEC_CHECK(std::bit_cast<float>(static_cast<uint32_t>(frame->return_fpr[0])) == 13.0f);
+        frame->return_fpr[0] = std::bit_cast<uint32_t>(14.0f);
+        return nullptr;
+    }
     EXEC_CHECK(slot == 17);
     for (size_t lane = 0; lane < 8; ++lane) EXEC_CHECK(frame->fpr[lane] == lane + 1);
     _Unwind_Backtrace([](_Unwind_Context*, void* data) {
@@ -475,8 +501,9 @@ int main() {
     test_7_bl_inside_prologue();
     test_8_indirect_dispatch_lock_free_rewire();
     test_9_vcall_thunk_simd_and_unwind();
+    test_10_vcall_around_returns();
     if (g_failures == 0) {
-        std::printf("=== AArch64 Trampoline Execution Complete: 9 cases passed ===\n");
+        std::printf("=== AArch64 Trampoline Execution Complete: 10 cases passed ===\n");
         return 0;
     }
     std::fprintf(stderr, "=== AArch64 Trampoline Execution FAILED: %d failure(s) ===\n", g_failures);

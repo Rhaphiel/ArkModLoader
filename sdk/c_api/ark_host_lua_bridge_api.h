@@ -23,6 +23,10 @@ extern "C" {
 #define ARK_HOST_LUA_BRIDGE_API_NAME "lua_bridge"
 #define ARK_HOST_LUA_BRIDGE_API_VERSION 0x00010000u
 
+/**
+ * Since 2.3.0, register_lua_scene_role and unregister_lua_scene_role
+ * always return false. Both slots remain for binary compatibility.
+ */
 typedef struct ArkHostLuaBridgeAPI {
     uint32_t api_version;
     uint32_t struct_size;

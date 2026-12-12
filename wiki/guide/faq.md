@@ -3,7 +3,7 @@
 ## 安装与启动
 
 ### Q1：游戏启动后看不到 Mod 管理器入口，如何排查？
-1. 通过 `adb logcat -s "ArkModLoader/Bootstrap:I" "ArkModLoader/LuaHost:I"` 确认加载器是否已启动，正常日志中会包含 `version=2.8.1-beta` 与 `dir=<数据目录>`。
+1. 通过 `adb logcat -s "ArkModLoader/Bootstrap:I" "ArkModLoader/LuaHost:I"` 确认加载器是否已启动，正常日志中会包含 `version=2.9.0-beta` 与 `dir=<数据目录>`。
 2. 检查 APK 是否已集成 DEX Bootstrap（`ArkLoaderInitProvider`）：
    ```powershell
    python tools/patcher/ark_patcher.py inspect <your.apk>
@@ -51,3 +51,8 @@
 
 ### Q9：本地运行 `audit_sdk_static.py --require-so` 提示找不到 `libcocos2dcpp.so`？
 仓库不跟踪专有游戏二进制文件。可将本地基线 `libcocos2dcpp.so` 放入已忽略的 `Others/game_binaries/baseline/libcocos2dcpp.so`（或仓库根目录），检查脚本与宿主机测试会自动识别；无 `.so` 时直接运行 `python tools/audit_sdk_static.py` 即可基于 `*.facts.json` 完成离线检查。
+
+### Q10：整机备份恢复中断或提示未来版本 / ABI 不兼容怎么处理？
+- **恢复中途进程退出**：请勿手动删除 `<base_files_dir>/.ark_restore/` 目录；使用当前版本冷启动会自动按 `.ark_restore/pending/plan.json` 完成回滚并归还原文件。
+- **未来备份或配置版本**：遇到高版本备份（`schema_version > 2`）或高版本配置文档时，加载器会保留现有文件并拒绝覆盖；如需退回旧版，请在当前版本使用默认 `v1` 格式重新导出备份（详见仓库 `docs/BACKUP_FORMAT.md` 与 `docs/MIGRATION_3_0.md`）。
+- **原生扩展 ABI 不兼容**：原生扩展必须在进入 `ark_mod_init()` 前导出 `ark_mod_min_api_version()` 并匹配宿主 C-ABI（当前 `v2.2`）；不兼容的二进制会在初始化前被安全拒绝并给出所需与实际版本。

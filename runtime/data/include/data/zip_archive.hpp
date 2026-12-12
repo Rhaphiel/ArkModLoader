@@ -65,6 +65,14 @@ struct ZipWriteEntry {
     bool is_inline = false;
 };
 
+struct ZipCollectResult {
+    bool ok = true;
+    uint32_t collected_files = 0;
+    uint32_t excluded_entries = 0;
+    uint32_t empty_directories = 0;
+    std::vector<std::string> errors;
+};
+
 /**
  * Pure-C++ streaming ZIP archive writer backed by vendored miniz 3.1.2 (MINIZ_NO_STDIO safe).
  * Writes atomically via a sibling temporary file and atomic rename.
@@ -74,6 +82,12 @@ public:
     [[nodiscard]] static ZipArchiveResult create_from_entries(
         const std::string& zip_path,
         const std::vector<ZipWriteEntry>& entries);
+
+    [[nodiscard]] static ZipCollectResult collect_directory_entries_checked(
+        const std::filesystem::path& root_dir,
+        std::string_view archive_prefix,
+        std::vector<ZipWriteEntry>& out_entries,
+        const std::function<bool(std::string_view rel_posix)>& include_filter = {});
 
     static void collect_directory_entries(
         const std::filesystem::path& root_dir,

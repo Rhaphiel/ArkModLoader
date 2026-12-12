@@ -169,13 +169,44 @@ size_t RttiResolver::build_index() {
                     valid = false;
                     break;
                 }
-                bases.push_back(BaseClassLink{bit->second, offset_flags >> 8});
+                bases.push_back(BaseClassLink{bit->second, offset_flags >> 8, (offset_flags & 1) != 0});
             }
             if (valid && !bases.empty()) {
                 ti_bases.emplace(ti_addr, std::move(bases));
             }
         }
     }
+
+    // A virtual base's RTTI displacement indexes its vbase entry relative to
+    // the address point. Include inherited entries that precede this table.
+    std::unordered_map<std::string, uintptr_t> typeinfo_by_name;
+    for (const auto& [address, name] : ti_to_name) typeinfo_by_name.try_emplace(name, address);
+    const auto prefix_slots = [&](uintptr_t typeinfo, uintptr_t address_point) -> size_t {
+        constexpr int64_t kMaxPrefixBytes = 64 * sizeof(uintptr_t);
+        constexpr int64_t kDefaultBytes = 2 * sizeof(uintptr_t);
+        int64_t prefix_bytes = kDefaultBytes;
+        std::vector<uintptr_t> ancestors{typeinfo};
+        std::unordered_set<uintptr_t> visited;
+        while (!ancestors.empty()) {
+            const auto current = ancestors.back();
+            ancestors.pop_back();
+            if (!visited.insert(current).second) continue;
+            const auto bases = ti_bases.find(current);
+            if (bases == ti_bases.end()) continue;
+            for (const auto& base : bases->second) {
+                if (base.is_virtual) {
+                    if (base.byte_offset >= -kDefaultBytes || base.byte_offset < -kMaxPrefixBytes ||
+                        base.byte_offset % static_cast<int64_t>(kPtrSize) != 0) return 0;
+                    prefix_bytes = std::max(prefix_bytes, -base.byte_offset);
+                }
+                if (auto it = typeinfo_by_name.find(base.name); it != typeinfo_by_name.end()) {
+                    ancestors.push_back(it->second);
+                }
+            }
+        }
+        if (address_point - relro_start < static_cast<uintptr_t>(prefix_bytes)) return 0;
+        return static_cast<size_t>(prefix_bytes) / kPtrSize;
+    };
 
     auto is_vfunc_target = [&](uintptr_t fn_addr) noexcept -> bool {
         if (text->contains_vaddr(fn_addr)) return true;
@@ -212,6 +243,7 @@ size_t RttiResolver::build_index() {
             rc.rtti_name = cname;
             rc.typeinfo_vaddr = *target;
             rc.vtable_vaddr = addr + kPtrSize;
+            rc.vtable_prefix_slots = prefix_slots(*target, rc.vtable_vaddr);
             if (auto bit = ti_bases.find(*target); bit != ti_bases.end()) {
                 rc.bases = bit->second;
             }

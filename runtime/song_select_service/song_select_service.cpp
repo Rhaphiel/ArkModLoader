@@ -1,5 +1,6 @@
 #include "song_select_service/song_select_service.hpp"
 
+#include "ark/core/callback_route.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -48,6 +49,8 @@ struct DisplayOverrideRecord {
     std::string song_id;
     SongDisplayOverride ov;
 };
+
+} // namespace
 
 struct SongSelectRuntimeState {
     std::atomic<SongSelectService*> owner{nullptr};
@@ -104,10 +107,11 @@ struct SongSelectRuntimeState {
     uint64_t next_sub_id = 1;
 };
 
-SongSelectRuntimeState& ss_state() {
-    static SongSelectRuntimeState s;
-    return s;
-}
+namespace {
+
+// Only the native callback route is process-wide. Subscriptions and cached
+// values belong to the service, even before installation and after teardown.
+core::CallbackRoute<SongSelectRuntimeState> active_route;
 
 std::string to_lower_ascii(std::string_view s) {
     std::string out;
@@ -118,21 +122,21 @@ std::string to_lower_ascii(std::string_view s) {
     return out;
 }
 
-void fire_selection_listeners(SongSelectService* svc) {
+void fire_selection_listeners(SongSelectRuntimeState& st, SongSelectService* svc) {
     if (!svc) return;
     const SongSelectionState snap = svc->current_selection();
     std::vector<SelectionChangedListener> cbs;
     {
-        std::lock_guard lock(ss_state().mutex);
-        cbs.reserve(ss_state().sel_subs.size());
-        for (const auto& s : ss_state().sel_subs) {
+        std::lock_guard lock(st.mutex);
+        cbs.reserve(st.sel_subs.size());
+        for (const auto& s : st.sel_subs) {
             if (s.cb) cbs.push_back(s.cb);
         }
     }
     for (const auto& cb : cbs) cb(snap);
 }
 
-bool evaluate_launch_gates(const PlayLaunchRequest& req,
+bool evaluate_launch_gates(SongSelectRuntimeState& st, const PlayLaunchRequest& req,
                            ICatalogPort* catalog,
                            std::string* out_reason) {
     if (catalog && !req.song_id.empty()) {
@@ -144,9 +148,9 @@ bool evaluate_launch_gates(const PlayLaunchRequest& req,
     }
     std::vector<BeforeLaunchListener> cbs;
     {
-        std::lock_guard lock(ss_state().mutex);
-        cbs.reserve(ss_state().launch_subs.size());
-        for (const auto& s : ss_state().launch_subs) {
+        std::lock_guard lock(st.mutex);
+        cbs.reserve(st.launch_subs.size());
+        for (const auto& s : st.launch_subs) {
             if (s.cb) cbs.push_back(s.cb);
         }
     }
@@ -160,7 +164,9 @@ bool evaluate_launch_gates(const PlayLaunchRequest& req,
 }
 
 void hooked_on_diff_changed(void* self, int32_t new_diff) {
-    auto& st = ss_state();
+    auto route = active_route.acquire();
+    if (!route) return;
+    auto& st = *route;
     {
         std::lock_guard lock(st.mutex);
         st.active_scene = self;
@@ -169,11 +175,13 @@ void hooked_on_diff_changed(void* self, int32_t new_diff) {
     if (auto orig = core::load_chained_next<OnDiffChangedFn>(st.next_diff_changed)) {
         orig(self, new_diff);
     }
-    fire_selection_listeners(st.owner.load(std::memory_order_acquire));
+    fire_selection_listeners(st, st.owner.load(std::memory_order_acquire));
 }
 
 void hooked_select_song(void* self, void* song_ptr, int32_t diff, bool play_preview) {
-    auto& st = ss_state();
+    auto route = active_route.acquire();
+    if (!route) return;
+    auto& st = *route;
     const auto sid_sv = bindings::SongView(song_ptr, st.bindings.get()).song_select_id_view();
     const std::string sid = sid_sv ? std::string(*sid_sv) : std::string{};
     {
@@ -191,7 +199,7 @@ void hooked_select_song(void* self, void* song_ptr, int32_t diff, bool play_prev
     if (auto orig = core::load_chained_next<SelectSongFn>(st.next_select_song)) {
         orig(self, song_ptr, diff, play_preview);
     }
-    fire_selection_listeners(st.owner.load(std::memory_order_acquire));
+    fire_selection_listeners(st, st.owner.load(std::memory_order_acquire));
 }
 
 void hooked_song_selected(void* self,
@@ -201,7 +209,9 @@ void hooked_song_selected(void* self,
                           void* map_step,
                           bool arg5,
                           bool arg6) {
-    auto& st = ss_state();
+    auto route = active_route.acquire();
+    if (!route) return;
+    auto& st = *route;
     const auto sid_sv = bindings::SongView(song_ptr, st.bindings.get()).song_select_id_view();
     const std::string sid = sid_sv ? std::string(*sid_sv) : std::string{};
     PlayLaunchRequest req;
@@ -281,7 +291,8 @@ SongSelectService::SongSelectService(const core::IBinaryImage& image,
                                      IUiBridgePort* bridge,
                                      ICatalogPort* catalog,
                                      core::ILogger* logger)
-    : image_(image),
+    : state_(std::make_shared<SongSelectRuntimeState>()),
+      image_(image),
       resolver_(resolver),
       hook_registry_(hook_registry),
       bridge_(bridge),
@@ -312,8 +323,8 @@ SongSelectService::~SongSelectService() {
 }
 
 void SongSelectService::set_retry_launcher(RetryLauncherFn launcher) {
-    std::lock_guard lock(ss_state().mutex);
-    ss_state().retry_launcher = std::move(launcher);
+    std::lock_guard lock(state_->mutex);
+    state_->retry_launcher = std::move(launcher);
 }
 
 void SongSelectService::bind_hook_arbitration(IHookArbitrationPort* hook_arb) {
@@ -344,7 +355,7 @@ bool SongSelectService::install() {
 
 bool SongSelectService::install_on_vtable(void** vtable_base, size_t slot_count) {
     if (installed_) return true;
-    auto& st = ss_state();
+    auto& st = *state_;
     st.bindings.set_from_image(image_);
     const auto& ss = st.bindings.get().song_select;
     if (!vtable_base || slot_count < ss.expected_slots ||
@@ -358,6 +369,9 @@ bool SongSelectService::install_on_vtable(void** vtable_base, size_t slot_count)
         return false;
     }
 
+    if (!active_route.claim(state_)) {
+        return false;
+    }
     st.owner.store(this, std::memory_order_release);
 
     ArkHookResult res{};
@@ -409,7 +423,8 @@ void SongSelectService::uninstall() {
     if (launch_handle_ != 0) { hook_registry_.unhook(launch_handle_, kHookOwner); launch_handle_ = 0; }
     if (select_handle_ != 0) { hook_registry_.unhook(select_handle_, kHookOwner); select_handle_ = 0; }
 
-    auto& st = ss_state();
+    active_route.release(state_);
+    auto& st = *state_;
     st.next_diff_changed.store(nullptr, std::memory_order_release);
     st.next_song_selected.store(nullptr, std::memory_order_release);
     st.next_select_song.store(nullptr, std::memory_order_release);
@@ -428,6 +443,7 @@ void SongSelectService::uninstall() {
         st.active_results_scene = nullptr;
         st.results_root_handle = kInvalidNodeHandle;
         st.results_return_route = "SongSelect";
+        st.active_results_snapshot.reset();
         st.fallback_last_run.reset();
         st.cur_song_id.clear();
         st.cur_pack_id.clear();
@@ -456,7 +472,7 @@ void SongSelectService::uninstall() {
 
 void SongSelectService::discover_native_layers_locked(void* /*scene_ptr*/, ArkNodeHandle root_handle) {
     if (!bridge_ || root_handle == kInvalidNodeHandle) return;
-    auto& st = ss_state();
+    auto& st = *state_;
     st.pack_list_handle = (pack_list_vt_ != 0)
                               ? bridge_->find_child_by_vtable(root_handle, pack_list_vt_, 4)
                               : kInvalidNodeHandle;
@@ -480,7 +496,7 @@ void SongSelectService::discover_native_layers_locked(void* /*scene_ptr*/, ArkNo
 }
 
 bool SongSelectService::check_launch_gates(const PlayLaunchRequest& req, std::string* out_reason) {
-    if (!evaluate_launch_gates(req, catalog_, out_reason)) {
+    if (!evaluate_launch_gates(*state_, req, catalog_, out_reason)) {
         return false;
     }
     if (hook_arb_) {
@@ -502,7 +518,7 @@ bool SongSelectService::check_launch_gates(const PlayLaunchRequest& req, std::st
 
 void SongSelectService::attach_scene(void* scene_ptr, ArkNodeHandle root_handle, bool initialized) {
     {
-        auto& st = ss_state();
+        auto& st = *state_;
         std::lock_guard lock(st.mutex);
         if (st.active_scene != scene_ptr) {
             st.scene_initialized = false;
@@ -519,7 +535,7 @@ void SongSelectService::attach_scene(void* scene_ptr, ArkNodeHandle root_handle,
 }
 
 void SongSelectService::detach_scene(void* scene_ptr) {
-    auto& st = ss_state();
+    auto& st = *state_;
     std::lock_guard lock(st.mutex);
     if (!scene_ptr || st.active_scene == scene_ptr) {
         st.active_scene = nullptr;
@@ -538,13 +554,13 @@ void SongSelectService::detach_scene(void* scene_ptr) {
 }
 
 bool SongSelectService::is_scene_active() const {
-    std::lock_guard lock(ss_state().mutex);
-    return ss_state().active_scene != nullptr;
+    std::lock_guard lock(state_->mutex);
+    return state_->active_scene != nullptr;
 }
 
 void SongSelectService::attach_results_scene(void* scene_ptr, ArkNodeHandle root_handle) {
     std::optional<CompletedRunRecord> live_snap;
-    const auto& b = ss_state().bindings.get();
+    const auto& b = state_->bindings.get();
     if (scene_ptr && b.verified_layout && b.online_isolation.result_scene_holder_offset != 0) {
         const bindings::ResultDataView data = bindings::ResultSceneView(scene_ptr, b).holder().data();
         if (data) {
@@ -588,44 +604,44 @@ void SongSelectService::attach_results_scene(void* scene_ptr, ArkNodeHandle root
             }
         }
     }
-    std::lock_guard lock(ss_state().mutex);
-    const bool same_scene = (ss_state().active_results_scene == scene_ptr);
-    ss_state().active_results_scene = scene_ptr;
-    ss_state().results_root_handle = root_handle;
+    std::lock_guard lock(state_->mutex);
+    const bool same_scene = (state_->active_results_scene == scene_ptr);
+    state_->active_results_scene = scene_ptr;
+    state_->results_root_handle = root_handle;
     if (live_snap) {
-        ss_state().active_results_snapshot = std::move(live_snap);
+        state_->active_results_snapshot = std::move(live_snap);
     } else if (!same_scene) {
-        ss_state().active_results_snapshot.reset();
+        state_->active_results_snapshot.reset();
     }
 }
 
 void SongSelectService::detach_results_scene(void* scene_ptr) {
-    std::lock_guard lock(ss_state().mutex);
-    if (!scene_ptr || ss_state().active_results_scene == scene_ptr) {
-        ss_state().active_results_scene = nullptr;
-        ss_state().results_root_handle = kInvalidNodeHandle;
-        ss_state().active_results_snapshot.reset();
+    std::lock_guard lock(state_->mutex);
+    if (!scene_ptr || state_->active_results_scene == scene_ptr) {
+        state_->active_results_scene = nullptr;
+        state_->results_root_handle = kInvalidNodeHandle;
+        state_->active_results_snapshot.reset();
     }
 }
 
 bool SongSelectService::is_results_active() const {
-    std::lock_guard lock(ss_state().mutex);
-    return ss_state().active_results_scene != nullptr;
+    std::lock_guard lock(state_->mutex);
+    return state_->active_results_scene != nullptr;
 }
 
 ArkNodeHandle SongSelectService::results_root_handle() const {
-    std::lock_guard lock(ss_state().mutex);
-    return ss_state().results_root_handle;
+    std::lock_guard lock(state_->mutex);
+    return state_->results_root_handle;
 }
 
 void SongSelectService::set_results_return_route(std::string route) {
-    std::lock_guard lock(ss_state().mutex);
-    ss_state().results_return_route = route.empty() ? "SongSelect" : std::move(route);
+    std::lock_guard lock(state_->mutex);
+    state_->results_return_route = route.empty() ? "SongSelect" : std::move(route);
 }
 
 std::string SongSelectService::results_return_route() const {
-    std::lock_guard lock(ss_state().mutex);
-    return ss_state().results_return_route;
+    std::lock_guard lock(state_->mutex);
+    return state_->results_return_route;
 }
 
 bool SongSelectService::notify_intro_cutscene(std::string_view layer_name, ArkNodeHandle root) {
@@ -634,11 +650,11 @@ bool SongSelectService::notify_intro_cutscene(std::string_view layer_name, ArkNo
     ctx.root = root;
     std::vector<IntroCutsceneListener> cbs;
     {
-        std::lock_guard lock(ss_state().mutex);
-        ctx.song_id = ss_state().last_launch.song_id.empty() ? ss_state().cur_song_id : ss_state().last_launch.song_id;
-        ctx.difficulty = ss_state().last_launch.song_id.empty() ? ss_state().cur_difficulty : ss_state().last_launch.difficulty;
-        cbs.reserve(ss_state().intro_subs.size());
-        for (const auto& s : ss_state().intro_subs) {
+        std::lock_guard lock(state_->mutex);
+        ctx.song_id = state_->last_launch.song_id.empty() ? state_->cur_song_id : state_->last_launch.song_id;
+        ctx.difficulty = state_->last_launch.song_id.empty() ? state_->cur_difficulty : state_->last_launch.difficulty;
+        cbs.reserve(state_->intro_subs.size());
+        for (const auto& s : state_->intro_subs) {
             if (s.cb) cbs.push_back(s.cb);
         }
     }
@@ -663,11 +679,11 @@ bool SongSelectService::notify_intro_cutscene(std::string_view layer_name, ArkNo
 }
 
 ArkNodeHandle SongSelectService::get_layer_handle(std::string_view layer_name) const {
-    std::lock_guard lock(ss_state().mutex);
-    if (layer_name == "pack_list" || layer_name == "PackListLayer") return ss_state().pack_list_handle;
-    if (layer_name == "song_list" || layer_name == "SongListLayer") return ss_state().song_list_handle;
-    if (layer_name == "selected_song" || layer_name == "SelectedSongLayer") return ss_state().selected_song_handle;
-    if (layer_name == "root") return ss_state().root_handle;
+    std::lock_guard lock(state_->mutex);
+    if (layer_name == "pack_list" || layer_name == "PackListLayer") return state_->pack_list_handle;
+    if (layer_name == "song_list" || layer_name == "SongListLayer") return state_->song_list_handle;
+    if (layer_name == "selected_song" || layer_name == "SelectedSongLayer") return state_->selected_song_handle;
+    if (layer_name == "root") return state_->root_handle;
     return kInvalidNodeHandle;
 }
 
@@ -675,7 +691,7 @@ bool SongSelectService::set_native_ui_visible(bool visible) {
     if (!bridge_) return false;
     ArkNodeHandle p = kInvalidNodeHandle, s = kInvalidNodeHandle, sel = kInvalidNodeHandle;
     {
-        auto& st = ss_state();
+        auto& st = *state_;
         std::lock_guard lock(st.mutex);
         if (!st.active_scene) return false;
         st.native_ui_visible = visible;
@@ -692,15 +708,15 @@ bool SongSelectService::set_native_ui_visible(bool visible) {
 }
 
 bool SongSelectService::is_native_ui_visible() const {
-    std::lock_guard lock(ss_state().mutex);
-    return ss_state().native_ui_visible;
+    std::lock_guard lock(state_->mutex);
+    return state_->native_ui_visible;
 }
 
 bool SongSelectService::set_pack_list_visible(bool visible) {
     if (!bridge_) return false;
     ArkNodeHandle p = kInvalidNodeHandle;
     {
-        auto& st = ss_state();
+        auto& st = *state_;
         std::lock_guard lock(st.mutex);
         if (!st.active_scene) return false;
         st.pack_list_visible = visible;
@@ -714,8 +730,8 @@ bool SongSelectService::set_pack_list_visible(bool visible) {
 }
 
 bool SongSelectService::is_pack_list_visible() const {
-    std::lock_guard lock(ss_state().mutex);
-    return ss_state().pack_list_visible;
+    std::lock_guard lock(state_->mutex);
+    return state_->pack_list_visible;
 }
 
 namespace {
@@ -853,18 +869,18 @@ bool sync_live_selection_locked(SongSelectRuntimeState& st, uintptr_t image_base
 void SongSelectService::poll_live_selection() {
     bool changed = false;
     {
-        auto& st = ss_state();
+        auto& st = *state_;
         std::lock_guard lock(st.mutex);
         changed = sync_live_selection_locked(st, image_.base_address());
     }
     if (changed) {
-        fire_selection_listeners(this);
+        fire_selection_listeners(*state_, this);
     }
 }
 
 SongSelectionState SongSelectService::current_selection() const {
     SongSelectionState out{};
-    auto& st = ss_state();
+    auto& st = *state_;
     {
         std::lock_guard lock(st.mutex);
         (void)sync_live_selection_locked(st, image_.base_address());
@@ -892,10 +908,10 @@ bool SongSelectService::select_pack(std::string_view pack_id) {
         return false;
     }
     {
-        std::lock_guard lock(ss_state().mutex);
-        ss_state().cur_pack_id = std::string(pack_id);
+        std::lock_guard lock(state_->mutex);
+        state_->cur_pack_id = std::string(pack_id);
     }
-    fire_selection_listeners(this);
+    fire_selection_listeners(*state_, this);
     return true;
 }
 
@@ -906,52 +922,52 @@ std::string SongSelectService::selected_pack() const {
 bool SongSelectService::set_partner(int32_t partner_id) {
     if (partner_id < 0) return false;
     {
-        std::lock_guard lock(ss_state().mutex);
-        ss_state().fallback_partner_id = partner_id;
+        std::lock_guard lock(state_->mutex);
+        state_->fallback_partner_id = partner_id;
     }
     if (history_) {
         history_->set_selected_partner(partner_id);
     }
-    fire_selection_listeners(this);
+    fire_selection_listeners(*state_, this);
     return true;
 }
 
 int32_t SongSelectService::get_partner() const {
     if (history_) return history_->selected_partner();
-    std::lock_guard lock(ss_state().mutex);
-    return ss_state().fallback_partner_id;
+    std::lock_guard lock(state_->mutex);
+    return state_->fallback_partner_id;
 }
 
 void SongSelectService::set_filter(SongSelectFilter filter) {
-    std::lock_guard lock(ss_state().mutex);
-    ss_state().filter = std::move(filter);
+    std::lock_guard lock(state_->mutex);
+    state_->filter = std::move(filter);
 }
 
 SongSelectFilter SongSelectService::get_filter() const {
-    std::lock_guard lock(ss_state().mutex);
-    return ss_state().filter;
+    std::lock_guard lock(state_->mutex);
+    return state_->filter;
 }
 
 void SongSelectService::clear_filter() {
-    std::lock_guard lock(ss_state().mutex);
-    ss_state().filter = SongSelectFilter{};
+    std::lock_guard lock(state_->mutex);
+    state_->filter = SongSelectFilter{};
 }
 
 void SongSelectService::set_sort(SongSortKey key, bool ascending) {
-    std::lock_guard lock(ss_state().mutex);
-    ss_state().sort_key = key;
-    ss_state().sort_ascending = ascending;
+    std::lock_guard lock(state_->mutex);
+    state_->sort_key = key;
+    state_->sort_ascending = ascending;
 }
 
 std::pair<SongSortKey, bool> SongSelectService::get_sort() const {
-    std::lock_guard lock(ss_state().mutex);
-    return {ss_state().sort_key, ss_state().sort_ascending};
+    std::lock_guard lock(state_->mutex);
+    return {state_->sort_key, state_->sort_ascending};
 }
 
 void SongSelectService::set_display_override(std::string mod_id, std::string song_id, SongDisplayOverride ov) {
     if (song_id.empty()) return;
-    std::lock_guard lock(ss_state().mutex);
-    auto& vec = ss_state().display_overrides;
+    std::lock_guard lock(state_->mutex);
+    auto& vec = state_->display_overrides;
     for (auto& e : vec) {
         if (e.mod_id == mod_id && e.song_id == song_id) {
             e.ov = std::move(ov);
@@ -962,8 +978,8 @@ void SongSelectService::set_display_override(std::string mod_id, std::string son
 }
 
 void SongSelectService::clear_display_override(std::string_view mod_id, std::string_view song_id) {
-    std::lock_guard lock(ss_state().mutex);
-    auto& vec = ss_state().display_overrides;
+    std::lock_guard lock(state_->mutex);
+    auto& vec = state_->display_overrides;
     vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const DisplayOverrideRecord& e) {
                   if (!mod_id.empty() && e.mod_id != mod_id) return false;
                   if (!song_id.empty() && e.song_id != song_id) return false;
@@ -973,32 +989,19 @@ void SongSelectService::clear_display_override(std::string_view mod_id, std::str
 }
 
 std::optional<SongDisplayOverride> SongSelectService::get_display_override(std::string_view song_id) const {
-    std::lock_guard lock(ss_state().mutex);
-    const auto& vec = ss_state().display_overrides;
+    std::lock_guard lock(state_->mutex);
+    const auto& vec = state_->display_overrides;
     for (auto it = vec.rbegin(); it != vec.rend(); ++it) {
         if (it->song_id == song_id) return it->ov;
     }
     return std::nullopt;
 }
 
-std::vector<SongViewEntry> SongSelectService::get_visible_songs(std::string_view pack_id_override,
-                                                                int32_t difficulty_for_score) const {
-    std::vector<SongViewEntry> out;
-    if (!catalog_) return out;
+namespace {
 
-    SongSelectFilter flt;
-    SongSortKey sk = SongSortKey::Default;
-    bool asc = true;
-    int32_t active_diff = 2;
-    {
-        std::lock_guard lock(ss_state().mutex);
-        flt = ss_state().filter;
-        sk = ss_state().sort_key;
-        asc = ss_state().sort_ascending;
-        active_diff = ss_state().cur_difficulty;
-    }
-    const int32_t score_diff = (difficulty_for_score >= 0) ? difficulty_for_score : active_diff;
-
+template <typename Visit>
+void visit_visible_songs(ICatalogPort& catalog, IHistoryPort* history, const SongSelectFilter& flt,
+                         std::string_view pack_id_override, int32_t score_diff, Visit visit) {
     CatalogSongFilter cat_flt;
     if (!pack_id_override.empty() && pack_id_override != "*") {
         cat_flt.pack_id = std::string(pack_id_override);
@@ -1011,8 +1014,7 @@ std::vector<SongViewEntry> SongSelectService::get_visible_songs(std::string_view
     cat_flt.query = flt.query;
     cat_flt.custom_only = flt.custom_only;
 
-    const auto songs = catalog_->list_songs(cat_flt);
-    out.reserve(songs.size());
+    const auto songs = catalog.list_songs(cat_flt);
     for (const auto& s : songs) {
         if (flt.difficulty >= 0) {
             bool has_diff = false;
@@ -1022,6 +1024,36 @@ std::vector<SongViewEntry> SongSelectService::get_visible_songs(std::string_view
             if (!has_diff) continue;
         }
 
+        const auto best = history ? history->get_best(s.id, score_diff) : std::nullopt;
+        const bool cleared = best && best->best_lamp >= ClearLamp::EasyClear;
+        if (flt.cleared_only && !cleared) continue;
+        if (flt.uncleared_only && cleared) continue;
+        visit(s, best, cleared);
+    }
+}
+
+} // namespace
+
+std::vector<SongViewEntry> SongSelectService::get_visible_songs(std::string_view pack_id_override,
+                                                                int32_t difficulty_for_score) const {
+    std::vector<SongViewEntry> out;
+    if (!catalog_) return out;
+
+    SongSelectFilter flt;
+    SongSortKey sk = SongSortKey::Default;
+    bool asc = true;
+    int32_t active_diff = 2;
+    {
+        std::lock_guard lock(state_->mutex);
+        flt = state_->filter;
+        sk = state_->sort_key;
+        asc = state_->sort_ascending;
+        active_diff = state_->cur_difficulty;
+    }
+    const int32_t score_diff = (difficulty_for_score >= 0) ? difficulty_for_score : active_diff;
+
+    visit_visible_songs(*catalog_, history_, flt, pack_id_override, score_diff,
+                        [&](const CatalogSong& s, const auto& best, bool) {
         SongViewEntry e;
         e.song = s;
         e.display_title = s.display_title("en");
@@ -1034,24 +1066,18 @@ std::vector<SongViewEntry> SongSelectService::get_visible_songs(std::string_view
             if (!ov->jacket_path.empty()) e.display_jacket = ov->jacket_path;
         }
 
-        if (history_) {
-            if (auto best = history_->get_best(s.id, score_diff)) {
-                e.best_score = best->best_score;
-                e.best_lamp = best->best_lamp;
-                e.best_grade = best->best_grade;
-                e.play_count = best->play_count;
-            }
+        if (best) {
+            e.best_score = best->best_score;
+            e.best_lamp = best->best_lamp;
+            e.best_grade = best->best_grade;
+            e.play_count = best->play_count;
         }
-
-        const bool is_cleared = static_cast<int32_t>(e.best_lamp) >= static_cast<int32_t>(ClearLamp::EasyClear);
-        if (flt.cleared_only && !is_cleared) continue;
-        if (flt.uncleared_only && is_cleared) continue;
 
         std::string hint;
         e.unlocked = catalog_->evaluate_song_unlocked(s.id, &hint);
         e.lock_hint = std::move(hint);
         out.push_back(std::move(e));
-    }
+    });
 
     if (sk != SongSortKey::Default) {
         std::stable_sort(out.begin(), out.end(), [&](const SongViewEntry& a, const SongViewEntry& b) {
@@ -1102,15 +1128,20 @@ std::vector<PackViewEntry> SongSelectService::get_visible_packs() const {
     if (!catalog_) return out;
 
     const auto packs = catalog_->list_packs();
-    const auto all_vis = get_visible_songs("*", -1);
-    std::unordered_map<std::string, std::pair<size_t, size_t>> counts;
-    for (const auto& s : all_vis) {
-        auto& c = counts[s.song.pack_id];
-        c.first += 1;
-        if (static_cast<int32_t>(s.best_lamp) >= static_cast<int32_t>(ClearLamp::EasyClear)) {
-            c.second += 1;
-        }
+    SongSelectFilter filter;
+    int32_t difficulty;
+    {
+        std::lock_guard lock(state_->mutex);
+        filter = state_->filter;
+        difficulty = state_->cur_difficulty;
     }
+    std::unordered_map<std::string, std::pair<size_t, size_t>> counts;
+    visit_visible_songs(*catalog_, history_, filter, "*", difficulty,
+                        [&](const CatalogSong& song, const auto&, bool cleared) {
+        auto& count = counts[song.pack_id];
+        ++count.first;
+        if (cleared) ++count.second;
+    });
     out.reserve(packs.size());
     for (const auto& p : packs) {
         PackViewEntry pe;
@@ -1127,7 +1158,7 @@ std::vector<PackViewEntry> SongSelectService::get_visible_packs() const {
 bool SongSelectService::set_presentation_text(std::string_view field, std::string_view text) {
     ArkNodeHandle target_root = kInvalidNodeHandle;
     {
-        auto& st = ss_state();
+        auto& st = *state_;
         std::lock_guard lock(st.mutex);
         if (!st.active_scene) return false;
         if (field == "title")       st.pres_title = std::string(text);
@@ -1167,11 +1198,11 @@ std::optional<std::string> SongSelectService::get_presentation_text(std::string_
     std::string cached;
     std::string sid;
     {
-        std::lock_guard lock(ss_state().mutex);
-        if (!ss_state().active_scene) return std::nullopt;
-        sid = ss_state().cur_song_id;
-        if (field == "title") cached = ss_state().pres_title;
-        else if (field == "artist") cached = ss_state().pres_artist;
+        std::lock_guard lock(state_->mutex);
+        if (!state_->active_scene) return std::nullopt;
+        sid = state_->cur_song_id;
+        if (field == "title") cached = state_->pres_title;
+        else if (field == "artist") cached = state_->pres_artist;
         else return std::nullopt;
     }
     if (!cached.empty()) return cached;
@@ -1192,7 +1223,7 @@ std::optional<std::string> SongSelectService::get_presentation_text(std::string_
 bool SongSelectService::set_presentation_jacket(std::string_view path) {
     ArkNodeHandle target_root = kInvalidNodeHandle;
     {
-        auto& st = ss_state();
+        auto& st = *state_;
         std::lock_guard lock(st.mutex);
         if (!st.active_scene) return false;
         st.pres_jacket = std::string(path);
@@ -1212,11 +1243,11 @@ std::string SongSelectService::get_presentation_jacket() const {
     std::string sid;
     int32_t diff = 2;
     {
-        std::lock_guard lock(ss_state().mutex);
-        if (!ss_state().active_scene) return {};
-        cached = ss_state().pres_jacket;
-        sid = ss_state().cur_song_id;
-        diff = ss_state().cur_difficulty;
+        std::lock_guard lock(state_->mutex);
+        if (!state_->active_scene) return {};
+        cached = state_->pres_jacket;
+        sid = state_->cur_song_id;
+        diff = state_->cur_difficulty;
     }
     if (!cached.empty()) return cached;
     if (!sid.empty()) {
@@ -1229,14 +1260,14 @@ std::string SongSelectService::get_presentation_jacket() const {
 }
 
 void SongSelectService::set_song_lookup_override(NativeSongLookupFn fn) {
-    std::lock_guard lock(ss_state().mutex);
-    ss_state().lookup_override = std::move(fn);
+    std::lock_guard lock(state_->mutex);
+    state_->lookup_override = std::move(fn);
 }
 
 void SongSelectService::cache_native_song_ptr(std::string_view song_id, void* song_ptr) {
     if (song_id.empty() || !song_ptr) return;
-    std::lock_guard lock(ss_state().mutex);
-    ss_state().song_ptr_cache[std::string(song_id)] = song_ptr;
+    std::lock_guard lock(state_->mutex);
+    state_->song_ptr_cache[std::string(song_id)] = song_ptr;
 }
 
 void* SongSelectService::resolve_native_song(std::string_view song_id) const {
@@ -1244,9 +1275,9 @@ void* SongSelectService::resolve_native_song(std::string_view song_id) const {
     NativeSongLookupFn override_fn;
     void* cached_ptr = nullptr;
     {
-        std::lock_guard lock(ss_state().mutex);
-        override_fn = ss_state().lookup_override;
-        if (auto it = ss_state().song_ptr_cache.find(std::string(song_id)); it != ss_state().song_ptr_cache.end()) {
+        std::lock_guard lock(state_->mutex);
+        override_fn = state_->lookup_override;
+        if (auto it = state_->song_ptr_cache.find(std::string(song_id)); it != state_->song_ptr_cache.end()) {
             cached_ptr = it->second;
         }
     }
@@ -1266,14 +1297,14 @@ void* SongSelectService::resolve_native_song(std::string_view song_id) const {
     auto gs = make_stack_game_string(owned);
     void* song_ptr = song_db_get_by_id_(song_db, &gs);
     if (song_ptr) {
-        std::lock_guard lock(ss_state().mutex);
-        ss_state().song_ptr_cache[owned] = song_ptr;
+        std::lock_guard lock(state_->mutex);
+        state_->song_ptr_cache[owned] = song_ptr;
     }
     return song_ptr;
 }
 
 bool SongSelectService::select_song(std::string_view song_id, int32_t difficulty, bool play_preview) {
-    auto& st = ss_state();
+    auto& st = *state_;
     void* scene = nullptr;
     {
         std::lock_guard lock(st.mutex);
@@ -1289,7 +1320,7 @@ bool SongSelectService::select_song(std::string_view song_id, int32_t difficulty
 }
 
 bool SongSelectService::set_difficulty(int32_t difficulty) {
-    auto& st = ss_state();
+    auto& st = *state_;
     void* scene = nullptr;
     {
         std::lock_guard lock(st.mutex);
@@ -1316,7 +1347,7 @@ bool SongSelectService::launch_song_with_options(std::string_view song_id,
                                                  int32_t difficulty,
                                                  const PlayLaunchOptions& options,
                                                  std::string* out_error) {
-    auto& st = ss_state();
+    auto& st = *state_;
     void* scene = nullptr;
     RetryLauncherFn fallback_launcher;
     {
@@ -1414,9 +1445,9 @@ bool SongSelectService::retry_last_song(std::string* out_error) {
     PlayLaunchRequest req;
     PlayLaunchOptions opts;
     {
-        std::lock_guard lock(ss_state().mutex);
-        req = ss_state().last_launch;
-        opts = ss_state().last_launch_options;
+        std::lock_guard lock(state_->mutex);
+        req = state_->last_launch;
+        opts = state_->last_launch_options;
     }
     if (req.song_id.empty()) {
         if (out_error) *out_error = "No previous play session to retry";
@@ -1443,8 +1474,8 @@ void SongSelectService::notify_play_result(const PlayResultInfo& result, int32_t
     rec.partner_id = get_partner();
     rec.not_saved = true;
     {
-        std::lock_guard lock(ss_state().mutex);
-        rec.game_mode = ss_state().last_launch.game_mode;
+        std::lock_guard lock(state_->mutex);
+        rec.game_mode = state_->last_launch.game_mode;
     }
     if (catalog_ && !rec.song_id.empty()) {
         if (auto s = catalog_->get_song(rec.song_id)) {
@@ -1464,15 +1495,15 @@ void SongSelectService::notify_play_result(const PlayResultInfo& result, int32_t
             rec.clear_lamp = compute_history_clear_lamp(
                 rec.max_pure, rec.pure, rec.far, rec.lost, rec.hp, gauge_type);
         }
-        std::lock_guard lock(ss_state().mutex);
-        ss_state().fallback_last_run = rec;
+        std::lock_guard lock(state_->mutex);
+        state_->fallback_last_run = rec;
     }
 
     std::vector<PlayResultListener> cbs;
     {
-        std::lock_guard lock(ss_state().mutex);
-        cbs.reserve(ss_state().result_subs.size());
-        for (const auto& s : ss_state().result_subs) {
+        std::lock_guard lock(state_->mutex);
+        cbs.reserve(state_->result_subs.size());
+        for (const auto& s : state_->result_subs) {
             if (s.cb) cbs.push_back(s.cb);
         }
     }
@@ -1498,66 +1529,66 @@ void SongSelectService::notify_play_result(const PlayResultInfo& result, int32_t
 }
 
 PlayLaunchRequest SongSelectService::last_launched_session() const {
-    std::lock_guard lock(ss_state().mutex);
-    return ss_state().last_launch;
+    std::lock_guard lock(state_->mutex);
+    return state_->last_launch;
 }
 
 std::optional<CompletedRunRecord> SongSelectService::last_completed_run() const {
     {
-        std::lock_guard lock(ss_state().mutex);
-        if (ss_state().active_results_scene && ss_state().active_results_snapshot) {
-            return ss_state().active_results_snapshot;
+        std::lock_guard lock(state_->mutex);
+        if (state_->active_results_scene && state_->active_results_snapshot) {
+            return state_->active_results_snapshot;
         }
     }
     if (history_) return history_->last_completed_run();
-    std::lock_guard lock(ss_state().mutex);
-    return ss_state().fallback_last_run;
+    std::lock_guard lock(state_->mutex);
+    return state_->fallback_last_run;
 }
 
 uint64_t SongSelectService::add_selection_listener(std::string mod_id, SelectionChangedListener listener) {
     if (!listener) return 0;
-    std::lock_guard lock(ss_state().mutex);
-    const uint64_t id = ss_state().next_sub_id++;
-    ss_state().sel_subs.push_back({id, std::move(mod_id), std::move(listener)});
+    std::lock_guard lock(state_->mutex);
+    const uint64_t id = state_->next_sub_id++;
+    state_->sel_subs.push_back({id, std::move(mod_id), std::move(listener)});
     return id;
 }
 
 uint64_t SongSelectService::add_before_launch_listener(std::string mod_id, BeforeLaunchListener listener) {
     if (!listener) return 0;
-    std::lock_guard lock(ss_state().mutex);
-    const uint64_t id = ss_state().next_sub_id++;
-    ss_state().launch_subs.push_back({id, std::move(mod_id), std::move(listener)});
+    std::lock_guard lock(state_->mutex);
+    const uint64_t id = state_->next_sub_id++;
+    state_->launch_subs.push_back({id, std::move(mod_id), std::move(listener)});
     return id;
 }
 
 uint64_t SongSelectService::add_result_listener(std::string mod_id, PlayResultListener listener) {
     if (!listener) return 0;
-    std::lock_guard lock(ss_state().mutex);
-    const uint64_t id = ss_state().next_sub_id++;
-    ss_state().result_subs.push_back({id, std::move(mod_id), std::move(listener)});
+    std::lock_guard lock(state_->mutex);
+    const uint64_t id = state_->next_sub_id++;
+    state_->result_subs.push_back({id, std::move(mod_id), std::move(listener)});
     return id;
 }
 
 uint64_t SongSelectService::add_intro_cutscene_listener(std::string mod_id, IntroCutsceneListener listener) {
     if (!listener) return 0;
-    std::lock_guard lock(ss_state().mutex);
-    const uint64_t id = ss_state().next_sub_id++;
-    ss_state().intro_subs.push_back({id, std::move(mod_id), std::move(listener)});
+    std::lock_guard lock(state_->mutex);
+    const uint64_t id = state_->next_sub_id++;
+    state_->intro_subs.push_back({id, std::move(mod_id), std::move(listener)});
     return id;
 }
 
 void SongSelectService::unregister_mod(std::string_view mod_id) {
-    std::lock_guard lock(ss_state().mutex);
+    std::lock_guard lock(state_->mutex);
     auto prune = [&](auto& vec) {
         vec.erase(std::remove_if(vec.begin(), vec.end(),
                                  [&](const auto& s) { return s.mod_id == mod_id; }),
                   vec.end());
     };
-    prune(ss_state().sel_subs);
-    prune(ss_state().launch_subs);
-    prune(ss_state().result_subs);
-    prune(ss_state().intro_subs);
-    prune(ss_state().display_overrides);
+    prune(state_->sel_subs);
+    prune(state_->launch_subs);
+    prune(state_->result_subs);
+    prune(state_->intro_subs);
+    prune(state_->display_overrides);
 }
 
 } // namespace ark::runtime

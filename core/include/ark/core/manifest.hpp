@@ -151,6 +151,7 @@ struct ModManifest {
     std::string source_sha256;  /* Digest of the exact JSON used to construct this manifest. */
     std::string wasm_entry;     /* Optional mod-relative WebAssembly binary */
     uint32_t wasm_memory_limit_mib = 16;
+    uint32_t lua_memory_limit_mib = 16;
     std::string entry_script;   /* Optional Lua (or legacy native) entrypoint inside mod folder */
     std::string native_entry;   /* Optional native .so/.dll/.dylib entrypoint (enables hybrid native+Lua mods) */
     std::string asset_root;     /* Optional VFS overlay subfolder */

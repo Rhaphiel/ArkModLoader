@@ -1,5 +1,6 @@
 #include "ui_service/scene_lifecycle_service.hpp"
 
+#include "ark/core/callback_route.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -32,6 +33,8 @@ struct HookedSceneEntry {
     bool has_cleanup_hook = false;
 };
 
+} // namespace
+
 struct SceneLifecycleState {
     std::atomic<IUiBridgePort*> bridge{nullptr};
     std::atomic<ITweenPort*> tweens{nullptr};
@@ -55,13 +58,13 @@ struct SceneLifecycleState {
     uint64_t next_sub_id = 1;
 };
 
-SceneLifecycleState& state() {
-    static SceneLifecycleState s;
-    return s;
-}
+namespace {
 
-ArkNodeHandle get_or_register_root(void* self, std::string_view scene_name, bool initialized = false) {
-    auto& st = state();
+// Only the native callback route is process-wide. Subscriptions and cached
+// values belong to the service, even before installation and after teardown.
+core::CallbackRoute<SceneLifecycleState> active_route;
+
+ArkNodeHandle get_or_register_root(SceneLifecycleState& st, void* self, std::string_view scene_name, bool initialized = false) {
     auto* br = st.bridge.load(std::memory_order_acquire);
     if (!br) return kInvalidNodeHandle;
 
@@ -83,7 +86,9 @@ ArkNodeHandle get_or_register_root(void* self, std::string_view scene_name, bool
 
 bool hooked_scene_init(void* self) {
     if (!self) return false;
-    auto& st = state();
+    auto route = active_route.acquire();
+    if (!route) return false;
+    auto& st = *route;
 
     void** vptr = core::ShadowVTableManager::canonical_vtable(self);
     InitFn orig = nullptr;
@@ -120,7 +125,7 @@ bool hooked_scene_init(void* self) {
     ui_set_current_init_scene(prev_init);
     if (!ok) return false;
 
-    const ArkNodeHandle root = get_or_register_root(self, scene_name, true);
+    const ArkNodeHandle root = get_or_register_root(st, self, scene_name, true);
     for (const auto& cb : listeners) {
         cb(scene_name, root);
     }
@@ -129,7 +134,9 @@ bool hooked_scene_init(void* self) {
 
 void hooked_scene_on_enter(void* self) {
     if (!self) return;
-    auto& st = state();
+    auto route = active_route.acquire();
+    if (!route) return;
+    auto& st = *route;
 
     void** vptr = core::ShadowVTableManager::canonical_vtable(self);
     LifecycleFn orig = nullptr;
@@ -151,7 +158,7 @@ void hooked_scene_on_enter(void* self) {
 
     if (orig) orig(self);
 
-    const ArkNodeHandle root = get_or_register_root(self, scene_name);
+    const ArkNodeHandle root = get_or_register_root(st, self, scene_name);
     for (const auto& cb : listeners) {
         cb(scene_name, root);
     }
@@ -159,7 +166,9 @@ void hooked_scene_on_enter(void* self) {
 
 void hooked_scene_on_exit(void* self) {
     if (!self) return;
-    auto& st = state();
+    auto route = active_route.acquire();
+    if (!route) return;
+    auto& st = *route;
 
     void** vptr = core::ShadowVTableManager::canonical_vtable(self);
     LifecycleFn orig = nullptr;
@@ -206,7 +215,9 @@ void hooked_scene_on_exit(void* self) {
 
 void hooked_scene_cleanup(void* self) {
     if (!self) return;
-    auto& st = state();
+    auto route = active_route.acquire();
+    if (!route) return;
+    auto& st = *route;
 
     void** vptr = core::ShadowVTableManager::canonical_vtable(self);
     LifecycleFn orig = nullptr;
@@ -239,10 +250,9 @@ SceneLifecycleService::SceneLifecycleService(const core::RttiResolver& resolver,
                                              IUiBridgePort& bridge,
                                              ITweenPort& tweens,
                                              core::ILogger* logger)
-    : resolver_(resolver), hook_registry_(hook_registry), bridge_(bridge), tweens_(tweens), logger_(logger) {
+    : state_(std::make_shared<SceneLifecycleState>()),
+      resolver_(resolver), hook_registry_(hook_registry), bridge_(bridge), tweens_(tweens), logger_(logger) {
     bindings_.set_from_image(resolver_.image());
-    state().bridge.store(&bridge_, std::memory_order_release);
-    state().tweens.store(&tweens_, std::memory_order_release);
 }
 
 SceneLifecycleService::~SceneLifecycleService() {
@@ -306,7 +316,12 @@ bool SceneLifecycleService::install_scene_vtable(std::string scene_name,
     }
     if (!hook_registry_.is_vtable_hooking_available()) return false;
 
-    auto& st = state();
+    auto& st = *state_;
+    if (!active_route.claim(state_)) {
+        return false;
+    }
+    state_->bridge.store(&bridge_, std::memory_order_release);
+    state_->tweens.store(&tweens_, std::memory_order_release);
     // Pre-populate fallback function pointers BEFORE patching VTable slots to eliminate
     // any concurrent call race window where a detour observes a missing vptr_map entry.
     void* orig_init_ptr = vtable_base[cn.init_slot];
@@ -341,6 +356,7 @@ bool SceneLifecycleService::install_scene_vtable(std::string scene_name,
             &enter_res)) {
         std::lock_guard lock(st.mutex);
         st.vptr_map.erase(vtable_base);
+        if (st.vptr_map.empty()) active_route.release(state_);
         return false;
     }
 
@@ -354,6 +370,7 @@ bool SceneLifecycleService::install_scene_vtable(std::string scene_name,
         hook_registry_.unhook(enter_res.handle, kHookOwner);
         std::lock_guard lock(st.mutex);
         st.vptr_map.erase(vtable_base);
+        if (st.vptr_map.empty()) active_route.release(state_);
         return false;
     }
 
@@ -405,7 +422,8 @@ void SceneLifecycleService::uninstall() {
     }
     handles_.clear();
 
-    auto& st = state();
+    active_route.release(state_);
+    auto& st = *state_;
     st.bridge.store(nullptr, std::memory_order_release);
     st.tweens.store(nullptr, std::memory_order_release);
     std::lock_guard lock(st.mutex);
@@ -418,7 +436,7 @@ void SceneLifecycleService::uninstall() {
 }
 
 uint64_t SceneLifecycleService::add_pre_init_listener(ScenePreInitListener cb) {
-    auto& st = state();
+    auto& st = *state_;
     std::lock_guard lock(st.mutex);
     const uint64_t id = st.next_sub_id++;
     st.pre_init_subs.push_back({id, std::move(cb)});
@@ -426,14 +444,14 @@ uint64_t SceneLifecycleService::add_pre_init_listener(ScenePreInitListener cb) {
 }
 
 bool SceneLifecycleService::is_scene_initialized(void* scene) const {
-    auto& st = state();
+    auto& st = *state_;
     std::lock_guard lock(st.mutex);
     const auto it = st.active_roots.find(scene);
     return it != st.active_roots.end() && it->second.initialized;
 }
 
 uint64_t SceneLifecycleService::add_init_listener(SceneInitListener cb) {
-    auto& st = state();
+    auto& st = *state_;
     std::lock_guard lock(st.mutex);
     const uint64_t id = st.next_sub_id++;
     st.init_subs.push_back({id, std::move(cb)});
@@ -441,7 +459,7 @@ uint64_t SceneLifecycleService::add_init_listener(SceneInitListener cb) {
 }
 
 uint64_t SceneLifecycleService::add_enter_listener(SceneEnterListener cb) {
-    auto& st = state();
+    auto& st = *state_;
     std::lock_guard lock(st.mutex);
     const uint64_t id = st.next_sub_id++;
     st.enter_subs.push_back({id, std::move(cb)});
@@ -449,7 +467,7 @@ uint64_t SceneLifecycleService::add_enter_listener(SceneEnterListener cb) {
 }
 
 uint64_t SceneLifecycleService::add_exit_listener(SceneExitListener cb) {
-    auto& st = state();
+    auto& st = *state_;
     std::lock_guard lock(st.mutex);
     const uint64_t id = st.next_sub_id++;
     st.exit_subs.push_back({id, std::move(cb)});
@@ -457,7 +475,7 @@ uint64_t SceneLifecycleService::add_exit_listener(SceneExitListener cb) {
 }
 
 void SceneLifecycleService::remove_listener(uint64_t id) {
-    auto& st = state();
+    auto& st = *state_;
     std::lock_guard lock(st.mutex);
     st.pre_init_subs.erase(
         std::remove_if(st.pre_init_subs.begin(), st.pre_init_subs.end(),
@@ -478,8 +496,8 @@ void SceneLifecycleService::remove_listener(uint64_t id) {
 }
 
 size_t SceneLifecycleService::hooked_scene_count() const {
-    std::lock_guard lock(state().mutex);
-    return state().vptr_map.size();
+    std::lock_guard lock(state_->mutex);
+    return state_->vptr_map.size();
 }
 
 void* SceneLifecycleService::current_init_scene() noexcept {
@@ -574,8 +592,8 @@ ArkNodeHandle SceneLifecycleService::create_and_present_custom_scene(std::string
 
         const ArkNodeHandle root = bridge_.register_scene_root(scene_ptr, scene_id);
         {
-            std::lock_guard lock(state().mutex);
-            state().active_roots.insert_or_assign(scene_ptr, SceneLifecycleState::SceneRoot{root, true});
+            std::lock_guard lock(state_->mutex);
+            state_->active_roots.insert_or_assign(scene_ptr, SceneLifecycleState::SceneRoot{root, true});
         }
 
         if (push_mode) {
@@ -592,8 +610,8 @@ ArkNodeHandle SceneLifecycleService::create_and_present_custom_scene(std::string
     scene_ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(0x4B530000ull + (seq << 8)));
     const ArkNodeHandle root = bridge_.register_scene_root(scene_ptr, scene_id);
     {
-        std::lock_guard lock(state().mutex);
-        state().active_roots.insert_or_assign(scene_ptr, SceneLifecycleState::SceneRoot{root, true});
+        std::lock_guard lock(state_->mutex);
+        state_->active_roots.insert_or_assign(scene_ptr, SceneLifecycleState::SceneRoot{root, true});
     }
     if (out_native_scene) *out_native_scene = scene_ptr;
     return root;
@@ -607,9 +625,9 @@ bool SceneLifecycleService::dismiss_custom_scene(ArkNodeHandle root, bool was_pu
     tweens_.cancel_for_scene(scene_ptr);
     std::vector<SceneExitListener> exit_cbs;
     {
-        std::lock_guard lock(state().mutex);
-        state().active_roots.erase(scene_ptr);
-        for (const auto& s : state().exit_subs) exit_cbs.push_back(s.cb);
+        std::lock_guard lock(state_->mutex);
+        state_->active_roots.erase(scene_ptr);
+        for (const auto& s : state_->exit_subs) exit_cbs.push_back(s.cb);
     }
     for (const auto& cb : exit_cbs) {
         if (cb) cb("CustomScene", root);

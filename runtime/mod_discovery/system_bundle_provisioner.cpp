@@ -37,6 +37,7 @@ bool HotReloadManager::load_script_entries(const core::ModManifest& mod, std::st
     b_.script_engine->set_mod_capabilities(mod.id, mod.capabilities);
     b_.script_engine->set_mod_capability_ids(mod.id, mod.effective_capability_ids());
     b_.script_engine->set_mod_experimental_apis(mod.id, mod.allows_experimental_apis());
+    b_.script_engine->set_mod_memory_limit(mod.id, mod.lua_memory_limit_mib);
     if (mod.id == kBuiltinModManagerId && b_.embedded_manager && b_.load_embedded_manager) {
         return b_.load_embedded_manager(mod.priority, error);
     }

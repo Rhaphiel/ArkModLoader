@@ -33,6 +33,7 @@ public:
 
     void shutdown() override {
         subs_.clear();
+        if (platform_bridge_) platform_bridge_->shutdown();
     }
 
     std::vector<std::string> provided_capabilities() const override {

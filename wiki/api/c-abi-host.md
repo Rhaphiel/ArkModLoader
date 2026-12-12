@@ -1,6 +1,6 @@
-# C-ABI v2.1：宿主内核接口表 (12 表)
+# C-ABI v2.2：宿主内核接口表 (12 表)
 
-> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，部分接口仍在完善中）。本页包含 **12 张接口表 / 111 个 C 方法**。
+> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，部分接口仍在完善中）。本页包含 **12 张接口表 / 115 个 C 方法**。
 
 ArkModLoader 核心层导出的 12 张接口表：包含 18 个引导方法的 `ArkHostAPI`，以及通过 ModBus 按需获取的 Shadow VTable（v1.1 含 `canonical_vtable_of`）、同步 Dispatch、Event v2、VFS、生命周期、原生挂钩、绑定档案、只读绑定与桥接元数据、原生-Lua 桥接、宿主统一 JSON 解析器（`ark:json`）与字符串能力表。
 
@@ -8,12 +8,12 @@ ArkModLoader 核心层导出的 12 张接口表：包含 18 个引导方法的 `
 
 | 接口表 | 头文件 (`sdk/c_api/`) | ModBus ID | 版本 | 方法数 |
 | :--- | :--- | :--- | :---: | :---: |
-| [`ArkShadowVTableAPI`](#arkshadowvtableapi) | `ark_api.h` | `ark:shadow_vtable` | `1.1` | 4 |
-| [`ArkHostAPI`](#arkhostapi) | `ark_api.h` | core (`ark_get_host_api`) | `2.1` | 18 |
+| [`ArkShadowVTableAPI`](#arkshadowvtableapi) | `ark_api.h` | `ark:shadow_vtable` | `1.2` | 6 |
+| [`ArkHostAPI`](#arkhostapi) | `ark_api.h` | core (`ark_get_host_api`) | `2.2` | 18 |
 | [`ArkDispatchAPI`](#arkdispatchapi) | `ark_api.h` | `ark:dispatch` | `1.0` | 3 |
 | [`ArkEventV2API`](#arkeventv2api) | `ark_api.h` | `ark:event_v2` | `1.0` | 3 |
 | [`ArkHostVfsAPI`](#arkhostvfsapi) | `ark_host_vfs_api.h` | `ark:vfs` | `1.2` | 11 |
-| [`ArkHostLifecycleAPI`](#arkhostlifecycleapi) | `ark_host_lifecycle_api.h` | `ark:lifecycle` | `1.0` | 7 |
+| [`ArkHostLifecycleAPI`](#arkhostlifecycleapi) | `ark_host_lifecycle_api.h` | `ark:lifecycle` | `1.1` | 9 |
 | [`ArkHostHookAPI`](#arkhosthookapi) | `ark_host_hook_api.h` | `ark:hook` | `1.1` | 16 |
 | [`ArkHostBindingAPI`](#arkhostbindingapi) | `ark_host_binding_api.h` | `ark:binding` | `1.1` | 8 |
 | [`ArkHostBindingMetaAPI`](#arkhostbindingmetaapi) | `ark_host_binding_meta_api.h` | `ark:binding_meta` | `1.0` | 2 |
@@ -26,11 +26,11 @@ ArkModLoader 核心层导出的 12 张接口表：包含 18 个引导方法的 `
 ## `ArkShadowVTableAPI`
 
 - **头文件**：`sdk/c_api/ark_api.h`
-- **版本**：`v1.1`
+- **版本**：`v1.2`
 - **说明**：Core Kernel Host API, Mod Lifecycle, VFS, Registry, Hooks & Event Bus
 - **ModBus 发现**：`host->import_mod_api("ark", "shadow_vtable", min_ver, &exp)`
 
-### 方法列表（4 项）
+### 方法列表（6 项）
 
 | 方法名 | 返回类型 | 参数列表 | 对应 Lua API |
 | :--- | :--- | :--- | :--- |
@@ -38,13 +38,15 @@ ArkModLoader 核心层导出的 12 张接口表：包含 18 个引导方法的 `
 | `hook_class_vslot` | `uint64_t` | `const ArkModContext* ctx, uint64_t node, const char* class_name, const char* slot_name, int32_t priority, ArkVCallCallback callback, void* user_data` | - |
 | `unhook` | `bool` | `const ArkModContext* ctx, uint64_t handle` | - |
 | `canonical_vtable_of` | `uintptr_t` | `const void* instance` | - |
+| `hook_instance_vslot_around` | `uint64_t` | `const ArkModContext* ctx, uint64_t node, const char* class_name, const char* slot_name, int32_t priority, ArkVCallAroundCallback callback, void* user_data` | - |
+| `hook_class_vslot_around` | `uint64_t` | `const ArkModContext* ctx, uint64_t node, const char* class_name, const char* slot_name, int32_t priority, ArkVCallAroundCallback callback, void* user_data` | - |
 
 ---
 
 ## `ArkHostAPI`
 
 - **头文件**：`sdk/c_api/ark_api.h`
-- **版本**：`v2.1`
+- **版本**：`v2.2`
 - **说明**：Core Kernel Host API, Mod Lifecycle, VFS, Registry, Hooks & Event Bus
 - **获取方式**：`ark_mod_init(const ArkHostAPI* host, ...)` 入参，或导出符号 `ark_get_host_api()`
 
@@ -474,11 +476,11 @@ typedef struct ArkNativeLuaHookPayloadSpec {
 | 宏名 | 值 |
 | :--- | :--- |
 | `ARK_API_VERSION_MAJOR` | `2u` |
-| `ARK_API_VERSION_MINOR` | `1u` |
+| `ARK_API_VERSION_MINOR` | `2u` |
 | `ARK_API_VERSION_MAJOR_OF` | `(((uint32_t)(packed)) >> 16)` |
 | `ARK_API_VERSION_MINOR_OF` | `((uint32_t)(packed) & 0xFFFFu)` |
 | `ARK_API_VERSION_PACKED` | `ARK_API_MAKE_VERSION(ARK_API_VERSION_MAJOR, ARK_API_VERSION_MINOR)` |
-| `ARK_SHADOW_VTABLE_API_VERSION` | `0x00010001u` |
+| `ARK_SHADOW_VTABLE_API_VERSION` | `0x00010002u` |
 | `ARK_EVENT_TOPIC_SANDBOX_CHANGED` | `"ark.sandbox_changed"` |
 | `ARK_EVENT_TAG_SANDBOX_CHANGED` | `0x41534258u` |
 | `ARK_EVENT_TOPIC_MOD_UNLOADED` | `"ark.mod_unloaded"` |
@@ -549,11 +551,11 @@ typedef struct ArkVfsRewriteRuleSpec {
 ## `ArkHostLifecycleAPI`
 
 - **头文件**：`sdk/c_api/ark_host_lifecycle_api.h`
-- **版本**：`v1.0`
+- **版本**：`v1.1`
 - **说明**：Layered Host Scene & Frame Lifecycle Subscription Service (ark:lifecycle)
 - **ModBus 发现**：`host->import_mod_api("ark", "lifecycle", min_ver, &exp)`
 
-### 方法列表（7 项）
+### 方法列表（9 项）
 
 | 方法名 | 返回类型 | 参数列表 | 对应 Lua API |
 | :--- | :--- | :--- | :--- |
@@ -564,6 +566,8 @@ typedef struct ArkVfsRewriteRuleSpec {
 | `is_scene_handle_valid` | `bool` | `ArkSceneHandle handle` | - |
 | `subscribe_frame_tick` | `uint64_t` | `const ArkModContext* ctx, ArkFrameTickCallback cb, void* user_data` | `ark.events.on_frame` |
 | `unsubscribe_frame_tick` | `void` | `const ArkModContext* ctx, uint64_t handle` | - |
+| `subscribe_scene_init` | `uint64_t` | `const ArkModContext* ctx, ArkSceneCallback cb, void* user_data` | `ark.events.on_scene_init` |
+| `unsubscribe_scene_init` | `void` | `const ArkModContext* ctx, uint64_t handle` | - |
 
 ### `ark_host_lifecycle_api.h` 关键常量宏
 
@@ -571,7 +575,7 @@ typedef struct ArkVfsRewriteRuleSpec {
 | :--- | :--- |
 | `ARK_HOST_LIFECYCLE_API_MOD_ID` | `"ark"` |
 | `ARK_HOST_LIFECYCLE_API_NAME` | `"lifecycle"` |
-| `ARK_HOST_LIFECYCLE_API_VERSION` | `0x00010000u` |
+| `ARK_HOST_LIFECYCLE_API_VERSION` | `0x00010001u` |
 
 ---
 
@@ -673,6 +677,9 @@ typedef struct ArkVfsRewriteRuleSpec {
 - **版本**：`v1.0`
 - **说明**：Layered Host Native-to-Lua Marshalling Bridge Service (ark:lua_bridge)
 - **ModBus 发现**：`host->import_mod_api("ark", "lua_bridge", min_ver, &exp)`
+
+Since 2.3.0, register_lua_scene_role and unregister_lua_scene_role
+always return false. Both slots remain for binary compatibility.
 
 ### 方法列表（19 项）
 

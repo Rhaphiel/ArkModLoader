@@ -94,6 +94,7 @@ public:
     [[nodiscard]] virtual std::vector<UiTreeDumpEntry> dump_tree(ArkNodeHandle root, int max_depth = 8) const = 0;
     virtual bool set_node_id_raw(void* cocos_node, void* owner_scene, std::string_view node_id) = 0;
     virtual bool set_node_id(ArkNodeHandle handle, std::string_view node_id) = 0;
+    virtual ArkNodeHandle draw_inspector_highlight(ArkNodeHandle root, const NodeBounds& bounds) = 0;
     [[nodiscard]] virtual std::string get_node_id(ArkNodeHandle handle) const = 0;
     [[nodiscard]] virtual ArkNodeHandle get_by_id(std::string_view node_id,
                                                   ArkNodeHandle root = kInvalidNodeHandle) const = 0;

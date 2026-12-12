@@ -55,5 +55,6 @@ docs/*_CODE_REVIEW*.md
 *.id2
 __pycache__/
 *.pyc
+*.egg-info/
 .DS_Store
 Thumbs.db
