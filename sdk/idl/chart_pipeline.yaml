@@ -344,6 +344,15 @@ lua:
           auto_gate: false
           c_equiv: ArkChartPipelineAPI.is_ready
         - name: status
+          bind:
+            service: ChartCompilationService
+            method: status
+            missing_record_fields:
+              - [bool, installed, false]
+            result: record
+            fields:
+              - [extend_encoder, encode_chart_pipeline_status, self]
+              - [service_bool, sky_ranges_ready, can_change_sky]
           c_fn: lua_chart_pipeline_status
           capability: ARK_CAP_CUSTOM_CHART
           tier: offline
@@ -438,6 +447,24 @@ lua:
           stability: experimental
           auto_gate: false
         - name: on_aff_preprocess
+          bind:
+            service: ChartCompilationService
+            method: register_aff_preprocess
+            args:
+              - [owner]
+              - [i32, 2, 0]
+              - - lua_cb
+                - 1
+                - owner: owner
+                  error_label: "chart_pipeline.on_aff_preprocess error"
+                  notify_error: false
+                  params:
+                    - ["std::string_view", aff_text, string]
+                  ret:
+                    kind: opt_nonempty_string
+            read_order: [2, 1, 3]
+            before_service: 1
+            result: integer
           c_fn: lua_chart_pipeline_on_aff_preprocess
           capability: ARK_CAP_CUSTOM_CHART
           tier: offline

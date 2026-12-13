@@ -56,6 +56,39 @@ HostStringPtrPair::~HostStringPtrPair() {
     GameStdStringBridge::destroy(&key);
 }
 
+size_t CatalogTreeAdapter::position_pack(std::span<void*> order, size_t index,
+                                         std::string_view after, std::string_view before,
+                                         const ResolvedBindings& bindings) {
+    if (index >= order.size()) return index;
+    size_t left = order.size();
+    size_t right = order.size();
+    if (!after.empty() || !before.empty()) {
+        for (size_t i = 0; i < order.size(); ++i) {
+            if (i == index) continue;
+            const auto id = PackView(order[i], bindings).id_view();
+            if (!id) continue;
+            if (!after.empty() && *id == after) left = i;
+            if (!before.empty() && *id == before) right = i;
+        }
+    }
+
+    // A missing anchor can occur during incremental loading. Keep the current
+    // order if neither anchor exists or their relative order is contradictory.
+    size_t dest = index;
+    if (left < right) {
+        dest = index < left ? left : left + 1;
+    } else if (left == order.size() && right < order.size()) {
+        dest = index < right ? right - 1 : right;
+    }
+    auto first = order.begin();
+    if (dest < index) std::rotate(first + dest, first + index, first + index + 1);
+    if (dest > index) std::rotate(first + index, first + index + 1, first + dest + 1);
+    for (size_t i = 0; i < order.size(); ++i) {
+        PackView(order[i], bindings).set_ordinal(static_cast<uint32_t>(i + 1));
+    }
+    return dest;
+}
+
 bool CatalogTreeAdapter::read_host_string(const void* raw, std::string* out) {
     if (!raw || !out) return false;
     const auto* gs = reinterpret_cast<const GameStdString*>(raw);

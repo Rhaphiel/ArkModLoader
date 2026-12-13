@@ -1,6 +1,6 @@
 # C-ABI v2.2：运行时服务接口表 (11 表)
 
-> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，部分接口仍在完善中）。本页包含 **11 张接口表 / 311 个 C 方法**。
+> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，部分接口仍在完善中）。本页包含 **11 张接口表 / 314 个 C 方法**。
 
 ArkModLoader 模块化运行时宿主通过 ModBus 导出的 11 张领域服务接口表，涵盖玩法遥测、3D 几何、谱面管线、曲库、输入管线、UI 树、图形媒体、平台桥接、本地化/主题、综合运行时服务与沙箱网络。
 
@@ -17,7 +17,7 @@ ArkModLoader 模块化运行时宿主通过 ModBus 导出的 11 张领域服务�
 | [`ArkGraphicsMediaAPI`](#arkgraphicsmediaapi) | `ark_graphics_media_api.h` | `ark:graphics_media` | `1.1` | 25 |
 | [`ArkPlatformBridgeAPI`](#arkplatformbridgeapi) | `ark_platform_bridge_api.h` | `ark:platform_bridge` | `1.4` | 25 |
 | [`ArkI18nThemeAPI`](#arki18nthemeapi) | `ark_i18n_theme_api.h` | `ark:i18n_theme` | `1.0` | 11 |
-| [`ArkRuntimeServicesAPI`](#arkruntimeservicesapi) | `ark_runtime_services_api.h` | `ark:runtime_services` | `1.7` | 57 |
+| [`ArkRuntimeServicesAPI`](#arkruntimeservicesapi) | `ark_runtime_services_api.h` | `ark:runtime_services` | `1.8` | 60 |
 | [`ArkNetAPI`](#arknetapi) | `ark_net_api.h` | `ark:net` | `1.0` | 12 |
 
 ---
@@ -1480,11 +1480,11 @@ typedef struct ArkSafeAreaInsets {
 ## `ArkRuntimeServicesAPI`
 
 - **头文件**：`sdk/c_api/ark_runtime_services_api.h`
-- **版本**：`v1.7`
+- **版本**：`v1.8`
 - **说明**：Kernel Storage, Descriptor Registry, Hook Arbitration, Settings, Catalog, Audio & Game String Services
 - **ModBus 发现**：`host->import_mod_api("ark", "runtime_services", min_ver, &exp)`
 
-### 方法列表（57 项）
+### 方法列表（60 项）
 
 | 方法名 | 返回类型 | 参数列表 | 对应 Lua API |
 | :--- | :--- | :--- | :--- |
@@ -1545,6 +1545,9 @@ typedef struct ArkSafeAreaInsets {
 | `settings_ui_close` | `bool` | `void` | - |
 | `pause_add_timeline_button` | `uint64_t` | `const char* mod_id, const char* item_id, const char* title, ArkPauseTimelineQueryFn query, ArkPauseTimelineSeekFn seek, void* user_data` | - |
 | `pause_remove_timeline_button` | `bool` | `const char* mod_id, uint64_t handle` | - |
+| `settings_mod_get_option` | `bool` | `const char* mod_id, const char* item_id, int32_t* out_option` | - |
+| `settings_mod_get_float` | `bool` | `const char* mod_id, const char* item_id, float* out_value` | - |
+| `settings_mod_set_option` | `bool` | `const char* mod_id, const char* item_id, int32_t option_index` | - |
 
 ### `ark_runtime_services_api.h` 结构体定义（4 项）
 
@@ -1612,7 +1615,7 @@ typedef struct ArkCrashStatusSnapshot {
 | :--- | :--- |
 | `ARK_RUNTIME_SERVICES_API_MOD_ID` | `"ark"` |
 | `ARK_RUNTIME_SERVICES_API_NAME` | `"runtime_services"` |
-| `ARK_RUNTIME_SERVICES_API_VERSION` | `0x00010007u` |
+| `ARK_RUNTIME_SERVICES_API_VERSION` | `0x00010008u` |
 
 ---
 

@@ -62,6 +62,8 @@
 #include "sandbox_service/online_sync_isolator.hpp"
 #include "script_host/lua_script_host.hpp"
 #include "support/test_lua_host.hpp"
+#include "support/test_files.hpp"
+#include "support/test_runtime_config.hpp"
 #include "storage_service/mod_storage_service.hpp"
 #include "ui_service/cocos_bridge.hpp"
 #include "ui_service/native_menu_service.hpp"
@@ -74,38 +76,14 @@ namespace ark::tests {
 
 namespace {
 
-class AuditTempStorage final : public core::IStorageProvider {
-public:
-    explicit AuditTempStorage(std::filesystem::path root) : root_(std::move(root)) {}
-    std::string mods_root_dir() const override { return (root_ / "mods").generic_string(); }
-    std::string cache_dir() const override { return (root_ / "cache").generic_string(); }
-    std::string logs_dir() const override { return (root_ / "logs").generic_string(); }
-    bool file_exists(std::string_view p) const override {
-        std::error_code ec;
-        return std::filesystem::is_regular_file(std::filesystem::path(p), ec);
-    }
-
-private:
-    std::filesystem::path root_;
-};
-
 runtime::RuntimeHostConfig make_audit_runtime_cfg(
     const std::filesystem::path& tmp_root,
     std::unique_ptr<core::IBinaryImage> img = nullptr) {
-    runtime::RuntimeHostConfig cfg;
-    runtime::configure_first_party_extensions(cfg);
-    cfg.open_first_party_extension = make_test_first_party_dso_opener();
-    cfg.platform = "host-test";
-    cfg.base_files_dir = tmp_root.generic_string();
-    cfg.auto_provision_builtin_manager = false;
-    cfg.image = img ? std::move(img) : std::make_unique<DummyBinaryImage>();
-    cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
-    cfg.logger = std::make_unique<ConsoleLogger>();
-    cfg.storage = std::make_unique<AuditTempStorage>(tmp_root);
-    cfg.create_node_ops = [](const core::IBinaryImage&, core::ILogger*, const core::RttiResolver*) {
-        return std::make_unique<MockNodeOps>();
-    };
-    return cfg;
+    return make_test_runtime_config(tmp_root, {
+        .with_extensions = true,
+        .open_extension_dsos = true,
+        .image = std::move(img),
+    });
 }
 
 bool is_early_arm64_terminator(uint32_t insn) noexcept {
@@ -490,7 +468,15 @@ void test_tier2_hot_reload_zero_leak_audit() {
 //  - PlatformBridge Lua namespace & path confinement
 //  - StoryService skip_segment + persisted list_vars merge
 // -----------------------------------------------------------------------------
-void test_tier2_negative_abi_and_sandbox_contracts() {
+namespace {
+std::string resolve_audit_repo_file(const std::string& rel) {
+    if (std::filesystem::exists(rel)) return rel;
+    const std::string up = "../" + rel;
+    return std::filesystem::exists(up) ? up : rel;
+}
+} // namespace
+
+void test_tier2_negative_abi_and_service_guards() {
     using namespace ark::bindings;
     using namespace ark::core;
     using namespace ark::runtime;
@@ -595,14 +581,44 @@ void test_tier2_negative_abi_and_sandbox_contracts() {
         ARK_CHECK(iso.is_force_not_saved());
     }
 
-    // 7. Standalone ark_partners_ext skips ticks after exit & honors offline sandbox
+    // 7. PlatformBridge Lua namespace isolation & path confinement
     {
-        namespace fs = std::filesystem;
-        const fs::path tmp = fs::temp_directory_path() / "ark_tier2_partner_tick_audit";
+        files::ScopedTempDir tmp_root("ark_tier2_platform_audit");
         std::error_code ec;
-        fs::remove_all(tmp, ec);
-        fs::create_directories(tmp, ec);
+        const std::filesystem::path store_root = tmp_root / "store";
+        const std::filesystem::path staging_root = tmp_root / "staging";
+        std::filesystem::create_directories(store_root, ec);
+        std::filesystem::create_directories(staging_root / "tmp_1", ec);
 
+        PlatformBridgeService pb(store_root.string(), staging_root.string());
+        ark::tests::TestLuaBindings b;
+        b.platform_bridge = &pb;
+        ark::tests::TestLuaHost lua(b);
+        lua.set_mod_capabilities("mod.a", ARK_CAP_FILE_IMPORT);
+        std::string err;
+        ARK_CHECK(lua.execute_script("mod.a", 10, R"(
+            local list, e1 = ark.platform.store_list("mod.b")
+            assert(list == nil and e1 ~= nil, "expected cross-namespace store_list rejection")
+            local ok, e2 = ark.platform.store_delete("mod.b", "item1")
+            assert(ok == false and e2 ~= nil, "expected cross-namespace store_delete rejection")
+            local zok, e3 = ark.platform.extract_zip_secure("/etc/passwd", "/tmp/escape_dir")
+            assert(zok == false and e3 ~= nil, "expected extract_zip_secure path escape rejection")
+            local h, e4 = ark.platform.sha256_file("/etc/passwd")
+            assert(h == nil and e4 ~= nil, "expected sha256_file path escape rejection")
+            local own = ark.platform.store_list("mod.a")
+            assert(type(own) == "table", "expected own namespace store_list success")
+        )", &err));
+    }
+}
+
+void test_tier2_extension_sandbox_and_boot_ordering() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+
+    // 1. Standalone ark_partners_ext skips ticks after exit & honors offline sandbox
+    {
+        files::ScopedTempDir tmp("ark_tier2_partner_tick_audit");
         RuntimeHost host;
         ARK_CHECK(host.start(make_audit_runtime_cfg(tmp)).error.empty());
         ArkModApiExport exp{};
@@ -635,54 +651,15 @@ void test_tier2_negative_abi_and_sandbox_contracts() {
         host.module_registry().events().publish(SceneExitEvent{
             RuntimeSceneEvent{"GameScene", nullptr, kInvalidNodeHandle, true}});
         host.module_registry().notify_frame_tick(0.5f);
-        ARK_CHECK(ticks == 1); // no tick after exit
-
+        ARK_CHECK(ticks == 1);
         host.shutdown();
-        fs::remove_all(tmp, ec);
     }
 
-    // 8. PlatformBridge Lua namespace isolation & path confinement
+    // 2. Standalone ark_story_ext skip_segment hook + persisted list_vars merge
     {
-        namespace fs = std::filesystem;
-        const fs::path tmp_root = fs::temp_directory_path() / "ark_tier2_platform_audit";
+        files::ScopedTempDir tmp_dir("ark_tier2_story_audit");
         std::error_code ec;
-        fs::remove_all(tmp_root, ec);
-        const fs::path store_root = tmp_root / "store";
-        const fs::path staging_root = tmp_root / "staging";
-        fs::create_directories(store_root, ec);
-        fs::create_directories(staging_root / "tmp_1", ec);
-
-        PlatformBridgeService pb(store_root.string(), staging_root.string());
-        ark::tests::TestLuaBindings b;
-        b.platform_bridge = &pb;
-        ark::tests::TestLuaHost lua(b);
-        lua.set_mod_capabilities("mod.a", ARK_CAP_FILE_IMPORT);
-        std::string err;
-        // Cross-namespace access must be rejected!
-        ARK_CHECK(lua.execute_script("mod.a", 10, R"(
-            local list, e1 = ark.platform.store_list("mod.b")
-            assert(list == nil and e1 ~= nil, "expected cross-namespace store_list rejection")
-            local ok, e2 = ark.platform.store_delete("mod.b", "item1")
-            assert(ok == false and e2 ~= nil, "expected cross-namespace store_delete rejection")
-            local zok, e3 = ark.platform.extract_zip_secure("/etc/passwd", "/tmp/escape_dir")
-            assert(zok == false and e3 ~= nil, "expected extract_zip_secure path escape rejection")
-            local h, e4 = ark.platform.sha256_file("/etc/passwd")
-            assert(h == nil and e4 ~= nil, "expected sha256_file path escape rejection")
-            -- Own namespace must succeed!
-            local own = ark.platform.store_list("mod.a")
-            assert(type(own) == "table", "expected own namespace store_list success")
-        )", &err));
-        fs::remove_all(tmp_root, ec);
-    }
-
-    // 9. Standalone ark_story_ext skip_segment hook + persisted list_vars merge
-    {
-        namespace fs = std::filesystem;
-        const fs::path tmp_dir = fs::temp_directory_path() / "ark_tier2_story_audit";
-        std::error_code ec;
-        fs::remove_all(tmp_dir, ec);
         fs::create_directories(tmp_dir / "mod_data", ec);
-
         {
             ModStorageService pre_storage((tmp_dir / "mod_data").generic_string());
             ARK_CHECK(pre_storage.set_string("ark.story_vars", "persisted_flag", "yes"));
@@ -693,47 +670,29 @@ void test_tier2_negative_abi_and_sandbox_contracts() {
         ARK_CHECK(host.start(make_audit_runtime_cfg(tmp_dir)).error.empty());
         auto* lua = host.lua_host();
         lua->set_mod_capabilities("audit.story", ARK_CAP_STORY_SCRIPT);
-
         std::string err;
-        // Persisted storage var must be readable via get_var() even before set_var(),
-        // and hook modifier setting skip_segment = true on segment 0 must skip straight to segment 1!
         ARK_CHECK(lua->execute_script("audit.story", 10, R"LUA(
             assert(ark.story.get_var("persisted_flag") == "yes", "expected persisted_flag from storage")
-
             assert(ark.story.register_route({ id = "audit_route", title = "Audit" }))
             assert(ark.story.register_act({ id = "audit_act", route_id = "audit_route", title = "Act 1" }))
             assert(ark.story.register_entry({
-                id = "audit_entry",
-                act_id = "audit_act",
-                title = "Entry",
+                id = "audit_entry", act_id = "audit_act", title = "Entry",
                 script = "A: Skip me\nB: Keep me\n"
             }))
-
             local h = ark.hooks.modify("ark:story.script", function(ctx)
-                if ctx.segment_index == 0 then
-                    ctx.skip_segment = true
-                end
+                if ctx.segment_index == 0 then ctx.skip_segment = true end
             end, 10)
             assert(h and h ~= 0)
-
             assert(ark.story.start_entry("audit_entry"))
             local pb = ark.story.get_playback_state()
             assert(pb and pb.active and pb.segment_index == 1 and pb.text == "Keep me")
         )LUA", &err));
-
         host.shutdown();
-        fs::remove_all(tmp_dir, ec);
     }
 
-    // 10. M6.5 / M9.4 Standalone ark_modes_ext fail-closed sandbox, fuzz & teardown
-    //     (Both modes and replay now run as standalone C-ABI extensions)
+    // 3. Standalone ark_modes_ext fail-closed sandbox, fuzz & teardown
     {
-        namespace fs = std::filesystem;
-        const fs::path tmp_dir = fs::temp_directory_path() / "ark_tier2_modes_audit";
-        std::error_code ec;
-        fs::remove_all(tmp_dir, ec);
-        fs::create_directories(tmp_dir, ec);
-
+        files::ScopedTempDir tmp_dir("ark_tier2_modes_audit");
         RuntimeHost host;
         ARK_CHECK(host.start(make_audit_runtime_cfg(tmp_dir)).error.empty());
         ArkModApiExport exp{};
@@ -745,12 +704,10 @@ void test_tier2_negative_abi_and_sandbox_contracts() {
         auto* lua = host.lua_host();
         lua->set_mod_capabilities("audit.modes", ARK_CAP_TIMELINE_CONTROL | ARK_CAP_HUD_OVERLAY);
         std::string err;
-        // Standard sandbox refuses gameplay modifiers & starting custom courses
         ARK_CHECK(!mapi->set_modifier_enabled("ark:autoplay", true, false));
         ARK_CHECK(lua->execute_script("audit.modes", 10, R"LUA(
             assert(ark.modes.register_course({
-                id = "audit:course_1",
-                title = "Audit Course",
+                id = "audit:course_1", title = "Audit Course",
                 stages = { { song_id = "song_x", difficulty = 2 } }
             }))
             assert(not ark.modes.start_course("audit:course_1", { seed = 1, auto_launch = false }))
@@ -759,47 +716,37 @@ void test_tier2_negative_abi_and_sandbox_contracts() {
         ARK_CHECK(mapi->course_count() == 1);
         host.module_registry().notify_mod_unload("audit.modes");
         ARK_CHECK(mapi->course_count() == 0);
-
         host.shutdown();
-        fs::remove_all(tmp_dir, ec);
     }
 
-    // 11. Regression (Tier-3 ARM64 boot ordering): HotReloadManager MUST propagate
-    //     ARK_SANDBOX_OFFLINE to all services & standalone extensions via sandbox_changed_cb
-    //     BEFORE executing pure-Lua top-level mod scripts (even when zero native C++ mods are installed).
+    // 4. Boot ordering: HotReloadManager propagates ARK_SANDBOX_OFFLINE before running Lua scripts
     {
-        namespace fs = std::filesystem;
-        const auto tmp = fs::temp_directory_path() / "ark_audit_boot_sandbox";
-        std::error_code ec;
-        fs::remove_all(tmp, ec);
-        fs::create_directories(tmp / "mods" / "audit.offline_boot", ec);
-        {
-            std::ofstream(tmp / "mods" / "audit.offline_boot" / "mod.json") <<
-                R"({"id":"audit.offline_boot","name":"Boot","version":"1.0.0","entry_script":"main.lua","capabilities":["timeline_control","net_route"]})";
-            std::ofstream(tmp / "mods" / "audit.offline_boot" / "main.lua") <<
-                "assert(ark.get_sandbox_mode() == 'offline')\n"
-                "assert(ark.world.register_chapter({ id = 'c1', title = 'C' }))\n"
-                "assert(ark.world.register_map({ id = 'm1', chapter_id = 'c1', title = 'M', steps = {{ required_steps = 5 }} }))\n"
-                "assert(ark.world.reset_progress('m1'))\n"
-                "assert(ark.net.register_mock({ endpoint = 'ep', method = 'GET', path = '/ok' }, { status = 200, body = 'hi' }))\n"
-                "local rid = assert(ark.net.request({ endpoint = 'ep', method = 'GET', path = '/ok' }))\n"
-                "local resp = assert(ark.net.poll(rid))\n"
-                "assert(resp.status == 200 and resp.body == 'hi')\n";
-            // This test exercises sandbox propagation and mock delivery. Explicit network OFFLINE
-            // mode keeps the request mock-only while sandbox mode remains an independent setting.
-            std::ofstream(tmp / "net_endpoints.cfg") << "network_mode offline\n";
-        }
+        files::ScopedTempDir tmp("ark_audit_boot_sandbox");
+        files::write_text_file(tmp / "mods" / "audit.offline_boot" / "mod.json",
+            R"({"id":"audit.offline_boot","name":"Boot","version":"1.0.0","entry_script":"main.lua","capabilities":["timeline_control","net_route"]})");
+        files::write_text_file(tmp / "mods" / "audit.offline_boot" / "main.lua",
+            "assert(ark.get_sandbox_mode() == 'offline')\n"
+            "assert(ark.world.register_chapter({ id = 'c1', title = 'C' }))\n"
+            "assert(ark.world.register_map({ id = 'm1', chapter_id = 'c1', title = 'M', steps = {{ required_steps = 5 }} }))\n"
+            "assert(ark.world.reset_progress('m1'))\n"
+            "assert(ark.net.register_mock({ endpoint = 'ep', method = 'GET', path = '/ok' }, { status = 200, body = 'hi' }))\n"
+            "local rid = assert(ark.net.request({ endpoint = 'ep', method = 'GET', path = '/ok' }))\n"
+            "local resp = assert(ark.net.poll(rid))\n"
+            "assert(resp.status == 200 and resp.body == 'hi')\n");
+        files::write_text_file(tmp / "net_endpoints.cfg", "network_mode offline\n");
         RuntimeHost host;
         const auto summary = host.start(make_audit_runtime_cfg(tmp));
-        ARK_CHECK(summary.error.empty());
-        ARK_CHECK(summary.reload.loaded == 1);
-        ARK_CHECK(summary.reload.quarantined == 0);
-        ARK_CHECK(summary.reload.effective_sandbox == ARK_SANDBOX_OFFLINE);
+        ARK_CHECK(summary.error.empty() && summary.reload.loaded == 1 &&
+                  summary.reload.quarantined == 0 && summary.reload.effective_sandbox == ARK_SANDBOX_OFFLINE);
         host.shutdown();
-        fs::remove_all(tmp, ec);
     }
+}
 
-    // 12. Per-mod private settings (`ark.mod_settings`), archive importer security & blank sandbox fail-closed guards
+void test_tier2_private_settings_and_zip_archive_security() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+
+    // Per-mod private settings (`ark.mod_settings`), archive importer security & blank sandbox fail-closed guards
     {
         namespace fs = std::filesystem;
         SettingsRegistry reg;
@@ -963,23 +910,12 @@ void test_tier2_negative_abi_and_sandbox_contracts() {
 //  4) Story progress locked-entry filter gates (0x7BFB9C/0x126C370/0x128B5C4) & Lua Mod
 //  5) Community backend URL router (HttpClient::send prefix rewrite, .lowiro.com guard) & Lua Mod
 // -----------------------------------------------------------------------------
-void test_longnote_judgement_arctap_hitbox_sync_and_so_migrations() {
+void test_longnote_judgement_and_extended_chart_rules() {
     using namespace ark::bindings;
     using namespace ark::core;
     using namespace ark::runtime;
-    namespace fs = std::filesystem;
 
-    auto resolve_repo_file = [](const std::string& rel) -> std::string {
-        if (fs::exists(rel)) return rel;
-        const std::string up = "../" + rel;
-        return fs::exists(up) ? up : rel;
-    };
-    auto read_text_file = [](const std::string& path) -> std::string {
-        std::ifstream ifs(path);
-        return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    };
-
-    // --- 1. ark.ext_notes longnote custom judgement & windows ---
+    // 1. ark.ext_notes longnote custom judgement & windows
     {
         auto ops = std::make_unique<MockNodeOps>();
         CocosBridge ui(std::move(ops));
@@ -1007,7 +943,7 @@ void test_longnote_judgement_arctap_hitbox_sync_and_so_migrations() {
         input.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
         lua.set_mod_capabilities("ark.ext_notes", ARK_CAP_CUSTOM_CHART | ARK_CAP_VFS_OVERLAY);
 
-        const std::string ext_src = read_text_file(resolve_repo_file("tests/fixtures/mods/legacy_20261016/ark.ext_notes/main.lua"));
+        const std::string ext_src = files::read_text_file(resolve_audit_repo_file("tests/fixtures/mods/legacy_20261016/ark.ext_notes/main.lua"));
         ARK_CHECK(!ext_src.empty());
         std::string err;
         ARK_CHECK(lua.execute_script("ark.ext_notes", 50, ext_src, &err));
@@ -1043,7 +979,51 @@ void test_longnote_judgement_arctap_hitbox_sync_and_so_migrations() {
         ARK_CHECK(!d5.has_value());
     }
 
-    // --- 2. ark.arctap_spans 0x8B9078 probe_x math & NoteHitbox / enwidencamera sync ---
+    // 2. Extended Chart Rules & Lua Mod
+    {
+        OnlineSyncIsolator iso;
+        ChartCompilationService chart(&iso);
+        SettingsRegistry settings;
+        ark::tests::TestLuaBindings sb{};
+        sb.chart_pipeline = &chart;
+        sb.settings = &settings;
+        ark::tests::TestLuaHost lua(sb);
+        lua.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+        chart.set_sandbox_mode(ARK_SANDBOX_STANDARD);
+
+        ARK_CHECK(!chart.set_extended_chart_rules("mod.a", {true, true, true, true}));
+        ExtendedChartRulesConfig cfg{false, false, true, true};
+        ARK_CHECK(chart.set_extended_chart_rules("mod.a", cfg));
+        ARK_CHECK(!chart.active_extended_chart_rules().any());
+
+        chart.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+        const auto active = chart.active_extended_chart_rules();
+        ARK_CHECK(!active.all_scenecontrol && !active.all_camera && active.extended_arc_colors && active.extended_arc_rules);
+
+        std::vector<uint8_t> fake_chart(0x140, 0);
+        chart.dispatch_logic_post_build(fake_chart.data(), nullptr, 0);
+        ARK_CHECK(fake_chart[GameplaySeams::kLogicChartSkyInputFlipOffset] == 1);
+        ARK_CHECK(iso.is_force_not_saved());
+
+        ARK_CHECK(chart.unregister_mod("mod.a") >= 1);
+        ARK_CHECK(!chart.active_extended_chart_rules().any());
+
+        lua.set_mod_capabilities("ark.extended_chart_rules", ARK_CAP_CUSTOM_CHART);
+        const std::string src = files::read_text_file(resolve_audit_repo_file("tests/fixtures/mods/ark.extended_chart_rules/main.lua"));
+        ARK_CHECK(!src.empty());
+        std::string err;
+        ARK_CHECK(lua.execute_script("ark.extended_chart_rules", 50, src, &err));
+        ARK_CHECK(!chart.active_extended_chart_rules().any());
+        ARK_CHECK(!chart.is_extended_ast_mode_active());
+    }
+}
+
+void test_arctap_probe_x_and_enwiden_hitbox_sync() {
+    using namespace ark::bindings;
+    using namespace ark::core;
+    using namespace ark::runtime;
+
+    // ark.arctap_spans 0x8B9078 probe_x math & NoteHitbox / enwidencamera sync
     {
         const float hw_wide = AdvancedInputService::authored_arctap_half_width(850.0f, 1.0f);
         const float hw_narrow = AdvancedInputService::authored_arctap_half_width(170.0f, 1.0f);
@@ -1201,50 +1181,14 @@ void test_longnote_judgement_arctap_hitbox_sync_and_so_migrations() {
             ARK_NOTE_SKIPPED_BASELINE_SO("test_sdk_audit:arctap_rtti_classification");
         }
     }
+}
 
-    // --- 3. Extended Chart Rules (.so hunks #5/#6/#9/#12) & Lua Mod ---
-    {
-        OnlineSyncIsolator iso;
-        ChartCompilationService chart(&iso);
-        SettingsRegistry settings;
-        ark::tests::TestLuaBindings sb{};
-        sb.chart_pipeline = &chart;
-        sb.settings = &settings;
-        ark::tests::TestLuaHost lua(sb);
-        lua.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
-        chart.set_sandbox_mode(ARK_SANDBOX_STANDARD);
+void test_story_progress_filter_and_backend_url_router() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
 
-        ARK_CHECK(!chart.set_extended_chart_rules("mod.a", {true, true, true, true}));
-        ExtendedChartRulesConfig cfg{false, false, true, true};
-        ARK_CHECK(chart.set_extended_chart_rules("mod.a", cfg));
-        // Standard mode MUST fail-closed (never active outside offline sandbox)
-        ARK_CHECK(!chart.active_extended_chart_rules().any());
-
-        chart.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
-        const auto active = chart.active_extended_chart_rules();
-        ARK_CHECK(!active.all_scenecontrol && !active.all_camera && active.extended_arc_colors && active.extended_arc_rules);
-
-        // Post-build sets [LogicChart+0x110] = 1 and latches NOT SAVED
-        std::vector<uint8_t> fake_chart(0x140, 0);
-        chart.dispatch_logic_post_build(fake_chart.data(), nullptr, 0);
-        ARK_CHECK(fake_chart[GameplaySeams::kLogicChartSkyInputFlipOffset] == 1);
-        ARK_CHECK(iso.is_force_not_saved());
-
-        ARK_CHECK(chart.unregister_mod("mod.a") >= 1);
-        ARK_CHECK(!chart.active_extended_chart_rules().any());
-
-        // Load tests/fixtures/mods/ark.extended_chart_rules/main.lua cleanly
-        lua.set_mod_capabilities("ark.extended_chart_rules", ARK_CAP_CUSTOM_CHART);
-        const std::string src = read_text_file(resolve_repo_file("tests/fixtures/mods/ark.extended_chart_rules/main.lua"));
-        ARK_CHECK(!src.empty());
-        std::string err;
-        ARK_CHECK(lua.execute_script("ark.extended_chart_rules", 50, src, &err));
-        const auto lua_rules = chart.active_extended_chart_rules();
-        ARK_CHECK(!lua_rules.any());
-        ARK_CHECK(!chart.is_extended_ast_mode_active());
-    }
-
-    // --- 4. Story Progress Filter (.so hunks #4/#10/#11) & Lua Mod via standalone ark_story_ext ---
+    // 1. Story Progress Filter & Lua Mod via standalone ark_story_ext
     {
         const std::string so_path = ark::tests::find_baseline_so_path();
         if (!so_path.empty()) {
@@ -1316,7 +1260,7 @@ void test_longnote_judgement_arctap_hitbox_sync_and_so_migrations() {
                     assert(ark.story.get_hide_locked_progress_entries() == false)
                 )LUA", &err));
 
-                const std::string src = read_text_file(resolve_repo_file("tests/fixtures/mods/ark.story_progress_filter/main.lua"));
+                const std::string src = files::read_text_file(resolve_audit_repo_file("tests/fixtures/mods/ark.story_progress_filter/main.lua"));
                 ARK_CHECK(!src.empty());
                 ARK_CHECK(lua->execute_script("ark.story_progress_filter", 50, src, &err));
                 ARK_CHECK(lua->execute_script("mod.one", 10, R"LUA(
@@ -1381,7 +1325,7 @@ void test_longnote_judgement_arctap_hitbox_sync_and_so_migrations() {
                                      "local ok = ark.net.register_backend_route('https://auth.lowiro.com', 'https://x.test')\n"
                                      "assert(not ok)\n", &err));
         lua.set_mod_capabilities("ark.backend_router", ARK_CAP_NET_ROUTE | ARK_CAP_NET_OBSERVE);
-        const std::string src = read_text_file(resolve_repo_file("tests/fixtures/mods/ark.backend_router/main.lua"));
+        const std::string src = files::read_text_file(resolve_audit_repo_file("tests/fixtures/mods/ark.backend_router/main.lua"));
         ARK_CHECK(!src.empty());
         ARK_CHECK(lua.execute_script("ark.backend_router", 50, src, &err));
     }
@@ -1390,7 +1334,11 @@ void test_longnote_judgement_arctap_hitbox_sync_and_so_migrations() {
 
 ARK_REGISTER_TEST(sdk_audit, test_tier2_all_inline_trampolines_and_rtti_bounds);
 ARK_REGISTER_TEST(sdk_audit, test_tier2_hot_reload_zero_leak_audit);
-ARK_REGISTER_TEST(sdk_audit, test_tier2_negative_abi_and_sandbox_contracts);
-ARK_REGISTER_TEST(sdk_audit, test_longnote_judgement_arctap_hitbox_sync_and_so_migrations);
+ARK_REGISTER_TEST(sdk_audit, test_tier2_negative_abi_and_service_guards);
+ARK_REGISTER_TEST(sdk_audit, test_tier2_extension_sandbox_and_boot_ordering);
+ARK_REGISTER_TEST(sdk_audit, test_tier2_private_settings_and_zip_archive_security);
+ARK_REGISTER_TEST(sdk_audit, test_longnote_judgement_and_extended_chart_rules);
+ARK_REGISTER_TEST(sdk_audit, test_arctap_probe_x_and_enwiden_hitbox_sync);
+ARK_REGISTER_TEST(sdk_audit, test_story_progress_filter_and_backend_url_router);
 
 } // namespace ark::tests

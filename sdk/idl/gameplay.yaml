@@ -1164,6 +1164,22 @@ lua:
           auto_gate: false
           c_equiv: ArkGeometryAPI.read_track_touches
         - name: project_world_to_screen
+          bind:
+            service: IGameplayPort
+            method: project_world_to_screen
+            flag_guard: gameplay_camera_available
+            args:
+              - [float, 1]
+              - [float, 2]
+              - [float, 3]
+            before_service: 3
+            result: optional_tuple
+            fields:
+              - [number, x]
+              - [number, y]
+              - [bool, visible]
+              - [number, ndc_z]
+            missing: [0.0, 0.0, false, 1.0]
           c_fn: lua_game_project_world_to_screen
           capability: ARK_CAP_TIMELINE_CONTROL
           tier: offline
@@ -1174,7 +1190,7 @@ lua:
           c_equiv: ArkGeometryAPI.project_world_to_screen
         - name: get_active_notes
           bind:
-            service: GameplayContext
+            service: ILiveChartPort
             method: query_active_notes
             args:
               - [i32, 1, 200]
@@ -1201,7 +1217,7 @@ lua:
           auto_gate: false
         - name: draw_hitboxes
           bind:
-            service: GameplayContext
+            service: ILiveChartPort
             method: draw_active_hitboxes
             args:
               - [handle, 1]
@@ -1238,7 +1254,7 @@ lua:
           c_equiv: ArkGameplayAPI.seek_to_ms
         - name: set_time_frozen
           bind:
-            service: "GameplayContext"
+            service: IGameplaySandboxPort
             method: "set_time_frozen"
             result: "bool"
             args:
@@ -1254,7 +1270,7 @@ lua:
           auto_gate: false
         - name: is_time_frozen
           bind:
-            service: GameplayContext
+            service: IGameplaySandboxPort
             method: is_time_frozen
             result: bool
           c_fn: lua_game_is_time_frozen
@@ -1266,7 +1282,7 @@ lua:
           auto_gate: false
         - name: set_finish_suppressed
           bind:
-            service: GameplayContext
+            service: IGameplaySandboxPort
             method: set_finish_suppressed
             args:
               - [bool, 1]
@@ -1281,7 +1297,7 @@ lua:
           auto_gate: false
         - name: is_finish_suppressed
           bind:
-            service: GameplayContext
+            service: IGameplaySandboxPort
             method: is_finish_suppressed
             result: bool
           c_fn: lua_game_is_finish_suppressed
@@ -1293,7 +1309,7 @@ lua:
           auto_gate: false
         - name: set_blank_sandbox
           bind:
-            service: GameplayContext
+            service: IGameplaySandboxPort
             method: set_blank_sandbox_mode
             args:
               - [bool, 1]
@@ -1308,7 +1324,7 @@ lua:
           auto_gate: false
         - name: is_blank_sandbox
           bind:
-            service: GameplayContext
+            service: IGameplaySandboxPort
             method: is_blank_sandbox_mode
             result: bool
           c_fn: lua_game_is_blank_sandbox
@@ -1320,7 +1336,7 @@ lua:
           auto_gate: false
         - name: exit_sandbox
           bind:
-            service: GameplayContext
+            service: IGameplaySandboxPort
             method: exit_sandbox
             result: bool
           c_fn: lua_game_exit_sandbox
@@ -1332,7 +1348,7 @@ lua:
           auto_gate: false
         - name: spawn_sandbox
           bind:
-            service: GameplayContext
+            service: IGameplaySandboxPort
             method: spawn_sandbox
             args:
               - - move
@@ -1362,7 +1378,7 @@ lua:
           auto_gate: false
         - name: has_pending_sandbox
           bind:
-            service: GameplayContext
+            service: IGameplaySandboxPort
             method: has_pending_sandbox
             result: bool
           c_fn: lua_game_has_pending_sandbox
@@ -1381,6 +1397,14 @@ lua:
           stability: stable
           auto_gate: false
         - name: set_background
+          bind:
+            service: IGameplayPort
+            method: set_background_texture
+            args:
+              - [cstr, 1]
+            before_service: 1
+            optional_scene_arg: 2
+            result: bool
           c_fn: lua_game_set_background
           capability: ARK_CAP_TIMELINE_CONTROL
           tier: offline
@@ -1389,6 +1413,17 @@ lua:
           stability: stable
           auto_gate: false
         - name: set_metadata
+          bind:
+            service: IGameplayPort
+            method: set_song_metadata
+            args:
+              - [cstr, 1, ""]
+              - [cstr, 2, ""]
+              - [cstr, 3, ""]
+              - [cstr, 4, ""]
+            before_service: 4
+            optional_scene_arg: 5
+            result: bool
           c_fn: lua_game_set_metadata
           capability: ARK_CAP_TIMELINE_CONTROL
           tier: offline
@@ -1397,6 +1432,11 @@ lua:
           stability: stable
           auto_gate: false
         - name: get_chart_revision
+          bind:
+            service: IGameplayPort
+            method: chart_revision
+            optional_scene_arg: 1
+            result: integer
           c_fn: lua_game_get_chart_revision
           capability: ARK_CAP_TIMELINE_CONTROL
           tier: offline
@@ -1405,6 +1445,11 @@ lua:
           stability: stable
           auto_gate: false
         - name: get_chart_aff
+          bind:
+            service: ILiveChartPort
+            method: get_live_aff_text
+            optional_scene_arg: 1
+            result: optional_string
           c_fn: lua_game_get_chart_aff
           capability: ARK_CAP_TIMELINE_CONTROL
           tier: offline
@@ -1462,6 +1507,17 @@ lua:
           stability: stable
           auto_gate: false
         - name: get_scroll_speed
+          bind:
+            service: IGameplayPort
+            method: read_scroll_timing_state
+            optional_scene_arg: 1
+            result: cond_tuple
+            valid_field: active
+            fields:
+              - [number, scroll_speed]
+              - [number, scroll_factor]
+              - [number, current_raw_bpm]
+              - [number, current_effective_bpm]
           c_fn: lua_game_get_scroll_speed
           capability: ARK_CAP_TIMELINE_CONTROL
           tier: offline
@@ -1471,7 +1527,7 @@ lua:
           auto_gate: false
         - name: get_track_depth_at
           bind:
-            service: GameplayContext
+            service: ILiveChartPort
             method: track_depth_at
             args:
               - [checked_i32, 1]
@@ -1504,7 +1560,7 @@ lua:
           auto_gate: false
         - name: has_hot_rebuild
           bind:
-            service: GameplayContext
+            service: ILiveChartPort
             method: has_hot_rebuild_runtime
             result: bool
           c_fn: lua_game_has_hot_rebuild

@@ -178,6 +178,8 @@ function(ark_define_kernel_modules)
         INCLUDES runtime/net_service/include
         SOURCES
             runtime/net_service/net_service.cpp
+            runtime/net_service/net_routing_policy.cpp
+            runtime/net_service/net_http_execution.cpp
             runtime/net_service/net_module.cpp
         DEPENDS isolation registry storage
         PUBLIC_LINKS ark_arcaea_bindings
@@ -193,9 +195,13 @@ function(ark_define_kernel_modules)
         INCLUDES runtime/ui_service/ui_bridge/include
         SOURCES
             runtime/ui_service/cocos_bridge.cpp
+            runtime/ui_service/cocos_bridge_nodes.cpp
+            runtime/ui_service/cocos_bridge_widgets.cpp
             runtime/ui_service/cocos_node_ops.cpp
             runtime/ui_service/layout_engine.cpp
             runtime/ui_service/ui_tree_service.cpp
+            runtime/ui_service/ui_tree_query.cpp
+            runtime/ui_service/ui_tree_inspector.cpp
             runtime/ui_service/node_fields_store.cpp
             runtime/ui_service/tween_engine.cpp
             runtime/ui_service/ui_bridge_module.cpp
@@ -316,6 +322,8 @@ function(ark_define_kernel_modules)
         INCLUDES runtime/chart_pipeline/include
         SOURCES
             runtime/chart_pipeline/chart_compilation_service.cpp
+            runtime/chart_pipeline/chart_compilation_hooks.cpp
+            runtime/chart_pipeline/chart_compilation_stages.cpp
             runtime/chart_pipeline/chart_sky_geometry.cpp
             runtime/chart_pipeline/chart_pipeline_module.cpp
         PUBLIC_DEPENDS catalog isolation
@@ -342,6 +350,9 @@ function(ark_define_kernel_modules)
             runtime/chart_service/live_catalog_hooks.cpp
             runtime/chart_service/live_catalog_json.cpp
             runtime/chart_service/live_catalog_service.cpp
+            runtime/chart_service/live_catalog_assets.cpp
+            runtime/chart_service/live_catalog_packs.cpp
+            runtime/chart_service/live_catalog_songs.cpp
             runtime/chart_service/live_catalog_module.cpp
         DEPENDS catalog isolation scene_lifecycle ui_bridge
         ORDER_DEPENDS vfs
@@ -372,8 +383,8 @@ function(ark_define_kernel_modules)
             runtime/gameplay_service/gameplay_track.cpp
             runtime/gameplay_service/gameplay_c_abi_bridge.cpp
             runtime/gameplay_service/gameplay_module.cpp
-        PUBLIC_DEPENDS audio catalog isolation note_pipeline telemetry ui_bridge vfs
-        DEPENDS chart_pipeline registry scene_lifecycle timing touch
+        PUBLIC_DEPENDS catalog note_pipeline telemetry ui_bridge
+        DEPENDS audio isolation vfs chart_pipeline registry scene_lifecycle timing touch
         PUBLIC_LINKS ark_arcaea_bindings
     )
 
@@ -384,8 +395,7 @@ function(ark_define_kernel_modules)
         SOURCES
             runtime/graphics_service/graphics_media_service.cpp
             runtime/graphics_service/gfx_module.cpp
-        PUBLIC_DEPENDS gameplay ui_bridge
-        DEPENDS anomaly audio vfs
+        DEPENDS anomaly audio gameplay ui_bridge vfs
         PUBLIC_LINKS ark_arcaea_bindings
     )
 
@@ -396,8 +406,8 @@ function(ark_define_kernel_modules)
         SOURCES
             runtime/input_pipeline/advanced_input_service.cpp
             runtime/input_pipeline/input_pipeline_module.cpp
-        PUBLIC_DEPENDS gameplay isolation touch
-        DEPENDS chart_pipeline registry
+        PUBLIC_DEPENDS gameplay touch
+        DEPENDS chart_pipeline isolation registry
         PUBLIC_LINKS ark_arcaea_bindings
     )
 
@@ -421,8 +431,8 @@ function(ark_define_kernel_modules)
         SOURCES
             runtime/song_select_service/song_select_service.cpp
             runtime/song_select_service/song_select_module.cpp
-        PUBLIC_DEPENDS catalog gameplay registry storage ui_bridge
-        DEPENDS scene_lifecycle telemetry
+        PUBLIC_DEPENDS catalog storage
+        DEPENDS gameplay registry scene_lifecycle telemetry ui_bridge
         EXTRA_LINKS ark_arcaea_bindings
     )
 
@@ -433,8 +443,8 @@ function(ark_define_kernel_modules)
         SOURCES
             runtime/i18n_theme_service/i18n_theme_service.cpp
             runtime/i18n_theme_service/i18n_theme_module.cpp
-        PUBLIC_DEPENDS audio ui_bridge vfs
-        DEPENDS song_select
+        PUBLIC_DEPENDS ui_bridge
+        DEPENDS audio gameplay song_select vfs
         PUBLIC_LINKS ark_arcaea_bindings
     )
 endfunction()
@@ -492,13 +502,13 @@ function(ark_define_composition_libraries)
         CMAKE_TARGET ark_kernel
         LAYER COMPOSITION
         INCLUDES runtime/host/include
-        PRIVATE_GENERATED_INCLUDE
         SOURCES
+            runtime/host/builtin_mod_bundle.cpp
             runtime/host/first_party_extension_loader.cpp
             runtime/host/runtime_host.cpp
             runtime/host/wasm_host_imports.cpp
             runtime/kernel_modules.cpp
-        GENERATED_SOURCES ARK_BUILTIN_BUNDLE_CPP
+        GENERATED_SOURCES ARK_BUILTIN_BUNDLE_CPP ARK_BUILTIN_FONT_BLOB_CPP
         CODEGEN_DEPENDENCIES ark_builtin_mods_bundle
         PUBLIC_DEPENDS host_base script_host wasm_host safety mod_discovery lua_projection
         DEPENDS data

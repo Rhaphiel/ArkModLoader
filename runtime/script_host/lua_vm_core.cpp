@@ -217,7 +217,7 @@ lua_State* LuaVmCore::open_vm_locked(LuaScriptHost* host_ptr,
     L_ = lua_newstate(&LuaVmCore::bounded_alloc, &alloc_state_);
     if (!L_) return nullptr;
     *static_cast<LuaVmCore**>(lua_getextraspace(L_)) = this;
-    vm_token_ = std::make_shared<bool>(true);
+    vm_token_ = std::make_shared<LuaVmToken>();
 
     struct VmSettings {
         LuaScriptHost* host_ptr;
@@ -314,20 +314,32 @@ void LuaVmCore::close_vm_locked() {
     }
 }
 
-void LuaVmCore::release_registry_ref(int ref) {
-    if (ref == LUA_NOREF) return;
+void LuaVmToken::retire(int ref) noexcept {
+    if (ref < 0) return;
     std::lock_guard lock(mutex_);
-    release_registry_ref_locked(ref);
+    try {
+        retired_.push_back(ref);
+        has_retired_.store(true, std::memory_order_release);
+    } catch (const std::bad_alloc&) {
+        // Retain the reference until lua_close rather than throw from a destructor.
+    }
 }
 
-void LuaVmCore::release_registry_ref_locked(int ref) {
-    if (ref == LUA_NOREF || ref == LUA_REFNIL || !L_) return;
-    luaL_unref(L_, LUA_REGISTRYINDEX, ref);
+void LuaVmToken::drain_locked(lua_State* L) {
+    if (!has_retired_.load(std::memory_order_acquire)) return;
+    std::vector<int> refs;
+    {
+        std::lock_guard lock(mutex_);
+        refs.swap(retired_);
+        has_retired_.store(false, std::memory_order_release);
+    }
+    for (int ref : refs) luaL_unref(L, LUA_REGISTRYINDEX, ref);
 }
 
 void LuaVmCore::collect_garbage() {
     std::lock_guard lock(mutex_);
     if (L_) {
+        vm_token_->drain_locked(L_);
         lua_gc(L_, LUA_GCCOLLECT, 0);
     }
 }

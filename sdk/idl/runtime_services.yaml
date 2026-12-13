@@ -13,7 +13,7 @@ c_api:
     - stdint.h
   mod_id: ark
   api_name: runtime_services
-  version: "1.7"
+  version: "1.8"
   declarations:
     - kind: macro
       name: ARK_RUNTIME_SERVICES_API_MOD_ID
@@ -23,7 +23,7 @@ c_api:
       value: "\"runtime_services\""
     - kind: macro
       name: ARK_RUNTIME_SERVICES_API_VERSION
-      value: "0x00010007u"
+      value: "0x00010008u"
     - kind: callback
       name: ArkPauseTimelineQueryFn
       return_type: bool
@@ -308,5 +308,14 @@ c_api:
         - name: pause_remove_timeline_button
           return_type: bool
           params: "const char* mod_id, uint64_t handle"
+        - name: settings_mod_get_option
+          return_type: bool
+          params: "const char* mod_id, const char* item_id, int32_t* out_option"
+        - name: settings_mod_get_float
+          return_type: bool
+          params: "const char* mod_id, const char* item_id, float* out_value"
+        - name: settings_mod_set_option
+          return_type: bool
+          params: "const char* mod_id, const char* item_id, int32_t option_index"
 lua:
   namespaces: []

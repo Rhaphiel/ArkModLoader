@@ -262,6 +262,21 @@ size_t abi_settings_mod_clear_items(const char* mod_id, const char* category, co
                ? f->settings_ops().mod_clear_items(f->settings_ops().ctx, mod_id, category, submenu_id)
                : 0u;
 }
+bool abi_settings_mod_get_option(const char* mod_id, const char* item_id, int32_t* out) {
+    auto* f = core::ServiceInstanceSlot<RuntimeServicesFacade>::get();
+    return f && f->settings_ops().mod_get_option &&
+           f->settings_ops().mod_get_option(f->settings_ops().ctx, mod_id, item_id, out);
+}
+bool abi_settings_mod_get_float(const char* mod_id, const char* item_id, float* out) {
+    auto* f = core::ServiceInstanceSlot<RuntimeServicesFacade>::get();
+    return f && f->settings_ops().mod_get_float &&
+           f->settings_ops().mod_get_float(f->settings_ops().ctx, mod_id, item_id, out);
+}
+bool abi_settings_mod_set_option(const char* mod_id, const char* item_id, int32_t option_index) {
+    auto* f = core::ServiceInstanceSlot<RuntimeServicesFacade>::get();
+    return f && f->settings_ops().mod_set_option &&
+           f->settings_ops().mod_set_option(f->settings_ops().ctx, mod_id, item_id, option_index);
+}
 bool abi_settings_ui_refresh() {
     auto* f = core::ServiceInstanceSlot<RuntimeServicesFacade>::get();
     return f && f->settings_ui_ops().refresh && f->settings_ui_ops().refresh(f->settings_ui_ops().ctx);
@@ -535,7 +550,10 @@ void RuntimeServicesFacade::reset_to_defaults() noexcept {
         abi_settings_ui_go_back,
         abi_settings_ui_close,
         abi_pause_add_timeline_button,
-        abi_pause_remove_timeline_button);
+        abi_pause_remove_timeline_button,
+        abi_settings_mod_get_option,
+        abi_settings_mod_get_float,
+        abi_settings_mod_set_option);
 }
 
 bool RuntimeServicesFacade::export_to_mod_bus(core::ModBus& bus) {

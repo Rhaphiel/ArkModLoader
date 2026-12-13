@@ -274,6 +274,7 @@ def patch_package(options: PatchOptions, settings: Settings, data: Path) -> Path
         bundle_id=options.package_name, keep_bundle_id=options.keep_package_name,
         profiles_dir=Path(settings.profiles_directory) if settings.profiles_directory else None,
         updater_config=json_bytes(options.updater_settings) if options.updater_settings else None,
+        app_label=options.app_label, app_icon=options.app_icon,
     ) != 0:
         raise ValueError("注入失败，请查看操作日志。")
     return options.output

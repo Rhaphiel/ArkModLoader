@@ -343,31 +343,20 @@ def audit_domain_abi_and_sdk_contracts(so_path: pathlib.Path, require_so: bool, 
         if "replace_code_words" in hdr_txt or "ArkCodeWordChange" in hdr_txt:
             fail(errors, f"Removed raw code-word patching symbol leaked into {c_hdr.relative_to(ROOT).as_posix()}")
 
+    # Layered HostAPI ModBus exports and ModManifest capability/version helpers are verified
+    # behaviorally by test_sdk_contracts.cpp and structurally by audit_runtime_ast.py.
     cmake_txt = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
     sdk_cpp_dir = ROOT / "sdk/cpp"
     sdk_cmake = sdk_cpp_dir / "CMakeLists.txt"
-    exporter_cpp = (ROOT / "core" / "loader" / "src" / "host_api_exporter.cpp").read_text(encoding="utf-8")
-    loader_cpp = (ROOT / "core" / "loader" / "src" / "loader.cpp").read_text(encoding="utf-8")
-    manifest_hpp = (ROOT / "core" / "include" / "ark" / "core" / "manifest.hpp").read_text(encoding="utf-8")
-    for label, cond in (
-        ("HostApiExporter / ArkLoader missing layered host ModBus exports",
-         all(tok in exporter_cpp for tok in (
-             "ARK_HOST_VFS_API_NAME", "ARK_HOST_LIFECYCLE_API_NAME", "ARK_HOST_HOOK_API_NAME",
-             "ARK_HOST_BINDING_API_NAME", "ARK_HOST_BINDING_META_API_NAME",
-             "ARK_HOST_LUA_BRIDGE_API_NAME", "ARK_HOST_JSON_API_NAME", "ARK_CAPABILITIES_API_NAME",
-         )) and "export_layered_tables(" in loader_cpp),
-        ("ModManifest missing extensible capability_ids & version helpers",
-         all(tok in manifest_hpp for tok in (
-             "capability_ids;", "is_valid_capability_id", "effective_capability_ids", "current_c_abi_version",
-         ))),
-        ("Header-only C++20 SDK sdk/cpp/ark_sdk.hpp or ark_sdk_cpp CMake target missing",
-         (sdk_cpp_dir / "ark_sdk.hpp").is_file() and "add_subdirectory(sdk/cpp)" in cmake_txt
-         and sdk_cmake.is_file() and "add_library(ark_sdk_cpp INTERFACE)" in sdk_cmake.read_text(encoding="utf-8")),
+    if not (
+        (sdk_cpp_dir / "ark_sdk.hpp").is_file()
+        and "add_subdirectory(sdk/cpp)" in cmake_txt
+        and sdk_cmake.is_file()
+        and "add_library(ark_sdk_cpp INTERFACE)" in sdk_cmake.read_text(encoding="utf-8")
     ):
-        if not cond:
-            fail(errors, label)
+        fail(errors, "Header-only C++20 SDK sdk/cpp/ark_sdk.hpp or ark_sdk_cpp CMake target missing")
     if len(errors) == before:
-        ok("C-ABI v2.2 convergence & ark_sdk_cpp (ADR-005 / ADR-R4): 18-method ArkHostAPI, 8 layered ModBus tables & C++20 SDK verified")
+        ok("C-ABI v2.2 convergence & ark_sdk_cpp (ADR-005 / ADR-R4): 18-method ArkHostAPI, 8 layered headers & C++20 SDK verified")
 
     # 4. First-party C-ABI dogfooding & Manifest v3 unified loader
     before = len(errors)
@@ -764,6 +753,7 @@ def audit_domain_layering_and_di(errors: List[str]) -> None:
         ("runtime/net_service/net_module.cpp", ("sandbox_service/online_sync_isolator.hpp", "registry_service/registry_service.hpp")),
         ("runtime/net_service/net_service.cpp", ("registry_service/registry_service.hpp", "storage_service/mod_storage_service.hpp")),
         ("runtime/gameplay_service/gameplay_c_abi_bridge.cpp", ("gameplay_service/gameplay_context.hpp", "ui_service/cocos_bridge.hpp", "song_select_service/song_select_service.hpp", "sandbox_service/online_sync_isolator.hpp", "note_pipeline/note_pipeline_service.hpp", "gameplay_service/gameplay_telemetry.hpp")),
+        ("runtime/lua_projection/gameplay_lua_bind.cpp", ("gameplay_service/gameplay_context.hpp",)),
         ("runtime/gameplay_service/gameplay_module.cpp", ("ui_service/cocos_bridge.hpp", "sandbox_service/online_sync_isolator.hpp", "audio_service/fmod_audio_service.hpp", "gameplay_service/gameplay_telemetry.hpp", "gameplay_service/gameplay_timing_service.hpp", "note_pipeline/note_pipeline_service.hpp", "chart_pipeline/chart_compilation_service.hpp", "ui_service/touch_router_service.hpp", "vfs_service/vfs_hook_service.hpp")),
         ("runtime/song_select_service/song_select_module.cpp", ("ui_service/cocos_bridge.hpp", "chart_service/catalog_service.hpp", "gameplay_service/gameplay_context.hpp", "history_service/history_service.hpp", "hook_service/hook_arbitration_service.hpp")),
         ("runtime/lua_projection/scenes_lua_bind.cpp", ("ui_service/cocos_bridge.hpp", "chart_service/catalog_service.hpp", "gameplay_service/gameplay_context.hpp", "gameplay_service/gameplay_telemetry.hpp", "history_service/history_service.hpp", "registry_service/registry_service.hpp", "ui_service/scene_lifecycle_service.hpp", "ui_service/tween_engine.hpp")),
@@ -813,7 +803,6 @@ def audit_domain_layering_and_di(errors: List[str]) -> None:
         "runtime/c_abi_bridge/c_abi_bridge_module.cpp",
         "runtime/c_abi_bridge/include/c_abi_bridge/runtime_services_facade.hpp",
         "runtime/chart_service/live_catalog_hooks.cpp",
-        "runtime/chart_service/live_catalog_service.cpp",
         "runtime/gameplay_service/gameplay_c_abi_bridge.cpp",
         "runtime/gameplay_service/gameplay/include/gameplay_service/gameplay_c_abi_bridge.hpp",
         "runtime/graphics_service/graphics_media_service.cpp",
@@ -915,14 +904,12 @@ def audit_domain_layering_and_di(errors: List[str]) -> None:
     before = len(errors)
     host_hpp = (ROOT / "runtime/host/include/host/runtime_host.hpp").read_text(encoding="utf-8")
     host_cpp = (ROOT / "runtime/host/runtime_host.cpp").read_text(encoding="utf-8")
-    rm_hpp = (ROOT / "runtime/host/base/include/host/runtime_module.hpp").read_text(encoding="utf-8")
     bus_hpp = (ROOT / "runtime/host/base/include/host/typed_event_bus.hpp").read_text(encoding="utf-8")
 
+    # IRuntimeModule's exact virtual surface (zero removed broadcast hooks) is enforced via Clang AST
+    # by tools/audit_runtime_ast.py (MODULE_OPERATIONS).
     if re.search(r"\bdrain_on_(?:main|gl)_thread\b", host_cpp + "\n" + all_module_cpp):
         fail(errors, "Ad-hoc drain_on_{main,gl}_thread found in runtime host/modules (use MainThreadDispatcher)")
-    for removed_v in ("on_sandbox_changed", "on_network_mode_changed", "on_frame_tick", "on_mod_unload"):
-        if removed_v in rm_hpp:
-            fail(errors, f"Removed broadcast virtual '{removed_v}' reappeared in runtime_module.hpp")
     if "class FastChannel" not in bus_hpp or "struct DispatchTable" not in bus_hpp:
         fail(errors, "TypedEventBus missing COW DispatchTable or FastChannel")
 
@@ -1211,15 +1198,13 @@ def audit_domain_sandbox_and_trust(errors: List[str]) -> None:
         ):
             if req_forbid not in sys_txt:
                 fail(errors, f"systems.arkbind missing explicit forbidden declaration: {req_forbid}")
-        rcpp_txt = refl_cpp.read_text(encoding="utf-8")
-        for req_guard in ("ARK_CAP_ENGINE_REFLECT", "ARK_SANDBOX_OFFLINE", "enforce_offline_reflect_guard"):
-            if req_guard not in rcpp_txt:
-                fail(errors, f"reflect_engine.cpp missing mandatory guard token '{req_guard}'")
+        # Runtime capability & offline sandbox enforcement for ark.reflect is verified behaviorally
+        # by tests/test_reflect_and_stdlib.cpp.
     stdlib_proc = _run_tool([str(ROOT / "tools" / "pack_lua_stdlib.py"), "--check"])
     if stdlib_proc.returncode != 0:
         fail(errors, f"Embedded ark_stdlib gate failed: {(stdlib_proc.stderr or stdlib_proc.stdout).strip()}")
     if len(errors) == before:
-        ok("Whitelist reflection redline & embedded ark_stdlib: 0 forbidden classes in metadata, offline isolator guard & stdlib bundle verified")
+        ok("Whitelist reflection redline & embedded ark_stdlib: 0 forbidden classes in metadata & stdlib bundle verified")
 
     # 2. Atomic persistence consumers. JSON scanner checks run with the Clang compile database.
     before = len(errors)
@@ -1241,7 +1226,7 @@ def audit_domain_sandbox_and_trust(errors: List[str]) -> None:
     if len(errors) == before:
         ok(f"AtomicDocumentStore includes in {len(persistence_consumers)} services verified")
 
-    # 3. Signal-safe crash attribution & per-mod resource accounting
+    # 3. Signal-handler constraints and Android integration
     before = len(errors)
     bc_src = (ROOT / "core/src/crash_breadcrumb.cpp").read_text(encoding="utf-8")
     for forbidden in ("std::mutex", "std::lock_guard", "std::string ", "std::vector", "malloc(", "snprintf("):
@@ -1250,43 +1235,25 @@ def audit_domain_sandbox_and_trust(errors: List[str]) -> None:
     android_config = ROOT / "platforms/android/android_runtime_config.cpp"
     if "CrashBreadcrumb::format_crash_report" not in android_config.read_text(encoding="utf-8"):
         fail(errors, f"{android_config.relative_to(ROOT).as_posix()} missing CrashBreadcrumb::format_crash_report")
-    cg_txt = (ROOT / "runtime/safety_service/crash_guard.cpp").read_text(encoding="utf-8")
-    lsh_txt = (ROOT / "runtime/script_host/lua_script_host.cpp").read_text(encoding="utf-8")
-    if "ARKCRASH1" not in cg_txt or "targeted_quarantine_applied_" not in cg_txt:
-        fail(errors, "CrashGuard missing ARKCRASH1 parsing or targeted_quarantine_applied_")
-    if "ScopedModExecution" not in lsh_txt or "list_mod_metrics" not in lsh_txt:
-        fail(errors, "LuaScriptHost missing ScopedModExecution or list_mod_metrics")
+    # CrashBreadcrumb nesting/reclamation, CrashGuard targeted quarantine/Safe Mode escalation,
+    # and Lua per-mod metrics are covered behaviorally in tests/test_mod_isolation.cpp.
     if len(errors) == before:
-        ok("Crash attribution & resource accounting: lock-free CrashBreadcrumb, ARKCRASH1 targeted quarantine & Lua metrics verified")
+        ok("CrashBreadcrumb: forbidden-call scan and Android report wiring passed")
 
-    # 4. IPC Protocol v1 JSON-RPC 2.0, DAP & session pairing auth
+    # 4. IPC/DAP developer tooling presence (JSON-RPC 2.0, DAP & pairing-auth behavior is covered by tests/test_ipc.cpp)
     before = len(errors)
-    rpc_txt = (ROOT / "runtime/ipc_service/ipc_jsonrpc.cpp").read_text(encoding="utf-8")
-    bridge_txt = (ROOT / "runtime/ipc_service/ipc_bridge_service.cpp").read_text(encoding="utf-8")
-    for tok in (
-        '"ark.handshake"', '"ark.eval"', '"ark.metrics"', '"dap.setBreakpoints"',
-        '"dap.stackTrace"', '"dap.variables"', '"dev.sync"', '"ui.dump_tree"', '"events.trace_snapshot"',
-        "constant_time_equals", "is_client_authenticated", "canonical_scoped_source",
-    ):
-        if tok not in rpc_txt:
-            fail(errors, f"ipc_jsonrpc.cpp missing required IPC/auth contract '{tok}'")
-    for tok in ("generate_random_pairing_token", "persist_pairing_token_file", "remove_pairing_token_file"):
-        if tok not in bridge_txt:
-            fail(errors, f"ipc_bridge_service.cpp missing '{tok}'")
     for req_file in ("tools/ipc_client/ark_dev_cli.py", "tools/ipc_client/ark_dap_adapter.py", "docs/VSCODE_DEBUGGING.md"):
         if not (ROOT / req_file).is_file():
             fail(errors, f"Missing IPC/DAP file {req_file}")
     if len(errors) == before:
-        ok("IPC Protocol v1, Lua DAP & pairing auth: JSON-RPC 2.0, 256-bit constant-time pairing token & dev-scope gating verified")
+        ok("IPC/DAP tooling artifacts: ark_dev_cli.py, ark_dap_adapter.py & docs/VSCODE_DEBUGGING.md verified")
 
-    # 5. Signed .amod packages, profile distribution, *.lowiro.com isolation & audited crypto/ZIP
+    # 5. Audited crypto/ZIP vendor wiring & .amod packager artifacts
+    #    (Ed25519 signature verification, *.lowiro.com isolation & signed profile policy are covered by tests/test_package_trust.cpp)
     before = len(errors)
-    amod_cpp = (ROOT / "runtime/data/amod_package.cpp").read_text(encoding="utf-8")
     crypto_cpp = (ROOT / "core/src/crypto.cpp").read_text(encoding="utf-8")
     zip_cpp = (ROOT / "runtime/data/zip_archive.cpp").read_text(encoding="utf-8")
     for label, cond in (
-        ("amod_package.cpp missing Ed25519 / *.lowiro.com / profile trust gate tokens",
-         all(t in amod_cpp for t in ("ed25519_verify_hex", "lowiro.com", "AMOD-META/package.json", "AMOD-META/signature.json", "allow_binding_profiles", "BindingProfile::parse_json"))),
         ("core/src/crypto.cpp missing Monocypher SHA-512/Ed25519 wiring",
          all(t in crypto_cpp for t in ('#include "monocypher-ed25519.h"', "crypto_ed25519_check", "crypto_ed25519_sign", "crypto_sha512_init", "crypto_wipe"))),
         ("runtime/data/zip_archive.cpp missing miniz streaming reader",
@@ -1297,7 +1264,7 @@ def audit_domain_sandbox_and_trust(errors: List[str]) -> None:
         if not cond:
             fail(errors, label)
     if len(errors) == before:
-        ok("Signed .amod trust chain & isolation: Ed25519 (Monocypher 4.0.3), miniz 3.1.2 ZIP, *.lowiro.com wall & signed profile gate verified")
+        ok("Audited crypto/ZIP & .amod tooling: Monocypher 4.0.3, miniz 3.1.2 & amod_packager/spec verified")
 
     # 6. Untrusted input fuzzing pipeline
     before = len(errors)

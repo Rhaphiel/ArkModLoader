@@ -69,19 +69,14 @@ local function bar_origin()
 end
 
 local function clamp_bar_pos(x, y)
-    if ok_lp and layout.safe_rect then
-        local sr = layout.safe_rect(0)
-        local min_x = sr.left + BAR_W * 0.5 + 12.0
-        local max_x = sr.right - BAR_W * 0.5 - 12.0
-        local min_y = sr.bottom + 36.0
-        local max_y = sr.top - 36.0
-        return math.max(min_x, math.min(max_x, x)), math.max(min_y, math.min(max_y, y))
-    end
+    -- Allow full-screen calibration across the entire visible rect (including notch/Dynamic Island
+    -- margins where Arcaea's own HUD sits) while keeping the bar plate and UR label on-screen.
     local ox, oy, vw, vh = ark.ui.get_visible_rect()
-    local min_x = ox + BAR_W * 0.5 + 12.0
-    local max_x = ox + vw - BAR_W * 0.5 - 12.0
-    local min_y = oy + 36.0
-    local max_y = oy + vh - 36.0
+    local half_w = BAR_W * 0.5 + 6.0
+    local min_x = ox + half_w
+    local max_x = ox + vw - half_w
+    local min_y = oy + 30.0
+    local max_y = oy + vh - (BAR_H * 0.5 + 8.0)
     return math.max(min_x, math.min(max_x, x)), math.max(min_y, math.min(max_y, y))
 end
 

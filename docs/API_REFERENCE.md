@@ -4,7 +4,7 @@
 > Runtime reflection is also available directly inside Lua via `ark.registry.api_metadata([namespace], [stability])`.
 > For Lua ↔ C-ABI parity coverage, see [`docs/SDK_PARITY_REPORT.md`](SDK_PARITY_REPORT.md); for Lua stability guarantees, see [`ADR-003`](adr/ADR-003-lua-api-stability-policy.md).
 
-- **C-ABI Version**: `v2.2` (frozen) — `30` versioned tables, `510` C functions
+- **C-ABI Version**: `v2.2` (frozen) — `30` versioned tables, `513` C functions
 - **Lua SDK**: `46` namespaces (including root `ark`), `767` functions (`682` stable / `85` experimental / `0` deprecated), `17` root constants
 
 ## C-ABI Tables (`sdk/c_api/`)
@@ -32,7 +32,7 @@
 | `ArkGraphicsMediaAPI` | [`ark_graphics_media_api.h`](../sdk/c_api/ark_graphics_media_api.h) | `ark:graphics_media` | `1.1` | 25 |
 | `ArkPlatformBridgeAPI` | [`ark_platform_bridge_api.h`](../sdk/c_api/ark_platform_bridge_api.h) | `ark:platform_bridge` | `1.4` | 25 |
 | `ArkI18nThemeAPI` | [`ark_i18n_theme_api.h`](../sdk/c_api/ark_i18n_theme_api.h) | `ark:i18n_theme` | `1.0` | 11 |
-| `ArkRuntimeServicesAPI` | [`ark_runtime_services_api.h`](../sdk/c_api/ark_runtime_services_api.h) | `ark:runtime_services` | `1.7` | 57 |
+| `ArkRuntimeServicesAPI` | [`ark_runtime_services_api.h`](../sdk/c_api/ark_runtime_services_api.h) | `ark:runtime_services` | `1.8` | 60 |
 | `ArkLiveArtAPI` | [`ark_live_art_api.h`](../sdk/c_api/ark_live_art_api.h) | `ark:live_art` | `1.1` | 11 |
 | `ArkPartnerSkillAPI` | [`ark_partner_api.h`](../sdk/c_api/ark_partner_api.h) | `ark:partners` | `1.1` | 14 |
 | `ArkStoryVnAPI` | [`ark_story_vn_api.h`](../sdk/c_api/ark_story_vn_api.h) | `ark:story_vn` | `1.1` | 12 |

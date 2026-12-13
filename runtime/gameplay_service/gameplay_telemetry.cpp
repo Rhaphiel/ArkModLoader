@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 
+#include "ark/core/shadow_vtable_manager.hpp"
 #include "game/targets.hpp"
 
 namespace ark::runtime {
@@ -532,7 +533,9 @@ bool GameplayTelemetryService::request_pause_for_scene(void* scene, bool paused,
     auto orig = core::load_chained_next<GameSetPausedFn>(st.next_set_paused);
     if (!scene || !orig) return false;
     const auto& b = bindings_.get();
-    const auto* vtable = read_mem<void**>(scene, 0);
+    // A tracked scene can carry a cloned vtable whose entries are static
+    // dispatch stubs. Check the registered class rather than the clone address.
+    const auto* vtable = core::ShadowVTableManager::canonical_vtable(scene);
     void** hooked_vt = st.hooked_scene_vtable.load(std::memory_order_acquire);
     if (!vtable || (vtable != hooked_vt &&
                     vtable[b.gameplay.game_scene_set_paused_slot] !=
@@ -555,7 +558,7 @@ bool GameplayTelemetryService::set_finish_suppressed(void* scene, bool suppresse
         return true;
     }
     if (finish_handle_ == 0 || st.sandbox_mode.load(std::memory_order_acquire) != ARK_SANDBOX_OFFLINE) return false;
-    const auto* vtable = read_mem<void**>(scene, 0);
+    const auto* vtable = core::ShadowVTableManager::canonical_vtable(scene);
     void** hooked_vt = st.hooked_scene_vtable.load(std::memory_order_acquire);
     if (!vtable || (vtable != hooked_vt &&
                     vtable[bindings_.get().gameplay.game_scene_finish_slot] !=

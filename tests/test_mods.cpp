@@ -8,6 +8,7 @@
 #include "support/test_nodes.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -24,9 +26,10 @@
 #include "anomaly_service/anomaly_service.hpp"
 #include "anomaly_service/specialscene_manifest.hpp"
 #include "ark/core/crc32.hpp"
+#include "ark/core/fs_utf8.hpp"
 #include "ark/core/rtti_resolver.hpp"
 #include "ark/core/vfs.hpp"
-#include "builtin_mod_bundle.hpp"
+#include "host/builtin_mod_bundle.hpp"
 #include "chart_service/custom_chart_service.hpp"
 #include "chart_service/catalog_service.hpp"
 #include "cocos312/game_string.hpp"
@@ -801,16 +804,7 @@ void test_hot_reload_manager_and_per_mod_rollback() {
         })";
     }
 
-    class FsCheckStorage final : public IStorageProvider {
-    public:
-        std::string mods_root_dir() const override { return {}; }
-        std::string logs_dir() const override { return {}; }
-        std::string cache_dir() const override { return {}; }
-        bool file_exists(std::string_view p) const override {
-            std::error_code e;
-            return fs::is_regular_file(fs::path(p), e);
-        }
-    } fs_store;
+    TempDirectoryStorage fs_store;
 
     VirtualFileSystem vfs(&fs_store);
     CrashGuard cg((tmp / "cache").generic_string());
@@ -949,16 +943,7 @@ void test_builtin_lua_mod_manager_end_to_end() {
     WritableVTableHookBackend hooks;
     ark::core::NativeHookRegistry hook_reg(&img, &hooks);
     TouchRouterService touch(resolver, hook_reg, &bridge);
-    class FsCheckStorage final : public IStorageProvider {
-    public:
-        std::string mods_root_dir() const override { return {}; }
-        std::string logs_dir() const override { return {}; }
-        std::string cache_dir() const override { return {}; }
-        bool file_exists(std::string_view p) const override {
-            std::error_code e;
-            return fs::is_regular_file(fs::path(p), e);
-        }
-    } fs_store;
+    TempDirectoryStorage fs_store;
     VirtualFileSystem vfs(&fs_store);
     CrashGuard cg((tmp / "cache").generic_string());
     cg.begin_boot();
@@ -1612,7 +1597,9 @@ void test_multilevel_mods_and_zip_archive_importer() {
     hrc.provision_builtin_manager = [](std::string_view dir) {
         return extract_builtin_mods(std::string(dir), false);
     };
+    int unload_a = 0;
     hrc.on_mod_unload = [&](std::string_view mid) {
+        if (mid == "demo.mod_a") ++unload_a;
         bridge.remove_nodes_for_mod(mid);
         fx.unregister_mod(mid);
         touch.unregister_mod(mid);
@@ -1700,7 +1687,9 @@ void test_multilevel_mods_and_zip_archive_importer() {
     ARK_CHECK(r_evil.imported_count == 0 && !r_evil.error.empty());
 
     // Deleting all mods inside MultiPack_2026 MUST prune the empty grouping subfolder!
+    const int before_delete = unload_a;
     ARK_CHECK(mgr.delete_mod("demo.mod_a"));
+    ARK_CHECK(unload_a == before_delete + 1);
     ARK_CHECK(fs::is_directory(mods_dir / "MultiPack_2026"));
     ARK_CHECK(mgr.delete_mod("demo.mod_b"));
     ARK_CHECK(!fs::exists(mods_dir / "MultiPack_2026"));
@@ -1842,7 +1831,11 @@ void test_atomic_mod_updates_and_archive_rollback() {
     bool fail_rename_only_on_activate = false;
     bool fail_commit_marker = false;
 
+    int unload_pack_a = 0;
     HotReloadConfig hrc;
+    hrc.on_mod_unload = [&](std::string_view mid) {
+        if (mid == "demo.pack_a") ++unload_pack_a;
+    };
     hrc.mods_root_dir = mods_dir.generic_string();
     hrc.import_dir = import_dir.generic_string();
     hrc.state_file_path = (tmp / "mods_state.dat").generic_string();
@@ -1936,7 +1929,10 @@ void test_atomic_mod_updates_and_archive_rollback() {
     fail_stage_mod.clear();
     fail_rename_mod = "demo.pack_b";
     fail_rename_only_on_activate = true;
+    ARK_CHECK(lua.execute_script("demo.pack_a", 1, "unsaved = 42", &err));
     const auto r_fail = mgr.import_mod_archive(pack_v2_zip.generic_string());
+    ARK_CHECK(unload_pack_a == 0);
+    ARK_CHECK(lua.execute_script("demo.pack_a", 1, "assert(unsaved == 42)", &err));
     ARK_CHECK(r_fail.imported_count == 0u && r_fail.imported_ids.empty() && !r_fail.error.empty());
     ARK_CHECK(read_all(mods_dir / "old_group" / "demo.pack_a" / "main.lua") == "PACK_A_VER = 1\n");
     ARK_CHECK(read_all(mods_dir / "demo.pack_b" / "main.lua") == "PACK_B_VER = 1\n");
@@ -1948,6 +1944,7 @@ void test_atomic_mod_updates_and_archive_rollback() {
     // 5. Retry with no fault succeeds atomically: both members move to mods/BundleV2/, old_group pruned.
     fail_rename_mod.clear();
     const auto r_ok = mgr.import_mod_archive(pack_v2_zip.generic_string());
+    ARK_CHECK(unload_pack_a == 1);
     ARK_CHECK(r_ok.error.empty() && r_ok.imported_count == 2u && r_ok.imported_ids.size() == 2u);
     ARK_CHECK(r_ok.target_subdir == "BundleV2");
     ARK_CHECK(read_all(mods_dir / "BundleV2" / "demo.pack_a" / "main.lua") == "PACK_A_VER = 2\n");
@@ -2271,19 +2268,7 @@ void test_mod_private_vfs_prefix_and_spritesheet_preregistration() {
     ARK_CHECK(data::atomic_write_file(mods_dir / "mod.beta" / "main.lua", "return true"));
     ARK_CHECK(data::atomic_write_file(mods_dir / "mod.beta" / "assets" / "sprites" / "icon.png", "BETA_ICON"));
 
-    struct DiskStorage final : public IStorageProvider {
-        fs::path base;
-        explicit DiskStorage(fs::path b) : base(std::move(b)) {}
-        std::string mods_root_dir() const override { return (base / "mods").generic_string(); }
-        std::string cache_dir() const override { return (base / "cache").generic_string(); }
-        std::string logs_dir() const override { return (base / "logs").generic_string(); }
-        bool file_exists(std::string_view p) const override {
-            std::error_code e;
-            return fs::is_regular_file(fs::path(p), e);
-        }
-    };
-
-    DiskStorage storage(root);
+    TempDirectoryStorage storage(root);
     VirtualFileSystem vfs(&storage);
     auto ops_ptr = std::make_unique<MockNodeOps>();
     MockNodeOps* ops = ops_ptr.get();
@@ -2470,6 +2455,201 @@ void test_diagnostics_redaction_and_manager_permissions() {
     fs::remove_all(tmp);
 }
 
+void test_lifecycle_interleaving_restore_install_delete_and_callbacks() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+
+    const fs::path tmp = files::make_temp_dir("ark_lifecycle_interleave");
+    const fs::path live = tmp / "live";
+    const fs::path src_backup = tmp / "backup_src";
+    const fs::path src_v2 = tmp / "src_v2";
+    const fs::path src_extra = tmp / "src_extra";
+
+    auto seed_mod = [](const fs::path& dir, const std::string& id, const std::string& ver, const std::string& body) {
+        files::write_text_file(dir / "mod.json",
+                               R"({"id":")" + id + R"(","version":")" + ver + R"(","entry_script":"main.lua"})");
+        files::write_text_file(dir / "main.lua", body);
+    };
+
+    seed_mod(live / "mods/demo.app", "demo.app", "1.0.0", "APP_VER = 1\n");
+    files::write_text_file(live / "mods_state.dat", "demo.app=1\n");
+    seed_mod(src_backup / "mods/demo.app", "demo.app", "1.0.0", "APP_VER = 99\n");
+    files::write_text_file(src_backup / "mods_state.dat", "demo.app=1\n");
+    seed_mod(src_v2, "demo.app", "2.0.0", "APP_VER = 2\n");
+    seed_mod(src_extra, "demo.extra", "1.0.0", "EXTRA = true\n");
+
+    HotReloadConfig exp_cfg;
+    exp_cfg.base_files_dir = src_backup.generic_string();
+    exp_cfg.mods_root_dir = (src_backup / "mods").generic_string();
+    exp_cfg.state_file_path = (src_backup / "mods_state.dat").generic_string();
+    const auto backup_zip = HotReloadManager(std::move(exp_cfg)).export_full_backup();
+    ARK_CHECK(backup_zip.ok);
+
+    VirtualFileSystem vfs;
+    TestLuaHost lua;
+    HotReloadManager* mgr_ptr = nullptr;
+    std::atomic<int> unloads{0};
+    std::atomic<bool> fail_rename{false};
+    std::function<void(std::string_view)> on_unload_hook;
+    std::function<void()> on_restore_hook;
+    std::atomic<bool> journal_cb_read_ok{false};
+
+    HotReloadConfig cfg;
+    cfg.base_files_dir = live.generic_string();
+    cfg.mods_root_dir = (live / "mods").generic_string();
+    cfg.state_file_path = (live / "mods_state.dat").generic_string();
+    cfg.vfs = &vfs;
+    cfg.script_engine = &lua;
+    cfg.on_mod_unload = [&](std::string_view id) {
+        if (id == "demo.app") unloads.fetch_add(1, std::memory_order_relaxed);
+        if (on_unload_hook) on_unload_hook(id);
+    };
+    cfg.on_backup_restored = [&]() {
+        if (on_restore_hook) on_restore_hook();
+    };
+    cfg.rename_mod_dir = [&](std::string_view, const std::string& from, const std::string& to, std::string& err) {
+        if (fail_rename.load(std::memory_order_acquire)) {
+            err = "Injected rename fault";
+            return false;
+        }
+        std::error_code ec;
+        fs::rename(core::path_from_utf8(from), core::path_from_utf8(to), ec);
+        if (ec) {
+            err = ec.message();
+            return false;
+        }
+        return true;
+    };
+    cfg.allow_install_journal_write = [&](std::string_view state) {
+        if (state == "restore_committed" && mgr_ptr) {
+            // Must NOT hold mutex_ across journal/commit callback.
+            journal_cb_read_ok.store(!mgr_ptr->list_mods().empty(), std::memory_order_release);
+        }
+        return true;
+    };
+
+    HotReloadManager mgr(std::move(cfg));
+    mgr_ptr = &mgr;
+    lua.set_manager_bindings(&mgr, nullptr);
+    ARK_CHECK(mgr.load_initial_mods().loaded == 1u);
+    std::string err;
+    ARK_CHECK(lua.execute_script("demo.app", 0, "APP_MEM = 'live_v1'", &err));
+
+    // 1. Failed install must NOT unload running VM; live memory stays intact.
+    fail_rename.store(true, std::memory_order_release);
+    ARK_CHECK(!mgr.import_mod(src_v2.generic_string(), &err));
+    ARK_CHECK(unloads.load() == 0);
+    ARK_CHECK(lua.execute_script("demo.app", 0, "assert(APP_VER == 1 and APP_MEM == 'live_v1')", &err));
+    fail_rename.store(false, std::memory_order_release);
+
+    // 2. Concurrent ops during install's post-commit reload window must see explicit busy error
+    //    and callbacks must execute without holding mutex_.
+    {
+        std::promise<void> in_reload;
+        std::promise<void> release_reload;
+        auto in_reload_fut = in_reload.get_future();
+        auto release_fut = release_reload.get_future().share();
+        bool triggered = false;
+        on_unload_hook = [&](std::string_view id) {
+            if (id != "demo.app" || triggered) return;
+            triggered = true;
+            // Read-only query inside callback must not deadlock.
+            ARK_CHECK(!mgr.list_mods().empty());
+            in_reload.set_value();
+            release_fut.wait();
+        };
+
+        std::string inst_err;
+        std::thread worker([&]() {
+            ARK_CHECK(mgr.import_mod(src_v2.generic_string(), &inst_err));
+        });
+        in_reload_fut.wait();
+
+        std::string busy;
+        ARK_CHECK(!mgr.delete_mod("demo.app", &busy) && busy.find("installation") != std::string::npos);
+        ARK_CHECK(!mgr.import_mod(src_extra.generic_string(), &busy) && busy.find("installation") != std::string::npos);
+        ARK_CHECK(!mgr.set_mod_enabled("demo.app", false, &busy) && busy.find("installation") != std::string::npos);
+        const bool busy_reported = lua.execute_script("ark.mod_manager", 0, R"LUA(
+            assert(ark.manager.reload_all().busy == true)
+            assert(ark.manager.exit_safe_mode().busy == true)
+        )LUA", &err);
+        const auto rel = mgr.reload_mod("demo.app");
+        ARK_CHECK(!rel.ok && rel.error.find("installation") != std::string::npos);
+        const auto rst = mgr.restore_full_backup(backup_zip.archive_path);
+        ARK_CHECK(!rst.ok && rst.error.find("installation") != std::string::npos);
+        const auto exp = mgr.export_full_backup();
+        ARK_CHECK(!exp.ok && exp.error.find("installation") != std::string::npos);
+        ARK_CHECK(!mgr.list_mods().empty());
+
+        release_reload.set_value();
+        worker.join();
+        ARK_CHECK(busy_reported);
+        on_unload_hook = nullptr;
+        ARK_CHECK(unloads.load() == 1);
+        ARK_CHECK(lua.execute_script("demo.app", 0, "assert(APP_VER == 2)", &err));
+    }
+
+    // 3. Concurrent ops during restore_full_backup() post-commit window must return deterministic
+    //    busy errors while read-only queries succeed without holding locks in callbacks.
+    {
+        std::promise<void> in_restore;
+        std::promise<void> release_restore;
+        auto in_restore_fut = in_restore.get_future();
+        auto release_fut = release_restore.get_future().share();
+        on_restore_hook = [&]() {
+            ARK_CHECK(!mgr.list_mods().empty());
+            in_restore.set_value();
+            release_fut.wait();
+        };
+
+        RestoreBackupResult restore_res;
+        std::thread worker([&]() { restore_res = mgr.restore_full_backup(backup_zip.archive_path); });
+        in_restore_fut.wait();
+
+        std::string busy;
+        ARK_CHECK(!mgr.import_mod(src_extra.generic_string(), &busy) && busy.find("restore") != std::string::npos);
+        ARK_CHECK(!mgr.delete_mod("demo.app", &busy) && busy.find("restore") != std::string::npos);
+        ARK_CHECK(!mgr.set_mod_enabled("demo.app", false, &busy) && busy.find("restore") != std::string::npos);
+        const auto rel = mgr.reload_mod("demo.app");
+        ARK_CHECK(!rel.ok && rel.error.find("restore") != std::string::npos);
+        const auto dup_rst = mgr.restore_full_backup(backup_zip.archive_path);
+        ARK_CHECK(!dup_rst.ok && dup_rst.error.find("restore") != std::string::npos);
+        const auto exp = mgr.export_full_backup();
+        ARK_CHECK(!exp.ok && exp.error.find("restore") != std::string::npos);
+        ARK_CHECK(!mgr.list_mods().empty());
+
+        release_restore.set_value();
+        worker.join();
+        on_restore_hook = nullptr;
+
+        ARK_CHECK(restore_res.ok && journal_cb_read_ok.load(std::memory_order_acquire));
+        ARK_CHECK(unloads.load() == 2); // +1 for restore reload, exactly once
+        ARK_CHECK(lua.execute_script("demo.app", 0, "assert(APP_VER == 99)", &err));
+    }
+
+    // 4. Re-entrant mutating calls during delete_mod()'s post-commit reload fail cleanly without deadlock.
+    {
+        bool reentrant_checked = false;
+        on_unload_hook = [&](std::string_view id) {
+            if (id != "demo.app" || reentrant_checked) return;
+            reentrant_checked = true;
+            std::string busy;
+            ARK_CHECK(!mgr.delete_mod("demo.app", &busy) && busy.find("deletion") != std::string::npos);
+            ARK_CHECK(!mgr.import_mod(src_extra.generic_string(), &busy) && busy.find("deletion") != std::string::npos);
+            ARK_CHECK(!mgr.reload_mod("demo.app").ok);
+            ARK_CHECK(!mgr.list_mods().empty());
+        };
+        ARK_CHECK(mgr.delete_mod("demo.app", &err));
+        on_unload_hook = nullptr;
+        ARK_CHECK(reentrant_checked && unloads.load() == 3);
+        ARK_CHECK(mgr.list_mods().empty());
+    }
+
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+}
+
 ARK_REGISTER_TEST(mods_sandbox, test_dev_sync_validates_paths_and_refreshes_breakpoints);
 ARK_REGISTER_TEST(mods_sandbox, test_diagnostics_redaction_and_manager_permissions);
 ARK_REGISTER_TEST(mods_sandbox, test_manifest_entry_and_budget_contract);
@@ -2477,5 +2657,6 @@ ARK_REGISTER_TEST(mods_sandbox, test_atomic_mod_updates_and_archive_rollback);
 ARK_REGISTER_TEST(mods_sandbox, test_mod_install_recovery_at_each_rename);
 ARK_REGISTER_TEST(mods_sandbox, test_mod_manager_reports_unwritable_settings);
 ARK_REGISTER_TEST(mods_sandbox, test_mod_private_vfs_prefix_and_spritesheet_preregistration);
+ARK_REGISTER_TEST(mods_sandbox, test_lifecycle_interleaving_restore_install_delete_and_callbacks);
 
 } // namespace ark::tests

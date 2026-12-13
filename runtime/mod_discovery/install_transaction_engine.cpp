@@ -396,12 +396,7 @@ private:
 
 } // namespace
 
-void HotReloadManager::recover_interrupted_installs() {
-    std::lock_guard install_lock(install_mutex_);
-    (void)recover_interrupted_installs_locked();
-}
-
-bool HotReloadManager::recover_interrupted_installs_locked() {
+bool HotReloadManager::recover_interrupted_installs_gated() {
     if (restore_recovery_pending_) return false;
     if (b_.mods_root_dir.empty()) return true;
     const fs::path root = core::path_from_utf8(b_.mods_root_dir);
@@ -611,8 +606,12 @@ SingleReloadResult HotReloadManager::sync_dev_files(std::string_view mod_id, con
         return text == "mod.json" || path.extension() == ".lua" ||
                path.extension() == ".plist" || path.extension() == ".wasm";
     };
-    std::unique_lock install_lock(install_mutex_);
-    if (!recover_interrupted_installs_locked()) {
+    LifecycleGate gate(*this, LifecycleOp::Install, &result.error);
+    if (!gate) {
+        result.effective_sandbox = effective_sandbox_mode();
+        return result;
+    }
+    if (!recover_interrupted_installs_gated()) {
         result.error = "A previous installation needs recovery before Mod sync";
         return result;
     }
@@ -721,8 +720,7 @@ SingleReloadResult HotReloadManager::sync_dev_files(std::string_view mod_id, con
         return result;
     }
     (void)transaction.cleanup();
-    install_lock.unlock();
-    result = reload_mod(mod_id);
+    result = reload_mod_impl(mod_id, nullptr);
     result.files_committed = true;
     return result;
 }
@@ -777,8 +775,9 @@ bool HotReloadManager::import_mod(std::string_view source_dir, std::string* out_
 
 bool HotReloadManager::install_mod_batch(const std::vector<InstallSource>& sources,
                                          std::string_view group, std::string& error) {
-    std::unique_lock install_lock(install_mutex_);
-    if (!recover_interrupted_installs_locked()) {
+    LifecycleGate gate(*this, LifecycleOp::Install, &error);
+    if (!gate) return false;
+    if (!recover_interrupted_installs_gated()) {
         error = "A previous installation needs recovery before another import";
         return false;
     }
@@ -849,33 +848,29 @@ bool HotReloadManager::install_mod_batch(const std::vector<InstallSource>& sourc
         return false;
     }
 
-    std::vector<std::string> ids;
-    for (const auto& item : transaction.items) {
-        ids.push_back(item.id);
-        teardown_mod_resources(item.id);
-    }
-
+    // Lua can initiate imports. Do not call it while holding install_mutex_.
+    // A failed swap leaves the live VMs untouched. A successful one uses the
+    // normal dependency-ordered teardown in reload_all_mods, exactly once.
     auto installed = transaction.swap(b_);
     if (!installed.ok()) {
+        error = installed.error().context;
         const auto restored = transaction.rollback();
-        if (!restored.ok()) error = restored.error().context;
-    } else {
-        pending_committed_install_ = true;
-        installed = enable_installed_mods(ids);
-        if (installed.ok()) {
-            transaction.prune_previous_group_dirs();
-            installed = transaction.cleanup();
-            pending_committed_install_ = !installed.ok();
-        }
+        if (!restored.ok()) error += "; recovery pending: " + restored.error().context;
+        return false;
     }
 
-    if (!installed.ok()) {
-        const std::string rollback_error = std::move(error);
-        error = installed.error().context;
-        if (!rollback_error.empty()) error += "; recovery pending: " + rollback_error;
+    std::vector<std::string> ids;
+    ids.reserve(transaction.items.size());
+    for (const auto& item : transaction.items) ids.push_back(item.id);
+    pending_committed_install_ = true;
+    installed = enable_installed_mods(ids);
+    if (installed.ok()) {
+        transaction.prune_previous_group_dirs();
+        installed = transaction.cleanup();
+        pending_committed_install_ = !installed.ok();
     }
-    install_lock.unlock();
-    reload_all_mods();
+    if (!installed.ok()) error = installed.error().context;
+    (void)reload_after_mutation();
     return installed.ok();
 }
 
@@ -1132,6 +1127,12 @@ bool HotReloadManager::delete_mod(std::string_view mod_id, std::string* out_erro
         return false;
     }
 
+    LifecycleGate gate(*this, LifecycleOp::Delete, out_error);
+    if (!gate) return false;
+    if (!recover_interrupted_installs_gated()) {
+        if (out_error) *out_error = "A previous installation needs recovery before deletion";
+        return false;
+    }
     std::string target_dir;
     {
         std::lock_guard lock(mutex_);
@@ -1160,15 +1161,18 @@ bool HotReloadManager::delete_mod(std::string_view mod_id, std::string* out_erro
     // Strict containment check: ONLY allow deleting folders strictly inside mods_root_dir!
     std::error_code ec;
     const fs::path root_canon = fs::weakly_canonical(core::path_from_utf8(b_.mods_root_dir), ec);
+    if (ec || target_dir.empty()) {
+        if (out_error) *out_error = "Cannot resolve mod directory";
+        return false;
+    }
     const fs::path target_canon = fs::weakly_canonical(core::path_from_utf8(target_dir), ec);
-    if (!is_strictly_inside_root(target_canon, root_canon)) {
+    if (ec || !is_strictly_inside_root(target_canon, root_canon)) {
         if (out_error) *out_error = "Refused deletion outside mods directory";
         return false;
     }
 
     const fs::path parent_dir = target_canon.parent_path();
     bool saved_state = true;
-    teardown_mod_resources(mod_id);
     fs::remove_all(target_canon, ec);
     if (ec) {
         if (out_error) *out_error = "Failed to delete mod files: " + ec.message();
@@ -1191,13 +1195,13 @@ bool HotReloadManager::delete_mod(std::string_view mod_id, std::string* out_erro
     if (b_.crash_guard) {
         b_.crash_guard->clear_quarantine(mod_id);
     }
-    reload_all_mods();
     const fs::path priv_dir = b_.private_files_dir.empty()
                                   ? core::path_from_utf8(effective_base_files_dir())
                                   : core::path_from_utf8(b_.private_files_dir);
     if (!priv_dir.empty()) {
         data::PrivateNativeDclStore::clear_attestation(priv_dir, mod_id);
     }
+    (void)reload_after_mutation();
     if (b_.logger) {
         b_.logger->log(ARK_LOG_INFO, "HotReload", "Deleted user mod '" + std::string(mod_id) + "'");
     }

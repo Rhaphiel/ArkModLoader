@@ -22,27 +22,6 @@ inline void encode_image_process_result(lua_State* L, const ImageProcessResult& 
 inline ImageProcessSpec decode_image_process_spec(lua_State* L, int idx);
 inline PlaceholderCoverSpec decode_placeholder_cover_spec(lua_State* L, int idx);
 
-bool check_platform_cap(lua_State* L, LuaScriptHost* host, uint32_t cap, const char* cap_name) {
-    if (!host) return false;
-    if (host->has_capability(caller_mod_id(L), cap)) return true;
-    lua_pushnil(L);
-    lua_pushfstring(L, "missing required capability '%s'", cap_name);
-    return false;
-}
-
-PlatformBridgeService::DialogCallback make_lua_dialog_cb(lua_State* L, LuaScriptHost* host, int arg_idx) {
-    if (!lua_isfunction(L, arg_idx)) return {};
-    const std::string owner = caller_mod_id(L).empty() ? "unknown" : caller_mod_id(L);
-    auto fn_guard = retain_lua_ref(L, host, arg_idx);
-    return [host, fn_guard, owner](uint64_t req_id, bool accepted, const std::string& text) {
-        invoke_lua_callback(host, fn_guard, owner, "platform dialog", 3, [&](lua_State* st) {
-            lua_pushboolean(st, accepted ? 1 : 0);
-            lua_pushlstring(st, text.data(), text.size());
-            lua_pushinteger(st, static_cast<lua_Integer>(req_id));
-        });
-    };
-}
-
 PlatformBridgeService::PickerCallback make_lua_picker_cb(lua_State* L, LuaScriptHost* host, int arg_idx) {
     luaL_checktype(L, arg_idx, LUA_TFUNCTION);
     const std::string owner = caller_mod_id(L).empty() ? "unknown" : caller_mod_id(L);
@@ -122,20 +101,13 @@ bool is_confined_import_path(LuaScriptHost* host, const PlatformBridgeService* b
 }
 } // namespace
 
-int lua_platform_extract_zip_secure(lua_State* L) {
-    auto* host = get_host(L);
-    if (!check_platform_cap(L, host, ARK_CAP_FILE_IMPORT, "file_import")) return 2;
-    const char *zp = luaL_checkstring(L, 1), *dp = luaL_checkstring(L, 2);
-    auto* b = host->service<PlatformBridgeService>();
-    if (!is_confined_import_path(host, b, caller_mod_id(L), zp, true, false) ||
-        !is_confined_import_path(host, b, caller_mod_id(L), dp, false, true)) {
-        lua_pushboolean(L, 0); lua_pushliteral(L, "ZIP extraction paths must stay within import staging or mod private data directory"); return 2;
+static ZipExtractResult extract_zip_secure_lua(LuaScriptHost* host, const std::string& mod_id, const char* zp, const char* dp) {
+    auto* b = host ? host->service<PlatformBridgeService>() : nullptr;
+    if (!is_confined_import_path(host, b, mod_id, zp, true, false) ||
+        !is_confined_import_path(host, b, mod_id, dp, false, true)) {
+        return {false, 0, 0, "ZIP extraction paths must stay within import staging or mod private data directory"};
     }
-    const auto res = PlatformBridgeService::extract_zip_secure(zp, dp);
-    lua_pushboolean(L, res.ok ? 1 : 0);
-    if (!res.ok) { lua_pushlstring(L, res.error.data(), res.error.size()); return 2; }
-    lua_pushinteger(L, res.file_count); lua_pushinteger(L, static_cast<lua_Integer>(res.total_bytes));
-    return 3;
+    return PlatformBridgeService::extract_zip_secure(zp, dp);
 }
 
 static std::optional<std::string> sha256_file_lua(PlatformBridgeService& b, LuaScriptHost* host, const std::string& m, const char* p, std::string* err) {
@@ -149,74 +121,29 @@ static std::optional<AssetStoreRecord> store_commit_lua(PlatformBridgeService& b
     return b.store_commit(ns, id, staged, err);
 }
 
-int lua_platform_store_get(lua_State* L) {
-    auto* host = get_host(L);
-    if (!check_platform_cap(L, host, ARK_CAP_FILE_IMPORT, "file_import")) return 2;
-    auto* b = host->service<PlatformBridgeService>();
-    if (!b) { lua_pushnil(L); return 1; }
-    const char *ns = luaL_checkstring(L, 1), *id = luaL_checkstring(L, 2);
-    if (!is_privileged_store_caller(caller_mod_id(L), ns)) { lua_pushnil(L); lua_pushliteral(L, "store namespace must match active mod id"); return 2; }
-    if (auto rec = b->store_get(ns, id)) push_asset_record(L, *rec); else lua_pushnil(L);
-    return 1;
-}
-
-int lua_platform_store_list(lua_State* L) {
-    auto* host = get_host(L);
-    if (!check_platform_cap(L, host, ARK_CAP_FILE_IMPORT, "file_import")) return 2;
-    const char* ns = luaL_checkstring(L, 1);
-    if (!is_privileged_store_caller(caller_mod_id(L), ns)) { lua_pushnil(L); lua_pushliteral(L, "store namespace must match active mod id"); return 2; }
-    lua_newtable(L);
-    if (auto* b = host->service<PlatformBridgeService>()) {
-        const auto list = b->store_list(ns);
-        for (size_t i = 0; i < list.size(); ++i) { push_asset_record(L, list[i]); lua_seti(L, -2, static_cast<lua_Integer>(i + 1)); }
-    }
-    return 1;
-}
-
 static bool store_delete_lua(PlatformBridgeService& b, const std::string& m, const char* ns, const char* id, std::string* err) {
     if (!is_privileged_store_caller(m, ns)) { if (err) *err = "store namespace must match active mod id"; return false; }
     return b.store_delete(ns, id, err);
-}
-
-int lua_platform_store_gc(lua_State* L) {
-    auto* host = get_host(L);
-    if (!check_platform_cap(L, host, ARK_CAP_FILE_IMPORT, "file_import")) return 2;
-    const char *ns = luaL_checkstring(L, 1), *id = luaL_checkstring(L, 2);
-    if (!is_privileged_store_caller(caller_mod_id(L), ns)) { lua_pushinteger(L, 0); lua_pushliteral(L, "store namespace must match active mod id"); return 2; }
-    auto* b = host->service<PlatformBridgeService>();
-    lua_pushinteger(L, b ? b->store_gc(ns, id) : 0);
-    return 1;
 }
 
 static bool parse_toast_long(lua_State* L) {
     return lua_isstring(L, 2) ? std::string_view(lua_tostring(L, 2)) == "long" : (lua_isboolean(L, 2) && lua_toboolean(L, 2) != 0);
 }
 
-static PlatformBridgeService::ImageCallback make_lua_image_cb(lua_State* L, LuaScriptHost* host, int idx) {
-    if (!lua_isfunction(L, idx)) return {};
-    const std::string owner = caller_mod_id(L).empty() ? "unknown" : caller_mod_id(L);
-    auto g = retain_lua_ref(L, host, idx);
-    return [host, g, owner](uint64_t rid, const ImageProcessResult& res) {
-        invoke_lua_callback(host, g, owner, "platform image", 2, [&](lua_State* st) {
-            encode_image_process_result(st, res); lua_pushinteger(st, static_cast<lua_Integer>(rid));
-        });
-    };
-}
-
-static std::optional<uint64_t> process_image_lua(PlatformBridgeService& b, LuaScriptHost* host, const std::string& m, const ImageProcessSpec& s, lua_State* L, std::string* err) {
+static std::optional<uint64_t> process_image_lua(PlatformBridgeService& b, LuaScriptHost* host, const std::string& m, const ImageProcessSpec& s, PlatformBridgeService::ImageCallback cb, std::string* err) {
     if (!is_confined_import_path(host, &b, m, s.src_path, true, false) || !is_confined_import_path(host, &b, m, s.dst_path, true, true)) {
         if (err) *err = "Image paths must stay within staging, mod data, or asset store";
         return std::nullopt;
     }
-    return b.process_image(m, s, make_lua_image_cb(L, host, 4));
+    return b.process_image(m, s, std::move(cb));
 }
 
-static std::optional<uint64_t> render_placeholder_cover_lua(PlatformBridgeService& b, LuaScriptHost* host, const std::string& m, const PlaceholderCoverSpec& s, lua_State* L, std::string* err) {
+static std::optional<uint64_t> render_placeholder_cover_lua(PlatformBridgeService& b, LuaScriptHost* host, const std::string& m, const PlaceholderCoverSpec& s, PlatformBridgeService::ImageCallback cb, std::string* err) {
     if (!is_confined_import_path(host, &b, m, s.dst_path, true, true)) {
         if (err) *err = "Placeholder output path must stay within staging, mod data, or asset store";
         return std::nullopt;
     }
-    return b.render_placeholder_cover(m, s, make_lua_image_cb(L, host, 3));
+    return b.render_placeholder_cover(m, s, std::move(cb));
 }
 
 #include "generated/idl_platform_lua_bind.generated.hpp"

@@ -7,8 +7,11 @@
 #include "ark/core/ios_debug_mode.hpp"
 #include "ark/core/ios_static_bridge.hpp"
 
+struct mach_header_64;
+
 namespace ark::ios {
 
+const struct mach_header_64* find_ios_main_executable(const char** out_name = nullptr) noexcept;
 core::IosCodeSignProbeResult probe_ios_codesign_status() noexcept;
 core::IosAdaptivePolicy evaluate_ios_adaptive_policy(
     const core::StaticBridgeTable* static_bridge,

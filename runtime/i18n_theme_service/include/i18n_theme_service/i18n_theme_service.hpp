@@ -18,12 +18,13 @@
 #include "ark/core/trampoline_slot_pool.hpp"
 #include "ark/core/vfs.hpp"
 #include "ark_i18n_theme_api.h"
-#include "audio_service/audio_port.hpp"
 #include "cocos312/game_string.hpp"
 #include "ui_service/ui_tree_port.hpp"
-#include "vfs_service/vfs_port.hpp"
 
 namespace ark::runtime {
+
+class IAudioPort;
+class IVfsPort;
 
 struct ThemeCsbRule {
     std::string pattern;

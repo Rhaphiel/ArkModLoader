@@ -34,6 +34,12 @@ inline constexpr uint32_t kStaticBridgeVersion = 2u;
 inline constexpr uint32_t kStaticBridgeMachO = 1u;
 inline constexpr uint32_t kStaticBridgeElf = 2u;
 
+struct alignas(8) ArkStaticVTableBridgeExt {
+    uint32_t vtable_offset; /* Byte offset of ArkStaticVTableEntry[vtable_count] in __ARK_DATA */
+    uint32_t vtable_count;  /* Number of AOT-bridged vtable slots */
+};
+static_assert(sizeof(ArkStaticVTableBridgeExt) == 8, "ArkStaticVTableBridgeExt ABI size must be 8 bytes");
+
 enum class StaticImmKind : uint32_t {
     MovzW = 1u, /* MOVZ Wd, #(base_imm + delta) */
     Ldr64 = 2u, /* LDR  Xd, [Xn, #(base_imm + delta) * 8] */
@@ -75,6 +81,8 @@ struct alignas(8) ArkStaticBridgeHeader {
 };
 static_assert(sizeof(ArkStaticBridgeHeader) == 80);
 static_assert(offsetof(ArkStaticBridgeHeader, target_build_id) == 48);
+inline constexpr uint32_t kStaticBridgeHeaderWithVTableSize =
+    static_cast<uint32_t>(sizeof(ArkStaticBridgeHeader) + sizeof(ArkStaticVTableBridgeExt));
 
 struct alignas(8) ArkStaticInlineEntry {
     uint64_t head_slot_ptr;  /* RW: std::atomic<void*>* read by __ARK_TEXT stub (0 = unhooked) */
@@ -100,6 +108,13 @@ struct alignas(8) ArkStaticImmEntry {
     uint32_t kind;       /* StaticImmKind */
 };
 static_assert(sizeof(ArkStaticImmEntry) == 16, "ArkStaticImmEntry ABI size must be 16 bytes");
+
+struct alignas(8) ArkStaticVTableEntry {
+    uint64_t detour_fn_ptr; /* RW: active detour pointer read by __ARK_TEXT stub (0 = unhooked -> B orig_fn) */
+    uint32_t slot_rva;      /* RVA of vtable slot in __DATA_CONST,__const / __DATA,__const */
+    uint32_t orig_fn_rva;   /* Pristine RVA of original virtual function in __TEXT */
+};
+static_assert(sizeof(ArkStaticVTableEntry) == 16, "ArkStaticVTableEntry ABI size must be 16 bytes");
 
 class StaticBridgeTable {
 public:
@@ -157,6 +172,7 @@ public:
         if (prefix.magic != kStaticBridgeMagic || prefix.header_size > data_size) return false;
 
         ArkStaticBridgeHeader hdr{};
+        ArkStaticVTableBridgeExt vt_ext{};
         if (prefix.version == kStaticBridgeLegacyVersion) {
             if (prefix.header_size < sizeof(prefix)) return false;
             hdr.header_size = prefix.header_size;
@@ -173,10 +189,15 @@ public:
             hdr.text_size = prefix.text_size;
             hdr.target_build_id_len = sizeof(prefix.target_uuid);
             std::memcpy(hdr.target_build_id, prefix.target_uuid, sizeof(prefix.target_uuid));
-        } else if (prefix.version == kStaticBridgeVersion && prefix.header_size == sizeof(hdr)) {
+        } else if (prefix.version == kStaticBridgeVersion &&
+                   (prefix.header_size == sizeof(hdr) ||
+                    prefix.header_size == kStaticBridgeHeaderWithVTableSize)) {
             std::memcpy(&hdr, data_ptr, sizeof(hdr));
             if (!hdr.target_build_id_len || hdr.target_build_id_len > sizeof(hdr.target_build_id) ||
                 hdr.reserved || is_all_zero(hdr.target_build_id, hdr.target_build_id_len)) return false;
+            if (prefix.header_size == kStaticBridgeHeaderWithVTableSize) {
+                std::memcpy(&vt_ext, static_cast<const uint8_t*>(data_ptr) + sizeof(hdr), sizeof(vt_ext));
+            }
         } else {
             return false;
         }
@@ -194,6 +215,7 @@ public:
             {hdr.inline_offset, hdr.inline_count, sizeof(ArkStaticInlineEntry)},
             {hdr.gate_offset, hdr.gate_count, sizeof(ArkStaticGateEntry)},
             {hdr.imm_offset, hdr.imm_count, sizeof(ArkStaticImmEntry)},
+            {vt_ext.vtable_offset, vt_ext.vtable_count, sizeof(ArkStaticVTableEntry)},
         };
         size_t min_offset = hdr.header_size;
         for (const auto& range : ranges) {
@@ -224,10 +246,15 @@ public:
                            ? reinterpret_cast<ArkStaticImmEntry*>(base_bytes + hdr.imm_offset)
                            : nullptr;
         imm_count_ = hdr.imm_count;
+        vtable_entries_ = vt_ext.vtable_count
+                              ? reinterpret_cast<ArkStaticVTableEntry*>(base_bytes + vt_ext.vtable_offset)
+                              : nullptr;
+        vtable_count_ = vt_ext.vtable_count;
 
         inline_index_.reserve(inline_count_);
         gate_index_.reserve(gate_count_);
         imm_index_.reserve(imm_count_);
+        vtable_index_.reserve(vtable_count_);
         pristine_words_.reserve(inline_count_ + gate_count_ + imm_count_);
 
         for (size_t i = 0; i < inline_count_; ++i) {
@@ -272,10 +299,21 @@ public:
             pristine_words_.push_back(PristineWord{rva, imm_entries_[i].base_word});
         }
 
+        for (size_t i = 0; i < vtable_count_; ++i) {
+            const uint32_t slot_rva = vtable_entries_[i].slot_rva;
+            const uint32_t orig_rva = vtable_entries_[i].orig_fn_rva;
+            if ((slot_rva % 8u) != 0u || slot_rva >= hdr.text_rva ||
+                (orig_rva % 4u) != 0u || orig_rva >= hdr.text_rva ||
+                !vtable_index_.emplace(slot_rva, i).second) {
+                reset();
+                return false;
+            }
+        }
+
         std::sort(pristine_words_.begin(), pristine_words_.end(),
                   [](const PristineWord& a, const PristineWord& b) { return a.rva < b.rva; });
 
-        valid_ = (inline_count_ > 0 || gate_count_ > 0 || imm_count_ > 0);
+        valid_ = (inline_count_ > 0 || gate_count_ > 0 || imm_count_ > 0 || vtable_count_ > 0);
         return valid_;
     }
 
@@ -292,9 +330,12 @@ public:
         gate_count_ = 0;
         imm_entries_ = nullptr;
         imm_count_ = 0;
+        vtable_entries_ = nullptr;
+        vtable_count_ = 0;
         inline_index_.clear();
         gate_index_.clear();
         imm_index_.clear();
+        vtable_index_.clear();
         pristine_words_.clear();
     }
 
@@ -306,11 +347,57 @@ public:
         const auto rva = vaddr_to_rva(address);
         return rva && inline_index_.contains(*rva);
     }
+    [[nodiscard]] bool covers_vtable_slot(uintptr_t slot_vaddr) const noexcept {
+        const auto rva = vaddr_to_rva(slot_vaddr);
+        return rva && (*rva % 8u) == 0u && vtable_index_.contains(*rva);
+    }
     [[nodiscard]] size_t inline_count() const noexcept { return inline_count_; }
     [[nodiscard]] size_t gate_count() const noexcept { return gate_count_; }
     [[nodiscard]] size_t imm_count() const noexcept { return imm_count_; }
+    [[nodiscard]] size_t vtable_count() const noexcept { return vtable_count_; }
     [[nodiscard]] uint32_t text_rva() const noexcept { return text_rva_; }
     [[nodiscard]] uint32_t text_size() const noexcept { return text_size_; }
+
+    [[nodiscard]] std::optional<uintptr_t> read_pristine_vtable_slot(uintptr_t slot_vaddr) const noexcept {
+        const auto rva = vaddr_to_rva(slot_vaddr);
+        if (!rva || (*rva % 8u) != 0u) return std::nullopt;
+        const auto it = vtable_index_.find(*rva);
+        if (it == vtable_index_.end()) return std::nullopt;
+        return image_base_ + static_cast<uintptr_t>(vtable_entries_[it->second].orig_fn_rva);
+    }
+
+    [[nodiscard]] std::optional<void*> install_vtable_slot(void** slot_addr, void* replacement_fn) noexcept {
+        if (!valid_ || !slot_addr || !replacement_fn) return std::nullopt;
+        const auto rva = vaddr_to_rva(reinterpret_cast<uintptr_t>(slot_addr));
+        if (!rva || (*rva % 8u) != 0u) return std::nullopt;
+        const auto it = vtable_index_.find(*rva);
+        if (it == vtable_index_.end()) return std::nullopt;
+        auto& entry = vtable_entries_[it->second];
+        void* orig_fn = reinterpret_cast<void*>(image_base_ + static_cast<uintptr_t>(entry.orig_fn_rva));
+        atomic_store_release(&entry.detour_fn_ptr, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(replacement_fn)));
+        return orig_fn;
+    }
+
+    bool patch_vtable_slot(void** slot_addr, void* new_fn) noexcept {
+        if (!valid_ || !slot_addr || !new_fn) return false;
+        const auto rva = vaddr_to_rva(reinterpret_cast<uintptr_t>(slot_addr));
+        if (!rva || (*rva % 8u) != 0u) return false;
+        const auto it = vtable_index_.find(*rva);
+        if (it == vtable_index_.end()) return false;
+        atomic_store_release(&vtable_entries_[it->second].detour_fn_ptr,
+                             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(new_fn)));
+        return true;
+    }
+
+    bool clear_vtable_slot(void** slot_addr) noexcept {
+        if (!valid_ || !slot_addr) return false;
+        const auto rva = vaddr_to_rva(reinterpret_cast<uintptr_t>(slot_addr));
+        if (!rva || (*rva % 8u) != 0u) return false;
+        const auto it = vtable_index_.find(*rva);
+        if (it == vtable_index_.end()) return false;
+        atomic_store_release(&vtable_entries_[it->second].detour_fn_ptr, uint64_t{0});
+        return true;
+    }
 
     /**
      * Overlays pristine (pre-AOT-bridge) 4-byte instruction words onto `out_buf` for any
@@ -538,10 +625,13 @@ private:
     size_t gate_count_ = 0;
     ArkStaticImmEntry* imm_entries_ = nullptr;
     size_t imm_count_ = 0;
+    ArkStaticVTableEntry* vtable_entries_ = nullptr;
+    size_t vtable_count_ = 0;
 
     std::unordered_map<uint32_t, size_t> inline_index_;
     std::unordered_map<uint32_t, size_t> gate_index_;
     std::unordered_map<uint32_t, size_t> imm_index_;
+    std::unordered_map<uint32_t, size_t> vtable_index_;
     std::vector<PristineWord> pristine_words_;
 };
 

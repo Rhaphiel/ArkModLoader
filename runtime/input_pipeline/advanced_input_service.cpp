@@ -11,6 +11,9 @@
 #include "chart_pipeline/chart_pipeline_port.hpp"
 #include "game/arctap_entry.hpp"
 #include "game/targets.hpp"
+#include "gameplay_service/gameplay_port.hpp"
+#include "sandbox_service/isolation_port.hpp"
+#include "ui_service/touch_port.hpp"
 
 namespace ark::runtime {
 

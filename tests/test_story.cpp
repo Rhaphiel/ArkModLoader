@@ -30,6 +30,7 @@
 #include "extensions/first_party_extensions.hpp"
 #include "game/targets.hpp"
 #include "gameplay_service/gameplay_events.hpp"
+#include "gameplay_service/gameplay_port.hpp"
 #include "hook_service/hook_arbitration_service.hpp"
 #include "host/runtime_host.hpp"
 #include "registry_service/registry_service.hpp"
@@ -43,21 +44,6 @@ namespace ark::tests {
 namespace {
 
 namespace fs = std::filesystem;
-
-class StoryTestStorage final : public core::IStorageProvider {
-public:
-    explicit StoryTestStorage(fs::path root) : root_(std::move(root)) {}
-    std::string mods_root_dir() const override { return (root_ / "mods").generic_string(); }
-    std::string cache_dir() const override { return (root_ / "cache").generic_string(); }
-    std::string logs_dir() const override { return (root_ / "logs").generic_string(); }
-    bool file_exists(std::string_view p) const override {
-        std::error_code ec;
-        return fs::is_regular_file(fs::path(p), ec);
-    }
-
-private:
-    fs::path root_;
-};
 
 void dummy_vfunc_sentinel() {}
 
@@ -221,7 +207,7 @@ runtime::RuntimeHostConfig make_story_host_config(const fs::path& root,
     cfg.image = std::move(image);
     cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
     cfg.logger = std::make_unique<ConsoleLogger>();
-    cfg.storage = std::make_unique<StoryTestStorage>(root);
+    cfg.storage = std::make_unique<TempDirectoryStorage>(root);
     cfg.create_node_ops = [out_ops](const core::IBinaryImage&, core::ILogger*, const core::RttiResolver*) {
         auto ops = std::make_unique<MockNodeOps>();
         if (out_ops) *out_ops = ops.get();

@@ -1,10 +1,13 @@
 #include "support/test_assert.hpp"
 #include "support/test_elf.hpp"
+#include "support/test_files.hpp"
 #include "support/test_host_fixtures.hpp"
 #include "support/test_nodes.hpp"
 #include "support/test_game_scene_fixtures.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -23,9 +26,14 @@
 #include "chart_service/aff_document.hpp"
 #include "chart_service/catalog_service.hpp"
 #include "chart_service/custom_chart_service.hpp"
+#include "chart_service/live_catalog_service.hpp"
 #include "cocos312/game_string.hpp"
+#include "game/catalog_tree_adapter.hpp"
 #include "game/targets.hpp"
+#include "game/views/game_system_views.hpp"
+#include "host/main_thread_dispatcher.hpp"
 #include "gameplay_service/gameplay_context.hpp"
+#include "gameplay_service/gameplay_events.hpp"
 #include "history_service/history_service.hpp"
 #include "hook_service/hook_arbitration_service.hpp"
 #include "registry_service/registry_service.hpp"
@@ -497,7 +505,7 @@ void test_song_select_service_takeover_and_play_launch_lua() {
         assert(ok_blk == false)
 
         -- 5. Allowed programmatic launch succeeds & records last session!
-        local ok_go = ark.play.launch("sayonarahatsukoi", 2, 0)
+        local ok_go = ark.play.launch("sayonarahatsukoi", 2, { game_mode = 4294967297 })
         assert(ok_go == true)
         local sess = ark.play.get_last_session()
         assert(sess.song_id == "sayonarahatsukoi" and sess.difficulty == 2 and sess.programmatic == true)
@@ -544,191 +552,208 @@ void test_song_select_service_takeover_and_play_launch_lua() {
     fs::remove_all(tmp_dir, ec);
 }
 
-void test_offline_history_pack_song_view_model_and_independent_results() {
-    using namespace ark::core;
-    using namespace ark::bindings;
+namespace {
+
+void seed_sample_history(const std::string& hist_file) {
     using namespace ark::runtime;
-    using G = GameplaySeams;
+    HistoryService hist(hist_file);
+    hist.set_display_name("ArcTester");
+    hist.set_selected_partner(42);
+    CompletedRunRecord r1;
+    r1.song_id = "sayonarahatsukoi";
+    r1.pack_id = "base";
+    r1.difficulty = 2;
+    r1.score = 9920500;
+    r1.max_pure = 400;
+    r1.pure = 100;
+    r1.max_combo = 500;
+    r1.hp = 100.0f;
+    const auto saved1 = hist.record_run(r1, 0);
+    ARK_CHECK(saved1.grade == "EX+" && saved1.clear_lamp == ClearLamp::PureMemory &&
+              saved1.is_new_best && saved1.is_new_lamp);
 
-    const auto tmp_dir = std::filesystem::temp_directory_path() / "ark_m25_test";
-    std::filesystem::remove_all(tmp_dir);
-    std::filesystem::create_directories(tmp_dir);
-    const std::string hist_file = (tmp_dir / "offline_history.dat").string();
+    CompletedRunRecord r2;
+    r2.song_id = "fairytale";
+    r2.pack_id = "base";
+    r2.difficulty = 2;
+    r2.score = 9350000;
+    r2.max_pure = 300;
+    r2.pure = 120;
+    r2.far = 15;
+    r2.max_combo = 435;
+    r2.hp = 88.0f;
+    const auto saved2 = hist.record_run(r2, 0);
+    ARK_CHECK(saved2.grade == "A" && saved2.clear_lamp == ClearLamp::FullRecall);
+}
 
-    // 1. Isolated HistoryService grade/lamp math + atomic persistence roundtrip
-    {
-        HistoryService hist(hist_file);
-        hist.set_display_name("ArcTester");
-        hist.set_selected_partner(42);
-        CompletedRunRecord r1;
-        r1.song_id = "sayonarahatsukoi";
-        r1.pack_id = "base";
-        r1.difficulty = 2;
-        r1.score = 9920500;
-        r1.max_pure = 400;
-        r1.pure = 100;
-        r1.far = 0;
-        r1.lost = 0;
-        r1.max_combo = 500;
-        r1.hp = 100.0f;
-        const auto saved1 = hist.record_run(r1, 0);
-        ARK_CHECK(saved1.grade == "EX+");
-        ARK_CHECK(saved1.clear_lamp == ClearLamp::PureMemory);
-        ARK_CHECK(saved1.is_new_best);
-        ARK_CHECK(saved1.is_new_lamp);
+struct SongSelectResultsFixture {
+    files::ScopedTempDir tmp;
+    runtime::HistoryService hist;
+    core::VirtualFileSystem vfs;
+    runtime::CustomChartService custom_charts;
+    runtime::ModStorageService storage;
+    runtime::CatalogService catalog;
+    MockNodeOps* ops_raw = nullptr;
+    runtime::CocosBridge bridge;
+    runtime::OnlineSyncIsolator isolator;
+    runtime::GameplayContext gctx;
+    DummyBinaryImage fake_img;
+    core::RttiResolver resolver;
+    WritableVTableHookBackend hook_backend;
+    core::NativeHookRegistry hook_reg;
+    runtime::RegistryService registry;
+    runtime::HookArbitrationService hook_arb;
+    std::vector<void*> ss_vtable;
+    runtime::SongSelectService ss_svc;
+    std::unordered_map<std::string, bindings::GameStdString> song_objs;
+    MockNode* ss_node = nullptr;
+    MockNode* pack_layer = nullptr;
+    MockNode* title_lbl = nullptr;
+    MockNode* artist_lbl = nullptr;
+    MockNode* jacket_spr = nullptr;
+    runtime::ArkNodeHandle ss_root = runtime::kInvalidNodeHandle;
+    int retry_fallback_calls = 0;
+    std::unique_ptr<TestLuaHost> lua;
+    static inline int g_launched = 0;
 
-        CompletedRunRecord r2;
-        r2.song_id = "fairytale";
-        r2.pack_id = "base";
-        r2.difficulty = 2;
-        r2.score = 9350000;
-        r2.max_pure = 300;
-        r2.pure = 120;
-        r2.far = 15;
-        r2.lost = 0;
-        r2.max_combo = 435;
-        r2.hp = 88.0f;
-        const auto saved2 = hist.record_run(r2, 0);
-        ARK_CHECK(saved2.grade == "A");
-        ARK_CHECK(saved2.clear_lamp == ClearLamp::FullRecall);
+    static std::string make_seeded_history_path(const std::filesystem::path& p) {
+        seed_sample_history(p.string());
+        return p.string();
     }
+
+    explicit SongSelectResultsFixture(const char* prefix)
+        : tmp(prefix),
+          hist(make_seeded_history_path(tmp / "offline_history.dat")),
+          custom_charts(vfs, (tmp / "cache").string()),
+          storage((tmp / "mod_data").string()),
+          catalog(&custom_charts, &storage),
+          bridge([&] {
+              auto m = std::make_unique<MockNodeOps>();
+              ops_raw = m.get();
+              return m;
+          }()),
+          gctx(&bridge, &isolator),
+          resolver(fake_img),
+          hook_reg(&fake_img, &hook_backend),
+          hook_arb(&registry),
+          ss_vtable(bindings::SongSelectSeams::kSongSelectExpectedSlots, nullptr),
+          ss_svc(fake_img, resolver, hook_reg, &bridge, &catalog, nullptr) {
+        using namespace ark::bindings;
+        using namespace ark::runtime;
+        catalog.set_asset_reader([](std::string_view p) -> std::optional<std::string> {
+            if (p == "songs/packlist") {
+                return R"({"packs":[{"id":"base","name_localized":{"en":"Arcaea"}},{"id":"custom_pack","name_localized":{"en":"Community Pack"}}]})";
+            }
+            if (p == "songs/songlist") {
+                return R"({"songs":[
+                    {"id":"sayonarahatsukoi","title_localized":{"en":"Sayonara Hatsukoi"},"artist":"REDSHiFT","bpm":"178","bpm_base":178,"set":"base","side":0,"date":1489017600,"difficulties":[{"ratingClass":0,"rating":1},{"ratingClass":2,"rating":7}]},
+                    {"id":"fairytale","title_localized":{"en":"Fairytale"},"artist":"chitose","bpm":"134","bpm_base":134,"set":"base","side":0,"date":1489017601,"difficulties":[{"ratingClass":2,"rating":7}]},
+                    {"id":"grievouslady","title_localized":{"en":"Grievous Lady"},"artist":"Team Grimoire vs Laur","bpm":"210","bpm_base":210,"set":"custom_pack","side":1,"date":1522195200,"difficulties":[{"ratingClass":2,"rating":11}]}
+                ]})";
+            }
+            return std::nullopt;
+        });
+        ARK_CHECK(catalog.reload());
+        gctx.set_sandbox_mode(ARK_SANDBOX_STANDARD);
+
+        ss_node = ops_raw->alloc_node("SongSelectScene");
+        pack_layer = ops_raw->alloc_node("PackListLayer");
+        MockNode* song_layer = ops_raw->alloc_node("SongListLayer");
+        MockNode* sel_layer = ops_raw->alloc_node("SelectedSongLayer");
+        title_lbl = ops_raw->alloc_node("titleLabel-fullnolocalize");
+        artist_lbl = ops_raw->alloc_node("artistLabel-fullnolocalize");
+        jacket_spr = ops_raw->alloc_node("jacketImage");
+        ops_raw->add_child(sel_layer, title_lbl, 0);
+        ops_raw->add_child(sel_layer, artist_lbl, 0);
+        ops_raw->add_child(sel_layer, jacket_spr, 0);
+        sel_layer->named_children["titleLabel-fullnolocalize"] = title_lbl;
+        sel_layer->named_children["artistLabel-fullnolocalize"] = artist_lbl;
+        sel_layer->named_children["jacketImage"] = jacket_spr;
+        ops_raw->add_child(ss_node, pack_layer, 0);
+        ops_raw->add_child(ss_node, song_layer, 0);
+        ops_raw->add_child(ss_node, sel_layer, 0);
+        ss_node->named_children["PackListLayer"] = pack_layer;
+        ss_node->named_children["SongListLayer"] = song_layer;
+        ss_node->named_children["SelectedSongLayer"] = sel_layer;
+        ss_root = bridge.register_scene_root(ss_node, "SongSelectScene");
+
+        ss_svc.bind_hook_arbitration(&hook_arb);
+        ss_svc.bind_history(&hist);
+        ss_svc.bind_gameplay(&gctx);
+        g_launched = 0;
+        ss_vtable[SongSelectSeams::kSongSelectOnDiffChangedSlot] = reinterpret_cast<void*>(
+            static_cast<void(*)(void*, int32_t)>([](void*, int32_t) {}));
+        ss_vtable[SongSelectSeams::kSongSelectSelectSongSlot] = reinterpret_cast<void*>(
+            static_cast<void(*)(void*, void*, int32_t, bool)>([](void*, void*, int32_t, bool) {}));
+        ss_vtable[SongSelectSeams::kSongSelectSongSelectedSlot] = reinterpret_cast<void*>(
+            static_cast<void(*)(void*, void*, int32_t, int32_t, void*, bool, bool)>(
+                [](void*, void*, int32_t, int32_t, void*, bool, bool) { ++g_launched; }));
+        ARK_CHECK(ss_svc.install_on_vtable(ss_vtable.data(), ss_vtable.size()));
+        ss_svc.attach_scene(ss_node, ss_root);
+
+        for (const char* sid : {"sayonarahatsukoi", "fairytale", "grievouslady"}) {
+            GameStdString gs{};
+            const size_t n = std::strlen(sid);
+            gs.s.size_shifted = static_cast<uint8_t>(n << 1);
+            std::memcpy(gs.s.chars, sid, n + 1);
+            song_objs[sid] = gs;
+        }
+        ss_svc.set_song_lookup_override([this](std::string_view id) -> void* {
+            auto it = song_objs.find(std::string(id));
+            return (it != song_objs.end()) ? static_cast<void*>(&it->second) : nullptr;
+        });
+        ss_svc.set_retry_launcher([this](std::string_view, int32_t, int32_t, std::string*) -> bool {
+            ++retry_fallback_calls;
+            return true;
+        });
+
+        TestLuaBindings sb;
+        sb.ui = &bridge;
+        sb.catalog = &catalog;
+        sb.song_select = &ss_svc;
+        sb.gameplay = &gctx;
+        sb.history = &hist;
+        sb.registry = &registry;
+        sb.hooks = &hook_arb;
+        sb.sandbox_mode = ARK_SANDBOX_STANDARD;
+        lua = std::make_unique<TestLuaHost>(std::move(sb));
+        lua->dispatch_scene_enter("SongSelectScene", ss_root);
+    }
+
+    ~SongSelectResultsFixture() {
+        bridge.cleanup_scene(ss_node, false);
+    }
+};
+
+} // namespace
+
+void test_offline_history_grades_and_persistence() {
+    using namespace ark::runtime;
+    files::ScopedTempDir tmp("ark_hist_test");
+    const std::string hist_file = (tmp / "offline_history.dat").string();
+    seed_sample_history(hist_file);
 
     HistoryService hist(hist_file);
     const auto prof = hist.profile();
-    ARK_CHECK(prof.display_name == "ArcTester");
-    ARK_CHECK(prof.selected_partner_id == 42);
-    ARK_CHECK(prof.total_plays == 2);
-    ARK_CHECK(prof.total_clears == 2);
-    ARK_CHECK(prof.total_full_recalls == 2);
-    ARK_CHECK(prof.total_pure_memories == 1);
-    ARK_CHECK(prof.unique_charts_played == 2);
+    ARK_CHECK(prof.display_name == "ArcTester" && prof.selected_partner_id == 42);
+    ARK_CHECK(prof.total_plays == 2 && prof.total_clears == 2 &&
+              prof.total_full_recalls == 2 && prof.total_pure_memories == 1 &&
+              prof.unique_charts_played == 2);
     auto b1 = hist.get_best("sayonarahatsukoi", 2);
     ARK_CHECK(b1.has_value() && b1->best_score == 9920500 && b1->best_lamp == ClearLamp::PureMemory);
+}
 
-    // 2. Setup Catalog + SongSelect + GameplayContext + Registry + HookArbitration + Lua
-    VirtualFileSystem vfs;
-    CustomChartService custom_charts(vfs, (tmp_dir / "cache").string());
-    ModStorageService storage((tmp_dir / "mod_data").string());
-    CatalogService catalog(&custom_charts, &storage);
-    catalog.set_asset_reader([](std::string_view p) -> std::optional<std::string> {
-        if (p == "songs/packlist") {
-            return R"({
-                "packs": [
-                    {"id": "base", "name_localized": {"en": "Arcaea"}},
-                    {"id": "custom_pack", "name_localized": {"en": "Community Pack"}}
-                ]
-            })";
-        }
-        if (p == "songs/songlist") {
-            return R"({
-                "songs": [
-                    {"id": "sayonarahatsukoi", "title_localized": {"en": "Sayonara Hatsukoi"}, "artist": "REDSHiFT", "bpm": "178", "bpm_base": 178, "set": "base", "side": 0, "date": 1489017600, "difficulties": [{"ratingClass": 0, "rating": 1}, {"ratingClass": 2, "rating": 7}]},
-                    {"id": "fairytale", "title_localized": {"en": "Fairytale"}, "artist": "chitose", "bpm": "134", "bpm_base": 134, "set": "base", "side": 0, "date": 1489017601, "difficulties": [{"ratingClass": 2, "rating": 7}]},
-                    {"id": "grievouslady", "title_localized": {"en": "Grievous Lady"}, "artist": "Team Grimoire vs Laur", "bpm": "210", "bpm_base": 210, "set": "custom_pack", "side": 1, "date": 1522195200, "difficulties": [{"ratingClass": 2, "rating": 11}]}
-                ]
-            })";
-        }
-        return std::nullopt;
-    });
-    ARK_CHECK(catalog.reload());
+void test_pack_song_select_view_model_and_overrides() {
+    SongSelectResultsFixture fx("ark_ss_vm");
+    ARK_CHECK(fx.registry.has("service", "ark:history"));
+    ARK_CHECK(fx.registry.has("service", "ark:profile"));
+    ARK_CHECK(fx.registry.has("service", "ark:results"));
+    ARK_CHECK(fx.hook_arb.describe_point("ark:pack_select.presentation").has_value());
+    ARK_CHECK(fx.hook_arb.describe_point("ark:play.intro_cutscene").has_value());
+    ARK_CHECK(fx.hook_arb.describe_point("ark:results.before_show").has_value());
 
-    auto mock_ops = std::make_unique<MockNodeOps>();
-    auto* ops_raw = mock_ops.get();
-    CocosBridge bridge(std::move(mock_ops));
-    OnlineSyncIsolator isolator;
-    GameplayContext gctx(&bridge, &isolator);
-    gctx.set_sandbox_mode(ARK_SANDBOX_STANDARD);
-
-    // Mock SongSelectScene with PackListLayer, SongListLayer, SelectedSongLayer + verified CSB labels
-    MockNode* ss_node = ops_raw->alloc_node("SongSelectScene");
-    MockNode* pack_layer = ops_raw->alloc_node("PackListLayer");
-    MockNode* song_layer = ops_raw->alloc_node("SongListLayer");
-    MockNode* sel_layer  = ops_raw->alloc_node("SelectedSongLayer");
-    MockNode* title_lbl  = ops_raw->alloc_node("titleLabel-fullnolocalize");
-    MockNode* artist_lbl = ops_raw->alloc_node("artistLabel-fullnolocalize");
-    MockNode* jacket_spr = ops_raw->alloc_node("jacketImage");
-    ops_raw->add_child(sel_layer, title_lbl, 0);
-    ops_raw->add_child(sel_layer, artist_lbl, 0);
-    ops_raw->add_child(sel_layer, jacket_spr, 0);
-    sel_layer->named_children["titleLabel-fullnolocalize"] = title_lbl;
-    sel_layer->named_children["artistLabel-fullnolocalize"] = artist_lbl;
-    sel_layer->named_children["jacketImage"] = jacket_spr;
-    ops_raw->add_child(ss_node, pack_layer, 0);
-    ops_raw->add_child(ss_node, song_layer, 0);
-    ops_raw->add_child(ss_node, sel_layer, 0);
-    ss_node->named_children["PackListLayer"] = pack_layer;
-    ss_node->named_children["SongListLayer"] = song_layer;
-    ss_node->named_children["SelectedSongLayer"] = sel_layer;
-    const ArkNodeHandle ss_root = bridge.register_scene_root(ss_node, "SongSelectScene");
-
-    DummyBinaryImage fake_img;
-    RttiResolver resolver(fake_img);
-    WritableVTableHookBackend hook_backend;
-    ark::core::NativeHookRegistry hook_reg(&fake_img, &hook_backend);
-    RegistryService registry;
-    HookArbitrationService hook_arb(&registry);
-    std::vector<void*> ss_vtable(SongSelectSeams::kSongSelectExpectedSlots, nullptr);
-    SongSelectService ss_svc(fake_img, resolver, hook_reg, &bridge, &catalog, nullptr);
-    ss_svc.bind_hook_arbitration(&hook_arb);
-    ss_svc.bind_history(&hist);
-    ss_svc.bind_gameplay(&gctx);
-
-    ARK_CHECK(registry.has("service", "ark:history"));
-    ARK_CHECK(registry.has("service", "ark:profile"));
-    ARK_CHECK(registry.has("service", "ark:results"));
-    ARK_CHECK(hook_arb.describe_point("ark:pack_select.presentation").has_value());
-    ARK_CHECK(hook_arb.describe_point("ark:play.intro_cutscene").has_value());
-    ARK_CHECK(hook_arb.describe_point("ark:results.before_show").has_value());
-
-    // Install SongSelectService on mock vtable (193 slots)
-    static int g_m25_launched = 0;
-    g_m25_launched = 0;
-    ss_vtable[SongSelectSeams::kSongSelectOnDiffChangedSlot] = reinterpret_cast<void*>(
-        static_cast<void(*)(void*, int32_t)>([](void*, int32_t) {}));
-    ss_vtable[SongSelectSeams::kSongSelectSelectSongSlot] = reinterpret_cast<void*>(
-        static_cast<void(*)(void*, void*, int32_t, bool)>([](void*, void*, int32_t, bool) {}));
-    ss_vtable[SongSelectSeams::kSongSelectSongSelectedSlot] = reinterpret_cast<void*>(
-        static_cast<void(*)(void*, void*, int32_t, int32_t, void*, bool, bool)>(
-            [](void*, void*, int32_t, int32_t, void*, bool, bool) {
-                ++g_m25_launched;
-            }));
-    ARK_CHECK(ss_svc.install_on_vtable(ss_vtable.data(), ss_vtable.size()));
-    ss_svc.attach_scene(ss_node, ss_root);
-
-    std::unordered_map<std::string, GameStdString> song_objs;
-    for (const char* sid : {"sayonarahatsukoi", "fairytale", "grievouslady"}) {
-        GameStdString gs{};
-        const size_t n = std::strlen(sid);
-        gs.s.size_shifted = static_cast<uint8_t>(n << 1);
-        std::memcpy(gs.s.chars, sid, n + 1);
-        song_objs[sid] = gs;
-    }
-    ss_svc.set_song_lookup_override([&](std::string_view id) -> void* {
-        auto it = song_objs.find(std::string(id));
-        return (it != song_objs.end()) ? static_cast<void*>(&it->second) : nullptr;
-    });
-
-    int retry_fallback_calls = 0;
-    ss_svc.set_retry_launcher([&](std::string_view, int32_t, int32_t, std::string*) -> bool {
-        ++retry_fallback_calls;
-        return true;
-    });
-
-    ark::tests::TestLuaBindings sb;
-    sb.ui = &bridge;
-    sb.catalog = &catalog;
-    sb.song_select = &ss_svc;
-    sb.gameplay = &gctx;
-    sb.history = &hist;
-    sb.registry = &registry;
-    sb.hooks = &hook_arb;
-    sb.sandbox_mode = ARK_SANDBOX_STANDARD;
-    ark::tests::TestLuaHost lua(std::move(sb));
-    lua.dispatch_scene_enter("SongSelectScene", ss_root);
-
-    // 3. Test PackSelect/SongSelect view model, sorting, filtering & display overrides in Lua
     std::string err;
-    const bool ui_ok = lua.execute_script("mod_m25_ui", 20, R"LUA(
+    const bool ui_ok = fx.lua->execute_script("mod_m25_ui", 20, R"LUA(
         assert(ark.song_select.is_pack_list_visible() == true)
         local function check_pack_counts()
             local packs = ark.song_select.get_visible_packs()
@@ -745,21 +770,21 @@ void test_offline_history_pack_song_view_model_and_independent_results() {
         assert(ark.song_select.get_partner() == 42)
         assert(ark.profile.get().display_name == "ArcTester")
 
-        -- View model enriched with offline best scores & lamps
         ark.song_select.set_sort("score", false)
         local songs = ark.song_select.get_visible_songs("base", 2)
         assert(#songs == 2)
         assert(songs[1].id == "sayonarahatsukoi" and songs[1].best_score == 9920500 and songs[1].best_lamp == "pure_memory")
         assert(songs[2].id == "fairytale" and songs[2].best_score == 9350000 and songs[2].best_lamp == "full_recall")
 
-        -- Filter by cleared_only vs uncleared_only
+        ark.song_select.set_filter({ side = 4294967297, difficulty = "2", max_rating = 9.5 })
+        local filter = ark.song_select.get_filter()
+        assert(filter.side == -1 and filter.difficulty == -1 and filter.max_rating == 99)
         ark.song_select.set_filter({ uncleared_only = true })
         local un = ark.song_select.get_visible_songs("*", 2)
         assert(#un == 1 and un[1].id == "grievouslady")
         check_pack_counts()
         ark.song_select.clear_filter()
 
-        -- Display overrides
         ark.song_select.set_display_override("fairytale", { title = "Fairytale (Remastered)", jacket = "custom/ft.jpg" })
         local all_s = ark.song_select.get_visible_songs("base", 2)
         local found_ov = false
@@ -771,8 +796,6 @@ void test_offline_history_pack_song_view_model_and_independent_results() {
         assert(found_ov)
 
         ark.song_select.select_song("sayonarahatsukoi", 2, false)
-
-        -- Exclusive pack_select.presentation claim auto-restores PackListLayer on release!
         local cl = ark.hooks.claim_replace("ark:pack_select.presentation", function() return true end, { reason = "movie_wall" })
         assert(cl.ok == true)
         ark.song_select.set_pack_list_visible(false)
@@ -780,29 +803,39 @@ void test_offline_history_pack_song_view_model_and_independent_results() {
         assert(ark.hooks.release(cl.handle) == true)
         assert(ark.song_select.is_pack_list_visible() == true)
 
-        -- In STANDARD mode, offline launch overrides (aff_override) MUST be rejected
         local lok, lerr = ark.play.launch("sayonarahatsukoi", 2, { aff_override = "AudioOffset:0\\n-\\ntiming(0,180.00,4.00);\\n" })
         assert(not lok and tostring(lerr):find("ARK_SANDBOX_OFFLINE") ~= nil)
     )LUA", &err);
     ARK_CHECK(ui_ok);
-    ARK_CHECK(ss_svc.set_presentation_text("title", "Custom Card Title"));
-    ARK_CHECK(ss_svc.set_presentation_text("artist", "Custom Card Artist"));
-    ARK_CHECK(ss_svc.set_presentation_jacket("custom/jacket.jpg"));
-    ARK_CHECK(title_lbl->text == "Custom Card Title");
-    ARK_CHECK(artist_lbl->text == "Custom Card Artist");
-    ARK_CHECK(jacket_spr->texture == "custom/jacket.jpg");
-    ARK_CHECK(pack_layer->visible == true);
+    ARK_CHECK(fx.ss_svc.set_presentation_text("title", "Custom Card Title"));
+    ARK_CHECK(fx.ss_svc.set_presentation_text("artist", "Custom Card Artist"));
+    ARK_CHECK(fx.ss_svc.set_presentation_jacket("custom/jacket.jpg"));
+    ARK_CHECK(fx.title_lbl->text == "Custom Card Title" &&
+              fx.artist_lbl->text == "Custom Card Artist" &&
+              fx.jacket_spr->texture == "custom/jacket.jpg" &&
+              fx.pack_layer->visible == true);
 
-    // 4. Switch to ARK_SANDBOX_OFFLINE -> launch with full PlayLaunchOptions + intro cutscene interception!
-    gctx.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
-    lua.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+    fx.ss_svc.unregister_mod("mod_m25_ui");
+    ARK_CHECK(!fx.ss_svc.get_display_override("fairytale").has_value());
+}
 
-    ARK_CHECK(lua.execute_script("mod_m25_play", 25, R"LUA(
+void test_offline_play_launch_cutscene_and_independent_results() {
+    using namespace ark::core;
+    using namespace ark::bindings;
+    using namespace ark::runtime;
+    using G = GameplaySeams;
+
+    SongSelectResultsFixture fx("ark_ss_results");
+    fx.gctx.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+    fx.lua->set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+
+    std::string err;
+    ARK_CHECK(fx.lua->execute_script("mod_m25_play", 25, R"LUA(
         _G.cutscene_seen = nil
         _G.results_hook_seen = nil
         ark.play.on_intro_cutscene(function(ctx)
             _G.cutscene_seen = ctx.layer .. ":" .. ctx.song_id
-            return false -- skip/hide cutscene!
+            return false
         end)
         ark.hooks.modify("ark:results.before_show", function(ctx)
             _G.results_hook_seen = ctx.run.song_id .. ":" .. ctx.run.grade .. ":" .. ctx.run.clear_lamp
@@ -811,38 +844,31 @@ void test_offline_history_pack_song_view_model_and_independent_results() {
         end, 10)
 
         local ok, lerr = ark.play.launch("grievouslady", 2, {
-            game_mode = 0,
-            partner_id = 7,
-            scroll_speed = 5.5,
+            game_mode = 0, partner_id = 7, scroll_speed = 5.5,
             aff_override = "AudioOffset:0\\n-\\ntiming(0,210.00,4.00);\\n(1000,1);\\n",
-            side = 1,
-            title = "Grievous Offline"
+            side = 1, title = "Grievous Offline"
         })
         assert(ok, tostring(lerr))
         local sess = ark.play.get_last_session()
         assert(sess.song_id == "grievouslady" and sess.partner_id == 7 and sess.has_aff_override == true)
         assert(math.abs(sess.scroll_speed - 5.5) < 0.01)
     )LUA", &err));
-    ARK_CHECK(g_m25_launched == 1);
-    ARK_CHECK(gctx.has_pending_sandbox());
-    ARK_CHECK(hist.selected_partner() == 7);
+    ARK_CHECK(SongSelectResultsFixture::g_launched == 1);
+    ARK_CHECK(fx.gctx.has_pending_sandbox() && fx.hist.selected_partner() == 7);
 
-    // HiddenSongIntroLayer cutscene intercepted & hidden!
-    MockNode* intro_node = ops_raw->alloc_node("HiddenSongIntroLayer");
-    const ArkNodeHandle intro_root = bridge.register_scene_root(intro_node, "HiddenSongIntroLayer");
-    ARK_CHECK(ss_svc.notify_intro_cutscene("HiddenSongIntroLayer", intro_root) == true);
+    MockNode* intro_node = fx.ops_raw->alloc_node("HiddenSongIntroLayer");
+    const ArkNodeHandle intro_root = fx.bridge.register_scene_root(intro_node, "HiddenSongIntroLayer");
+    ARK_CHECK(fx.ss_svc.notify_intro_cutscene("HiddenSongIntroLayer", intro_root) == true);
     ARK_CHECK(intro_node->visible == false);
 
-    // 5. Simulate GameScene enter -> exit -> NormalGameResultScene enter (independent ark.Results!)
-    ss_svc.detach_scene(ss_node);
-    lua.dispatch_scene_exit("SongSelectScene", ss_root);
+    fx.ss_svc.detach_scene(fx.ss_node);
+    fx.lua->dispatch_scene_exit("SongSelectScene", fx.ss_root);
 
     alignas(16) std::array<uint8_t, G::kGameSceneSizeBytes> gs_buf{};
-    const ArkNodeHandle gs_root = bridge.register_scene_root(gs_buf.data(), "GameScene");
-    gctx.attach_game_scene(gs_buf.data(), "grievouslady", 2);
-    lua.dispatch_scene_enter("GameScene", gs_root);
+    const ArkNodeHandle gs_root = fx.bridge.register_scene_root(gs_buf.data(), "GameScene");
+    fx.gctx.attach_game_scene(gs_buf.data(), "grievouslady", 2);
+    fx.lua->dispatch_scene_enter("GameScene", gs_root);
 
-    // GameScene finishes & EXITS completely BEFORE Results is queried!
     PlayResultInfo res{};
     res.song_id = "grievouslady";
     res.difficulty = 2;
@@ -852,93 +878,295 @@ void test_offline_history_pack_song_view_model_and_independent_results() {
     res.max_pure = 1100;
     res.pure = 120;
     res.far = 14;
-    res.lost = 0;
     res.cleared = true;
-    res.track_lost = false;
-    ss_svc.notify_play_result(res, 0);
+    fx.ss_svc.notify_play_result(res, 0);
 
-    lua.dispatch_scene_exit("GameScene", gs_root);
-    gctx.detach_game_scene(gs_buf.data());
-    bridge.cleanup_scene(gs_buf.data(), false);
+    fx.lua->dispatch_scene_exit("GameScene", gs_root);
+    fx.gctx.detach_game_scene(gs_buf.data());
+    fx.bridge.cleanup_scene(gs_buf.data(), false);
 
-    MockNode* res_node = ops_raw->alloc_node("NormalGameResultScene");
-    const ArkNodeHandle res_root = bridge.register_scene_root(res_node, "NormalGameResultScene");
-    ss_svc.attach_results_scene(res_node, res_root);
-    lua.dispatch_scene_enter("NormalGameResultScene", res_root);
+    MockNode* res_node = fx.ops_raw->alloc_node("NormalGameResultScene");
+    const ArkNodeHandle res_root = fx.bridge.register_scene_root(res_node, "NormalGameResultScene");
+    fx.ss_svc.attach_results_scene(res_node, res_root);
+    fx.lua->dispatch_scene_enter("NormalGameResultScene", res_root);
 
-    ARK_CHECK(lua.execute_script("mod_m25_play", 25, R"LUA(
+    ARK_CHECK(fx.lua->execute_script("mod_m25_play", 25, R"LUA(
         assert(_G.cutscene_seen == "HiddenSongIntroLayer:grievouslady")
         assert(_G.results_hook_seen == "grievouslady:EX:full_recall")
     )LUA", &err));
 
-    lua.set_mod_experimental_apis("mod_m25_results", true);
-    ARK_CHECK(lua.execute_script("mod_m25_results", 30, R"LUA(
-        assert(_G.cutscene_seen == nil) -- isolated per-mod _ENV
-
-        -- GameScene is GONE, yet ark.results is fully alive & addressable!
-        assert(ark.game.get_scene() == nil)
-        assert(ark.results.is_active() == true)
+    fx.lua->set_mod_experimental_apis("mod_m25_results", true);
+    ARK_CHECK(fx.lua->execute_script("mod_m25_results", 30, R"LUA(
+        assert(_G.cutscene_seen == nil)
+        assert(ark.game.get_scene() == nil and ark.results.is_active() == true)
         local lr = assert(ark.results.get_last_run())
-        assert(lr.song_id == "grievouslady")
-        assert(lr.score == 9845000)
-        assert(lr.grade == "EX")
-        assert(lr.clear_lamp == "full_recall")
-        assert(lr.is_new_best == true)
-        assert(lr.not_saved == true)
+        assert(lr.song_id == "grievouslady" and lr.score == 9845000 and lr.grade == "EX")
+        assert(lr.clear_lamp == "full_recall" and lr.is_new_best == true and lr.not_saved == true)
         assert(ark.results.get_return_route() == "CustomWall")
-
         local cur = ark.scenes.current()
         assert(cur ~= nil and cur.valid == true and cur.name == "Results")
         local h = ark.scenes.of(cur.root)
         assert(h ~= nil and h.valid == true and h.name == "Results")
-
-        -- Retry directly from Results works even when SongSelectScene is inactive!
         local rok, rerr = ark.results.retry()
         assert(rok == true, tostring(rerr))
-
-        -- Offline history persisted & queryable
         local best = ark.history.get_best("grievouslady", 2)
         assert(best ~= nil and best.best_score == 9845000 and best.best_lamp == "full_recall")
     )LUA", &err));
-    ARK_CHECK(retry_fallback_calls == 1);
+    ARK_CHECK(fx.retry_fallback_calls == 1);
 
-    // Unload mod_m25_ui -> display overrides automatically cleaned up
-    ss_svc.unregister_mod("mod_m25_ui");
-    ARK_CHECK(!ss_svc.get_display_override("fairytale").has_value());
-
-    // 6. Real clean-baseline libcocos2dcpp.so RTTI checks for all M2.5 classes
     const std::string so_path = ark::tests::find_baseline_so_path();
     if (!so_path.empty()) {
         OfflineElf64Image elf;
         ARK_CHECK(elf.load(so_path));
         RttiResolver real_rtti(elf);
         ARK_CHECK(real_rtti.build_index() > 0);
-        ARK_CHECK(real_rtti.find_class(CoreTargetNames::kSelectedSongLayer) != nullptr);
-        ARK_CHECK(real_rtti.find_class(CoreTargetNames::kSongSelectionCell) != nullptr);
-        ARK_CHECK(real_rtti.find_class(CoreTargetNames::kPackSelectionCell) != nullptr);
-        ARK_CHECK(real_rtti.find_class(CoreTargetNames::kNormalGameResultScene) != nullptr);
-        ARK_CHECK(real_rtti.find_class(CoreTargetNames::kCourseGameResultScene) != nullptr);
-        ARK_CHECK(real_rtti.find_class(CoreTargetNames::kWorldGameResultScene) != nullptr);
-        ARK_CHECK(real_rtti.find_class(CoreTargetNames::kHiddenSongIntroLayer) != nullptr);
-        ARK_CHECK(real_rtti.find_class(CoreTargetNames::kFinaleSongIntroLayer) != nullptr);
-        ARK_CHECK(real_rtti.find_class(CoreTargetNames::kPartnerSelectDialog) != nullptr);
+        for (const auto name : {
+                 CoreTargetNames::kSelectedSongLayer, CoreTargetNames::kSongSelectionCell,
+                 CoreTargetNames::kPackSelectionCell, CoreTargetNames::kNormalGameResultScene,
+                 CoreTargetNames::kCourseGameResultScene, CoreTargetNames::kWorldGameResultScene,
+                 CoreTargetNames::kHiddenSongIntroLayer, CoreTargetNames::kFinaleSongIntroLayer,
+                 CoreTargetNames::kPartnerSelectDialog}) {
+            ARK_CHECK(real_rtti.find_class(name) != nullptr);
+        }
     } else {
         ARK_NOTE_SKIPPED_BASELINE_SO("test_catalog:m2_5_rtti");
     }
 
-    lua.dispatch_scene_exit("NormalGameResultScene", res_root);
-    ss_svc.detach_results_scene(res_node);
-    bridge.cleanup_scene(res_node, false);
-    bridge.cleanup_scene(intro_node, false);
-    bridge.cleanup_scene(ss_node, false);
-    std::filesystem::remove_all(tmp_dir);
+    fx.lua->dispatch_scene_exit("NormalGameResultScene", res_root);
+    fx.ss_svc.detach_results_scene(res_node);
+    fx.bridge.cleanup_scene(res_node, false);
+    fx.bridge.cleanup_scene(intro_node, false);
 }
 
+void test_catalog_pack_order_and_ownership() {
+    using namespace ark::runtime;
+    CatalogService catalog;
+    LiveCatalogService live(nullptr, &catalog);
+    TestLuaBindings sb;
+    sb.catalog = &catalog;
+    sb.live_catalog = &live;
+    TestLuaHost lua(std::move(sb));
+    std::string err;
+    const bool ok = lua.execute_script("demo.library", 0, R"LUA(
+        local c = ark.catalog
+        assert(c.define_custom_category("alpha", {order = 10}))
+        assert(c.define_custom_category("beta", {order = 20}))
+        assert(c.define_custom_category("beta", {order = -2}))
+        assert(c.define_custom_category("gamma", {order = 4294967297}))
+        local cats = c.list_custom_categories()
+        assert(#cats == 3 and cats[1].id == "beta" and cats[1].order == -2)
+        assert(cats[2].id == "gamma" and cats[2].order == 0)
+        assert(c.hot_register_pack({id = "pack_a", json = '{"id":"pack_a"}'}))
+        assert(c.hot_register_pack({id = "pack_b", json = '{"id":"pack_b"}', after_pack_id = "pack_a"}))
+        assert(c.hot_update_pack("pack_b", {before_pack_id = "pack_a"}))
+        assert(#c.live_status().custom_packs == 2)
+    )LUA", &err);
+    if (!ok) std::cerr << err << '\n';
+    ARK_CHECK(ok);
+    ARK_CHECK(lua.execute_script("demo.other", 0, R"LUA(
+        local ok, err = ark.catalog.hot_register_pack({id = "pack_a", json = '{"id":"pack_a"}'})
+        assert(not ok and err)
+    )LUA", &err));
+    live.unregister_mod("demo.library");
+    ARK_CHECK(live.status().active_custom_packs == 0);
+}
+
+void test_native_pack_position() {
+    using namespace ark::bindings;
+    const auto& b = ResolvedBindings::baseline();
+    alignas(GameStdString) std::array<std::byte, 64> a{}, bpack{}, c{};
+    std::array<void*, 3> order{a.data(), bpack.data(), c.data()};
+    for (size_t i = 0; i < order.size(); ++i) {
+        auto* id = PackView(order[i], b).id_ptr();
+        ARK_CHECK(GameStdStringBridge::init_from_view(id, std::string_view("abc").substr(i, 1)));
+    }
+    ARK_CHECK(CatalogTreeAdapter::position_pack(order, 2, "c", {}, b) == 2);
+    ARK_CHECK(CatalogTreeAdapter::position_pack(order, 2, {}, "a", b) == 0);
+    ARK_CHECK(order[0] == c.data() && order[1] == a.data() && order[2] == bpack.data());
+    ARK_CHECK(CatalogTreeAdapter::position_pack(order, 0, "b", "a", b) == 0);
+    ARK_CHECK(CatalogTreeAdapter::position_pack(order, 0, "b", {}, b) == 2);
+    ARK_CHECK(order[0] == a.data() && order[1] == bpack.data() && order[2] == c.data());
+    for (size_t i = 0; i < order.size(); ++i) {
+        const PackView pack(order[i], b);
+        ARK_CHECK(pack.ordinal() == i + 1);
+        GameStdStringBridge::destroy(pack.id_ptr());
+    }
+}
+
+void test_live_catalog_pack_vfs_cleanup_and_concurrent_reads() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+
+    const fs::path tmp = files::make_temp_dir("ark_live_catalog_cleanup");
+    const fs::path cover_a = tmp / "cover_a.png";
+    const fs::path cover_b = tmp / "cover_b.png";
+    const fs::path song_dir = tmp / "custom_song";
+    files::write_text_file(cover_a, "pngA");
+    files::write_text_file(cover_b, "pngB");
+    files::write_text_file(song_dir / "2.aff", "AudioOffset:0\n-\ntiming(0,180.00,4.00);\n(1000,1);\n");
+    files::write_text_file(song_dir / "base.ogg", "ogg");
+    files::write_text_file(song_dir / "base.jpg", "jpg");
+
+    VirtualFileSystem vfs;
+    CustomChartService custom_charts(vfs, (tmp / "cache").generic_string());
+    CustomChartEntry cc{};
+    cc.owner_mod_id = "mod.custom";
+    cc.song_id = "my_custom_song";
+    cc.pack_id = "my_pack";
+    cc.pack_json_object = R"({"id":"my_pack","name_localized":{"en":"My Pack"}})";
+    cc.song_json_object = R"({"id":"my_custom_song","title_localized":{"en":"Custom"},"artist":"A","bpm":"180","bpm_base":180,"set":"my_pack","difficulties":[{"ratingClass":2,"rating":9}]})";
+    cc.chart_host_dir = song_dir.generic_string();
+    std::string err;
+    ARK_CHECK(custom_charts.register_chart(cc, &err));
+    CatalogService catalog(&custom_charts);
+    ARK_CHECK(catalog.reload());
+    OnlineSyncIsolator isolator;
+    MainThreadDispatcher dispatcher;
+    dispatcher.bind_current_thread_as_main();
+    LiveCatalogService live(&vfs, &catalog, &custom_charts, &isolator, nullptr, &dispatcher);
+
+    std::atomic<int> cover_invalidations{0};
+    live.set_pack_cover_invalidator([&]() {
+        // Must execute outside data_mutex_ and listeners_mutex_: querying status/packs must not deadlock.
+        ARK_CHECK(live.status().active_custom_packs >= 1u);
+        cover_invalidations.fetch_add(1, std::memory_order_relaxed);
+    });
+
+    LivePackSpec pack;
+    pack.owner_mod_id = "mod.custom";
+    pack.pack_id = "my_pack";
+    pack.pack_json = R"({"id":"my_pack","name_localized":{"en":"My Pack"}})";
+    pack.cover_path = cover_a.generic_string();
+    pack.custom_category = "community";
+    ARK_CHECK(live.hot_register_pack(pack, &err));
+    ARK_CHECK(vfs.resolve("img/pack/select_my_pack.png").has_value());
+    {
+        const auto pk = catalog.get_pack("my_pack");
+        ARK_CHECK(pk.has_value() && pk->custom_category == "community");
+    }
+
+    LivePackUpdateSpec invalid;
+    invalid.owner_mod_id = pack.owner_mod_id;
+    invalid.pack_id = pack.pack_id;
+    invalid.after_pack_id = pack.pack_id;
+    invalid.cover_path = cover_b.generic_string();
+    invalid.custom_category = "discarded";
+    ARK_CHECK(!live.hot_update_pack(invalid, &err));
+    invalid.after_pack_id.clear();
+    invalid.pack_json = R"({"id":"another_pack"})";
+    ARK_CHECK(!live.hot_update_pack(invalid, &err));
+    auto bad_registration = pack;
+    bad_registration.pack_json = invalid.pack_json;
+    bad_registration.cover_path = invalid.cover_path;
+    bad_registration.custom_category.clear();
+    ARK_CHECK(!live.hot_register_pack(bad_registration, &err));
+    const auto unchanged_cover = vfs.resolve("img/pack/select_my_pack.png");
+    ARK_CHECK(unchanged_cover && unchanged_cover->host_path == cover_a.generic_string());
+    const auto unchanged_pack = catalog.get_pack(pack.pack_id);
+    ARK_CHECK(unchanged_pack && unchanged_pack->custom_category == "community");
+    ARK_CHECK(cover_invalidations.load() == 0);
+
+    LiveSongSpec song;
+    song.owner_mod_id = "mod.custom";
+    song.song_id = "my_custom_song";
+    song.pack_id = "my_pack";
+    song.directory = song_dir.generic_string();
+    song.song_json = R"({"id":"my_custom_song","title_localized":{"en":"Custom"},"artist":"A","bpm":"180","bpm_base":180,"set":"my_pack","difficulties":[{"ratingClass":2,"rating":9}]})";
+    ARK_CHECK(live.hot_register_song(song, &err));
+    ARK_CHECK(vfs.resolve("songs/my_custom_song/2.aff").has_value());
+
+    // Cover update invokes invalidator cleanly outside data_mutex_ and updates VFS mount.
+    ARK_CHECK(live.set_pack_cover("mod.custom", "my_pack", cover_b.generic_string(), &err));
+    ARK_CHECK(cover_invalidations.load() == 1);
+    const auto resolved_cover = vfs.resolve("img/pack/select_my_pack.png");
+    ARK_CHECK(resolved_cover.has_value() && resolved_cover->host_path == cover_b.generic_string());
+
+    // Re-registering is a full replacement, unlike a partial pack update.
+    auto without_assets = pack;
+    without_assets.pack_json = R"({"id":"my_pack","name_localized":{"en":"Replacement"}})";
+    without_assets.cover_path.clear();
+    without_assets.custom_category.clear();
+    ARK_CHECK(live.hot_register_pack(without_assets, &err));
+    ARK_CHECK(!vfs.resolve("img/pack/select_my_pack.png"));
+    const auto cleared = catalog.get_pack("my_pack");
+    ARK_CHECK(cleared && cleared->custom_category.empty());
+    ARK_CHECK(cover_invalidations.load() == 2);
+    ARK_CHECK(live.hot_register_pack(pack, &err));
+    const auto restored = vfs.resolve("img/pack/select_my_pack.png");
+    ARK_CHECK(restored && restored->host_path == cover_a.generic_string());
+    ARK_CHECK(cover_invalidations.load() == 3);
+    const auto restored_pack = catalog.get_pack("my_pack");
+    ARK_CHECK(restored_pack && restored_pack->custom_category == "community");
+
+    // Concurrent reads while mutating cover/songs must remain race-free.
+    std::atomic<bool> done{false};
+    std::thread reader([&]() {
+        while (!done.load(std::memory_order_acquire)) {
+            (void)live.status();
+            (void)live.list_live_custom_pack_ids();
+            (void)live.list_live_custom_song_ids();
+            (void)vfs.resolve("img/pack/select_my_pack.png");
+        }
+    });
+    bool updates_ok = true;
+    for (int i = 0; i < 10; ++i) {
+        const auto& cover = i % 2 == 0 ? cover_a : cover_b;
+        if (!live.set_pack_cover("mod.custom", "my_pack", cover.generic_string(), &err)) {
+            updates_ok = false;
+            break;
+        }
+    }
+    done.store(true, std::memory_order_release);
+    reader.join();
+    ARK_CHECK(updates_ok);
+
+    // Unloading the owner mod must unmount song + pack cover VFS and clear catalog pack category.
+    std::atomic<bool> finished{false};
+    std::thread worker([&] {
+        live.unregister_mod("mod.custom");
+        finished.store(true);
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!finished.load() && !dispatcher.pending_count() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    const bool queued = dispatcher.pending_count() == 1 && live.status().active_custom_packs == 1;
+    dispatcher.drain();
+    worker.join();
+    ARK_CHECK(queued);
+    ARK_CHECK(live.status().active_custom_packs == 0u && live.status().active_custom_songs == 0u);
+    ARK_CHECK(!vfs.resolve("songs/my_custom_song/2.aff").has_value());
+    ARK_CHECK(!vfs.resolve("img/pack/select_my_pack.png").has_value());
+    {
+        const auto pk = catalog.get_pack("my_pack");
+        ARK_CHECK(pk.has_value() && pk->custom_category.empty());
+    }
+
+    // An owner unload must not cascade to another mod's songs.
+    song.owner_mod_id = "mod.guest";
+    ARK_CHECK(live.hot_register_pack(pack, &err));
+    ARK_CHECK(live.hot_register_song(song, &err));
+    ARK_CHECK(!live.hot_unregister_pack(pack.owner_mod_id, pack.pack_id, false, &err));
+    live.unregister_mod(pack.owner_mod_id);
+    ARK_CHECK(live.status().active_custom_songs == 1);
+    ARK_CHECK(vfs.resolve("songs/my_custom_song/2.aff"));
+    live.unregister_mod(song.owner_mod_id);
+    ARK_CHECK(!vfs.resolve("songs/my_custom_song/2.aff"));
+
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+}
 
 ARK_REGISTER_TEST(audio_catalog, test_custom_chart_service_merge_and_sandbox);
 ARK_REGISTER_TEST(audio_catalog, test_aff_document_parse_and_roundtrip_serialize);
 ARK_REGISTER_TEST(audio_catalog, test_catalog_service_unlocks_and_lua_sdk);
 ARK_REGISTER_TEST(audio_catalog, test_song_select_service_takeover_and_play_launch_lua);
-ARK_REGISTER_TEST(audio_catalog, test_offline_history_pack_song_view_model_and_independent_results);
+ARK_REGISTER_TEST(audio_catalog, test_offline_history_grades_and_persistence);
+ARK_REGISTER_TEST(audio_catalog, test_pack_song_select_view_model_and_overrides);
+ARK_REGISTER_TEST(audio_catalog, test_offline_play_launch_cutscene_and_independent_results);
+ARK_REGISTER_TEST(audio_catalog, test_catalog_pack_order_and_ownership);
+ARK_REGISTER_TEST(audio_catalog, test_native_pack_position);
+ARK_REGISTER_TEST(audio_catalog, test_live_catalog_pack_vfs_cleanup_and_concurrent_reads);
 
 } // namespace ark::tests

@@ -70,6 +70,9 @@ struct RuntimeServicesSettingsOps {
                                  const char* parent_submenu_id, ArkVoidCallback on_open, void* ud) = nullptr;
     bool (*mod_remove_item)(void* ctx, const char* mod_id, const char* item_id) = nullptr;
     size_t (*mod_clear_items)(void* ctx, const char* mod_id, const char* category, const char* submenu_id) = nullptr;
+    bool (*mod_get_option)(void* ctx, const char* mod_id, const char* item_id, int32_t* out_option) = nullptr;
+    bool (*mod_get_float)(void* ctx, const char* mod_id, const char* item_id, float* out_value) = nullptr;
+    bool (*mod_set_option)(void* ctx, const char* mod_id, const char* item_id, int32_t option_index) = nullptr;
 };
 
 struct RuntimeServicesRegistryOps {

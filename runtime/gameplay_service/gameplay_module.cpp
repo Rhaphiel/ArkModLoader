@@ -9,6 +9,9 @@
 #include <utility>
 #include <vector>
 
+#include "audio_service/audio_port.hpp"
+#include "sandbox_service/isolation_port.hpp"
+#include "vfs_service/vfs_port.hpp"
 #include "ark/core/trampoline_slot_pool.hpp"
 #include "game/resolved_bindings.hpp"
 #include "game/targets.hpp"
@@ -160,6 +163,8 @@ public:
         ctx.publish->provide_service(gameplay_ctx_.get());
         ctx.publish->provide_service(static_cast<IGameplayActiveProbe*>(gameplay_ctx_.get()));
         ctx.publish->provide_port<IGameplayPort>(gameplay_ctx_.get());
+        ctx.publish->provide_port<ILiveChartPort>(gameplay_ctx_.get());
+        ctx.publish->provide_port<IGameplaySandboxPort>(gameplay_ctx_.get());
 
         scene_delegates_->register_scene_delegate(
             "GameScene",

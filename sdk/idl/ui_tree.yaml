@@ -555,6 +555,18 @@ lua:
           source: runtime/lua_projection/ui_fx_lua_bind.cpp
       functions:
         - name: on_pause_overlay
+          bind:
+            service: NativeMenuService
+            method: on_pause_overlay
+            args:
+              - [owner]
+              - - lua_cb
+                - 1
+                - error_label: "ui.on_pause_overlay"
+                  params:
+                    - [ArkNodeHandle, overlay_root, integer]
+                    - ["void*", _scene, null]
+            result: integer
           c_fn: lua_ui_on_pause_overlay
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -580,6 +592,21 @@ lua:
           auto_gate: false
           source_file: runtime/lua_projection/pause_ui_lua_bind.cpp
         - name: add_pause_button
+          bind:
+            service: NativeMenuService
+            method: add_pause_button
+            args:
+              - [owner]
+              - [cstr, 1]
+              - [cstr, 2]
+              - - lua_cb
+                - 3
+                - error_label: "ui.add_pause_button"
+                  params:
+                    - ["const std::string&", clicked_id, string]
+            read_order: [2, 3, 1, 4]
+            before_service: 2
+            result: integer
           c_fn: lua_ui_add_pause_button
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -829,6 +856,30 @@ lua:
           auto_gate: false
           source_file: runtime/lua_projection/ui_fx_lua_bind.cpp
         - name: register_button
+          bind:
+            service: ITouchRouterPort
+            function: register_button_lua
+            args:
+              - [host]
+              - [mod_id]
+              - [handle, 1]
+              - [bool, 2]
+              - - lua_cb
+                - 3
+                - owner: mod_id
+                  error_label: "Button click error"
+                  params: []
+              - - lua_cb
+                - 4
+                - optional: true
+                  cpp_type: ButtonPressCallback
+                  owner: mod_id
+                  error_label: "Button press error"
+                  params:
+                    - [bool, p, bool]
+            read_order: [3, 4, 1, 2, 5, 6]
+            before_service: 2
+            result: integer
           c_fn: lua_ui_register_button
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -854,6 +905,23 @@ lua:
           auto_gate: false
           source_file: runtime/lua_projection/ui_fx_lua_bind.cpp
         - name: register_scroll_area
+          bind:
+            service: ITouchRouterPort
+            function: register_scroll_area_lua
+            args:
+              - [host]
+              - [mod_id]
+              - [handle, 1]
+              - [bool, 2]
+              - - lua_cb
+                - 3
+                - owner: mod_id
+                  error_label: "Scroll callback error"
+                  params:
+                    - [float, dy, number]
+            read_order: [3, 4, 1, 2, 5]
+            before_service: 2
+            result: integer
           c_fn: lua_ui_register_scroll_area
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -863,6 +931,29 @@ lua:
           auto_gate: false
           source_file: runtime/lua_projection/ui_fx_lua_bind.cpp
         - name: register_scroll_rect
+          bind:
+            service: ITouchRouterPort
+            function: register_scroll_rect_lua
+            args:
+              - [host]
+              - [mod_id]
+              - [handle, 1]
+              - - aggregate
+                - DesignRect
+                - [float, 2]
+                - [float, 3]
+                - [float, 4]
+                - [float, 5]
+              - [bool, 6]
+              - - lua_cb
+                - 7
+                - owner: mod_id
+                  error_label: "Scroll callback error"
+                  params:
+                    - [float, dy, number]
+            read_order: [3, 4, 5, 1, 2, 6]
+            before_service: 3
+            result: integer
           c_fn: lua_ui_register_scroll_rect
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -872,6 +963,35 @@ lua:
           auto_gate: false
           source_file: runtime/lua_projection/ui_fx_lua_bind.cpp
         - name: register_drag_rect
+          bind:
+            service: ITouchRouterPort
+            function: register_drag_rect_lua
+            args:
+              - [host]
+              - [mod_id]
+              - [handle, 1]
+              - - aggregate
+                - DesignRect
+                - [float, 2]
+                - [float, 3]
+                - [float, 4]
+                - [float, 5]
+              - [bool, 6]
+              - - lua_cb
+                - 7
+                - owner: mod_id
+                  error_label: "Drag callback error"
+                  params:
+                    - [int, ph, integer]
+                    - [float, x, number]
+                    - [float, y, number]
+                    - [float, dx, number]
+                    - [float, dy, number]
+                  ret:
+                    kind: bool_not_false
+            read_order: [3, 4, 5, 1, 2, 6]
+            before_service: 3
+            result: integer
           c_fn: lua_ui_register_drag_rect
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -1036,6 +1156,25 @@ lua:
           auto_gate: false
           source_file: runtime/lua_projection/ui_fx_lua_bind.cpp
         - name: create_native_button
+          bind:
+            service: IUiBridgePort
+            method: create_native_button
+            args:
+              - [mod_id]
+              - [handle, 1]
+              - [cstr, 2]
+              - [opt_cstr_ref, 3, 3]
+              - [int, 4, 0]
+              - - lua_cb
+                - 5
+                - optional: true
+                  owner: mod_id
+                  error_label: "Native button click error"
+                  params: []
+            read_order: [2, 3, 4, 5, 1, 6]
+            before_service: 4
+            result: integer
+            missing: "cpp:kInvalidNodeHandle"
           c_fn: lua_ui_create_native_button
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -1775,6 +1914,30 @@ lua:
           signature: "(overlay_id: string) -> boolean"
           doc: "Destroy a mod-owned persistent overlay container and all of its children"
         - name: get_texture_stats
+          bind:
+            service: IUiBridgePort
+            method: get_texture_memory_stats
+            args:
+              - [opt_string_view, 1]
+            before_service: 1
+            missing: default
+            result: record
+            fields:
+              - [integer, total_bytes, total_bytes]
+              - [integer, budget_bytes, budget_bytes]
+              - [integer, texture_count, texture_count]
+              - [integer, atlas_count, atlas_count]
+              - [integer, active_ref_textures, active_ref_textures]
+              - [integer, evictions, evictions]
+              - [integer, gc_runs, gc_runs]
+              - - inline_array
+                - per_mod
+                - per_mod
+                - - [string, mod_id, mod_id]
+                  - [integer, estimated_bytes, estimated_bytes]
+                  - [integer, texture_count, texture_count]
+                  - [integer, atlas_count, atlas_count]
+                  - [integer, active_ref_textures, active_ref_textures]
           c_fn: lua_ui_get_texture_stats
           capability: ARK_CAP_NONE
           tier: standard
@@ -1787,6 +1950,13 @@ lua:
           signature: "(mod_id?: string) -> table"
           doc: "Query estimated GPU VRAM bytes, atlas counts, active texture references, and per-mod texture breakdown"
         - name: set_texture_memory_budget
+          bind:
+            service: IUiBridgePort
+            method: set_texture_memory_budget_bytes
+            args:
+              - [pos_u64, 1]
+            before_service: 1
+            result: bool
           c_fn: lua_ui_set_texture_memory_budget
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -2318,6 +2488,22 @@ lua:
           auto_gate: false
           c_equiv: ArkUiTreeAPI.clone_widget
         - name: on_widget_click
+          bind:
+            service: CocosBridge
+            method: attach_widget_click
+            args:
+              - [mod_id]
+              - [handle, 1]
+              - - lua_cb
+                - 2
+                - owner: mod_id
+                  error_label: "ui.tree.on_widget_click error"
+                  params: []
+                  extra_pushes:
+                    - [capture_arg, 2, integer]
+            read_order: [2, 1, 3]
+            before_service: 1
+            result: bool
           c_fn: lua_ui_tree_on_widget_click
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -2593,6 +2779,22 @@ lua:
           stability: experimental
       functions:
         - name: on_load
+          bind:
+            service: UiTreeService
+            method: register_managed_csb_callback
+            args:
+              - [owner]
+              - [cstr, 1]
+              - [i32, 3, 0]
+              - - lua_cb
+                - 2
+                - error_label: "ui.csb.on_load error"
+                  params:
+                    - [std::string_view, csb_path, string]
+                    - [ArkNodeHandle, root_h, integer]
+            read_order: [2, 3, 1, 4]
+            before_service: 2
+            result: integer
           c_fn: lua_ui_csb_on_load
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -2984,6 +3186,27 @@ lua:
           stability: stable
           auto_gate: false
         - name: add_action
+          bind:
+            service: ISettingsPort
+            function: register_action_setting_lua
+            args:
+              - [mod_id]
+              - [cstr, 1]
+              - [cstr, 2]
+              - [cstr, 3]
+              - [cstr, 4, ""]
+              - - lua_cb
+                - 5
+                - optional: true
+                  owner: mod_id
+                  error_label: "settings action error"
+                  notify_error: false
+                  params: []
+              - [strict_cstr, 6, ""]
+              - [strict_cstr, 7, ""]
+            read_order: [2, 3, 4, 5, 7, 8, 1, 6]
+            before_service: 6
+            result: bool
           c_fn: lua_settings_add_action
           capability: ARK_CAP_NONE
           tier: standard
@@ -3018,6 +3241,29 @@ lua:
           stability: stable
           auto_gate: false
         - name: add_text_input
+          bind:
+            service: ISettingsPort
+            function: register_text_input_setting_lua
+            args:
+              - [mod_id]
+              - [cstr, 1]
+              - [cstr, 2]
+              - [cstr, 3]
+              - [cstr, 4, ""]
+              - [cstr, 5, ""]
+              - - lua_cb
+                - 6
+                - optional: true
+                  owner: mod_id
+                  error_label: "settings text_input error"
+                  notify_error: false
+                  params:
+                    - ["const std::string&", val, string]
+              - [strict_cstr, 7, ""]
+              - [strict_cstr, 8, ""]
+            read_order: [2, 3, 4, 5, 6, 8, 9, 1, 7]
+            before_service: 7
+            result: bool
           c_fn: lua_settings_add_text_input
           capability: ARK_CAP_NONE
           tier: standard
@@ -3026,6 +3272,28 @@ lua:
           stability: stable
           auto_gate: false
         - name: add_submenu
+          bind:
+            service: ISettingsPort
+            function: register_submenu_setting_lua
+            args:
+              - [mod_id]
+              - [cstr, 1]
+              - [cstr, 2]
+              - [cstr, 3]
+              - [cstr, 4, ""]
+              - [cstr, 5]
+              - - lua_cb
+                - 6
+                - optional: true
+                  owner: mod_id
+                  error_label: "settings submenu error"
+                  notify_error: false
+                  params: []
+              - [strict_cstr, 7, ""]
+              - [strict_cstr, 8, ""]
+            read_order: [2, 3, 4, 5, 6, 8, 9, 1, 7]
+            before_service: 7
+            result: bool
           c_fn: lua_settings_add_submenu
           capability: ARK_CAP_NONE
           tier: standard
@@ -3222,6 +3490,24 @@ lua:
           stability: stable
           auto_gate: false
         - name: on_change
+          bind:
+            service: ISettingsPort
+            method: add_mod_change_listener
+            args:
+              - [mod_id]
+              - [cstr, 1]
+              - - lua_cb
+                - 2
+                - owner: mod_id
+                  error_label: "settings on_change error"
+                  notify_error: false
+                  params:
+                    - [std::string_view, id, string]
+                    - [int32_t, opt, integer]
+                    - [float, fval, number]
+            read_order: [2, 1, 3]
+            before_service: 1
+            result: integer
           c_fn: lua_settings_on_change
           capability: ARK_CAP_NONE
           tier: standard
@@ -3342,6 +3628,23 @@ lua:
           stability: stable
           auto_gate: false
         - name: open_config
+          bind:
+            service: SettingsUiInjector
+            method: open_mod_config
+            args:
+              - [cstr, 1]
+              - [handle, 2]
+              - [cstr, 3, ""]
+              - - lua_cb
+                - 4
+                - optional: true
+                  owner: mod_id
+                  error_label: "settings on_close error"
+                  notify_error: false
+                  params: []
+            read_order: [1, 2, 3, 4]
+            before_service: 3
+            result: bool
           c_fn: lua_settings_open_config
           capability: ARK_CAP_NONE
           tier: standard
@@ -3365,6 +3668,15 @@ lua:
           stability: stable
           auto_gate: false
         - name: is_config_open
+          bind:
+            service: SettingsUiInjector
+            function: get_config_open_state_lua
+            result: cond_tuple
+            valid_field: open
+            fields:
+              - [bool, open]
+              - [string, mod_id]
+            missing: [false, null]
           c_fn: lua_settings_is_config_open
           capability: ARK_CAP_NONE
           tier: standard
@@ -3373,6 +3685,15 @@ lua:
           stability: stable
           auto_gate: false
         - name: enable_native_page_injection
+          bind:
+            service: NativeMenuService
+            function: enable_native_page_injection_lua
+            args:
+              - [host]
+              - [bool, 1]
+            read_order: [2, 1]
+            before_service: 1
+            result: bool
           c_fn: lua_settings_enable_native_page_injection
           capability: ARK_CAP_NONE
           tier: standard

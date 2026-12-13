@@ -103,10 +103,17 @@ struct FmodApiTable {
     int (*channel_set_delay)(void*, uint64_t, uint64_t, int) = nullptr;
     int (*channel_stop)(void*) = nullptr;
 
+    // The statically linked C++ API uses bool, unlike the C API's FMOD_BOOL (int).
+    int (*channel_control_set_paused)(void*, bool) = nullptr;
+    int (*channel_control_get_paused)(void*, bool*) = nullptr;
+    int (*channel_control_is_playing)(void*, bool*) = nullptr;
+    int (*channel_control_get_delay)(void*, uint64_t*, uint64_t*, bool*) = nullptr;
+    int (*channel_control_set_delay)(void*, uint64_t, uint64_t, bool) = nullptr;
+
     [[nodiscard]] bool basic_ready() const noexcept {
         return channel_set_frequency && channel_get_frequency &&
                channel_set_position && channel_get_position &&
-               channel_set_paused && channel_get_paused;
+               ((channel_set_paused && channel_get_paused) || channel_control_set_paused);
     }
 };
 
@@ -176,11 +183,15 @@ public:
     void set_provider_override(void* audio_provider_ptr) noexcept;
 
     [[nodiscard]] bool ready() const noexcept override { return api_.basic_ready(); }
-    [[nodiscard]] bool provider_ready() const noexcept override { return provider_api_.bgm_ready() || provider_api_.sfx_ready(); }
+    [[nodiscard]] bool provider_ready() const noexcept override {
+        return provider_api_.bgm_ready() || provider_api_.sfx_ready() ||
+               (gameplay_bgm_layout_verified_ && provider_api_.get_bgm_position &&
+                provider_api_.set_bgm_position && provider_api_.set_bgm_paused);
+    }
     [[nodiscard]] bool is_song_audio_active() const noexcept { return song_audio_active_.load(std::memory_order_acquire); }
     [[nodiscard]] static bool is_song_audio_path(std::string_view path) noexcept;
 
-    /* Resolves live AudioProvider* via override, hooked provider capture, or GameManager -> AudioManager -> +0x2C0. */
+    /* Resolves live AudioProvider* via override, hooked provider capture, or GameManager -> AudioManager using the active profile. */
     [[nodiscard]] void* resolve_audio_provider() const noexcept;
     [[nodiscard]] void* resolve_active_channel_group() const noexcept;
 
@@ -298,6 +309,8 @@ private:
     [[nodiscard]] bool has_scheduled_sfx(void* provider, void* channel) const;
     void retime_scheduled_sfx(void* provider, void* channel, int32_t position_ms, bool seek);
     void clear_scheduled_sfx();
+    bool bind_static_bgm(const core::IBinaryImage& image);
+    [[nodiscard]] void* resolve_bgm_provider(int channel) const noexcept;
     void ensure_symbols_resolved();
     bool apply_pitch_dsp_if_enabled(void* channel, float rate);
     void detach_pitch_dsp_slot(void* channel, std::atomic<void*>& slot) noexcept;
@@ -327,6 +340,7 @@ private:
     AudioProviderApiTable provider_api_{};
     bool gameplay_bgm_layout_verified_ = false;
     bool baseline_provider_layout_ = false;
+    bool static_bgm_ = false;
     bindings::BindingsHolder bindings_{};
     const core::IBinaryImage* image_ = nullptr;
     std::atomic<uintptr_t> image_base_{0};

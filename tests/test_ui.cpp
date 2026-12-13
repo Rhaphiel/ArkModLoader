@@ -21,7 +21,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "ark/core/rtti_resolver.hpp"
-#include "builtin_mod_bundle.hpp"
+#include "host/builtin_mod_bundle.hpp"
 #include "chart_service/catalog_service.hpp"
 #include "cocos312/node_abi.hpp"
 #include "game/targets.hpp"
@@ -711,6 +711,32 @@ void test_draw_node_vector_graphics_and_judgement_bar_mod() {
     lua.dispatch_scene_exit("GameScene", retry_h);
     gameplay.detach_game_scene(retry_gs.data());
     bridge.cleanup_scene(retry_gs.data());
+    // 3. WASM linear-memory triangle batch upload (`draw_replace_triangles`)
+    {
+        const auto wasm_node = bridge.create_draw_node("draw.wasm", ui_h, 0);
+        ARK_CHECK(wasm_node != kInvalidNodeHandle);
+        auto bytes = std::vector<uint8_t>{0, 'a', 's', 'm', 1, 0, 0, 0,
+            1, 14, 2, 0x60, 3, 0x7e, 0x7f, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7f,
+            2, 30, 1, 3, 'a', 'r', 'k', 22};
+        const std::string_view name = "draw_replace_triangles";
+        bytes.insert(bytes.end(), name.begin(), name.end());
+        const uint8_t tail[] = {0, 0, 3, 2, 1, 1, 5, 4, 1, 1, 1, 1, 7, 7, 1, 3, 'r', 'u', 'n', 0, 1,
+            10, 22, 1, 20, 0, 0x20, 0, 0xad, 0x20, 1, 0xad, 0x42, 32, 0x86, 0x84,
+            0x41, 0, 0x41, 0xb0, 0x9f, 0x01, 0x10, 0, 0x0b};
+        bytes.insert(bytes.end(), std::begin(tail), std::end(tail));
+        WasmImportBindings imports;
+        imports.handle = make_wasm_domain_handler({.ui = &bridge});
+        imports.on_main_thread = [] { return true; };
+        WasmHostService wasm(IWasmHostPort::kDefaultFuel, std::move(imports));
+        std::string werr;
+        ARK_CHECK(wasm.load_bytes("draw.wasm", std::move(bytes), 1, werr, ARK_CAP_PLATFORM_UI));
+        const std::array args{static_cast<uint32_t>(wasm_node), static_cast<uint32_t>(wasm_node >> 32)};
+        uint32_t result = 0;
+        bool trapped = false;
+        ARK_CHECK(wasm.call_i32("draw.wasm", "run", args, result, trapped, werr) && result == 1);
+        ARK_CHECK(bridge.draw_vertex_count(wasm_node) == 1020);
+    }
+
     bridge.cleanup_scene(scene_root);
     ARK_CHECK(bridge.live_handle_count() == 0);
     fs::remove_all(tmp_dir, ec);
@@ -1474,67 +1500,7 @@ ARK_REGISTER_TEST(ui_ipc, test_tween_engine_easings_effects_and_scene_cancel);
 ARK_REGISTER_TEST(ui_ipc, test_scene_lifecycle_and_settings_registry);
 ARK_REGISTER_TEST(ui_ipc, test_lua54_custom_gauge_overlay_mod_end_to_end);
 ARK_REGISTER_TEST(ui_ipc, test_touch_router_glview_transform_and_modal_swallow);
-
-void test_wasm_draw_batch_benchmark() {
-    using namespace ark::runtime;
-    using Clock = std::chrono::steady_clock;
-    auto ops = std::make_unique<MockNodeOps>();
-    auto* scene = ops->alloc_node("DrawBenchmark");
-    CocosBridge bridge(std::move(ops));
-    const auto root = bridge.register_scene_root(scene, "DrawBenchmark");
-    const auto node = bridge.create_draw_node("draw.bench", root, 0);
-    ARK_CHECK(node != kInvalidNodeHandle);
-
-    // run(low, high) submits a 20,400-byte linear-memory buffer as 1,020 vertices.
-    auto bytes = std::vector<uint8_t>{0, 'a', 's', 'm', 1, 0, 0, 0,
-        1, 14, 2, 0x60, 3, 0x7e, 0x7f, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7f,
-        2, 30, 1, 3, 'a', 'r', 'k', 22};
-    const std::string_view name = "draw_replace_triangles";
-    bytes.insert(bytes.end(), name.begin(), name.end());
-    const uint8_t tail[] = {0, 0, 3, 2, 1, 1, 5, 4, 1, 1, 1, 1, 7, 7, 1, 3, 'r', 'u', 'n', 0, 1,
-        10, 22, 1, 20, 0, 0x20, 0, 0xad, 0x20, 1, 0xad, 0x42, 32, 0x86, 0x84,
-        0x41, 0, 0x41, 0xb0, 0x9f, 0x01, 0x10, 0, 0x0b};
-    bytes.insert(bytes.end(), std::begin(tail), std::end(tail));
-    WasmImportBindings imports;
-    imports.handle = make_wasm_domain_handler({.ui = &bridge});
-    imports.on_main_thread = [] { return true; };
-    WasmHostService wasm(IWasmHostPort::kDefaultFuel, std::move(imports));
-    std::string error;
-    ARK_CHECK(wasm.load_bytes("draw.bench", std::move(bytes), 1, error, ARK_CAP_PLATFORM_UI));
-
-    ark::tests::TestLuaBindings bindings;
-    bindings.ui = &bridge;
-    ark::tests::TestLuaHost lua(std::move(bindings));
-    constexpr int kSamples = 48;
-    const std::string script = "local node=" + std::to_string(node) + R"(
-        local points = {{x=0,y=0}, {x=1,y=0}, {x=0,y=1}}
-        for _ = 1, 48 do
-            assert(ark.ui.draw_clear(node))
-            for i = 1, 340 do assert(ark.ui.draw_poly(node, points, 255, 255, 255, 255)) end
-        end
-    )";
-    const std::array args{static_cast<uint32_t>(node), static_cast<uint32_t>(node >> 32)};
-    uint32_t result = 0;
-    bool trapped = false;
-    ARK_CHECK(wasm.call_i32("draw.bench", "run", args, result, trapped, error) && result == 1);
-    ARK_CHECK(bridge.draw_vertex_count(node) == 1020);
-    const auto wasm_start = Clock::now();
-    for (int i = 0; i < kSamples; ++i) {
-        ARK_CHECK(wasm.call_i32("draw.bench", "run", args, result, trapped, error) && result == 1);
-    }
-    const auto wasm_time = Clock::now() - wasm_start;
-    const auto lua_start = Clock::now();
-    ARK_CHECK(lua.execute_script("draw.bench", 0, script, &error));
-    const auto lua_time = Clock::now() - lua_start;
-    ARK_CHECK(bridge.draw_vertex_count(node) == 1020);
-    const auto wasm_us = std::chrono::duration<double, std::micro>(wasm_time).count() / kSamples;
-    const auto lua_us = std::chrono::duration<double, std::micro>(lua_time).count() / kSamples;
-    std::cout << "DrawNode host mock, 1020 vertices per frame: WASM " << wasm_us
-              << " us, Lua tables " << lua_us << " us, " << lua_us / wasm_us << "x\n";
-}
-
 ARK_REGISTER_TEST(ui_ipc, test_draw_node_vector_graphics_and_judgement_bar_mod);
-ARK_REGISTER_TEST(ui_ipc, test_wasm_draw_batch_benchmark);
 ARK_REGISTER_TEST(ui_ipc, test_settings_ui_injector_and_extended_settings_lua);
 ARK_REGISTER_TEST(ui_ipc, test_lifetime_bound_scene_handles_and_canonical_properties);
 ARK_REGISTER_TEST(ui_ipc, test_separate_native_vs_mod_private_settings_ui);

@@ -16,13 +16,13 @@
 #include "ark_input_pipeline_api.h"
 #include "game/views/memory_view.hpp"
 #include "gameplay_service/gameplay_input_delegate.hpp"
-#include "gameplay_service/gameplay_port.hpp"
-#include "sandbox_service/isolation_port.hpp"
 #include "ui_service/touch_port.hpp"
 
 namespace ark::runtime {
 
 class IChartPipelinePort;
+class IGameplayPort;
+class ISandboxIsolationPort;
 
 struct AdvancedInputSignatureStatus {
     bool touch_start_ok = false;

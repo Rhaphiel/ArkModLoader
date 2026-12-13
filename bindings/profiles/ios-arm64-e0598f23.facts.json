@@ -6,13 +6,13 @@
   "arch": "arm64",
   "build_id": "e0598f23b9ad36739b2f86feeeea682a",
   "baseline_elf_sha256": "81d1383f8ee4147c9cb18772153adbbf8596f5931bcf96beb67bde9360b16de7",
-  "layout_digest_sha256": "b5b5d44dd62c33e449b885554832d22b62e6130a4378c66382c5be8dc0587a46",
+  "layout_digest_sha256": "2213e3068a7541a97e9932c6eef66b534bc7102236cba28baee2dd7eb1607d8a",
   "counts": {
     "total_rtti_classes": 1008,
     "special_scene_count": 30,
     "core_target_names": 68,
     "vn_script_classes": 17,
-    "profile_symbols": 217,
+    "profile_symbols": 258,
     "code_patches": 5,
     "vtable_slots": 169,
     "struct_offsets": 364,
@@ -473,6 +473,71 @@
       "prologue_sha256": "52ad2bbff2142d6282e887c964c71b26731cea9f0a9e8e4863aba6ffb0f384df",
       "inline_safe": true
     },
+    "AudioProvider::getBGMPosition": {
+      "rva": "0x902f4c",
+      "prologue_sha256": "1efa45d6b41a71ee95a8c77e62aff8d9bc0a81ee2a420544ea68fa1547aaa3e3",
+      "inline_safe": true
+    },
+    "AudioProvider::loadBGM": {
+      "rva": "0x902184",
+      "prologue_sha256": "d971f5978927794105682148247b5895e3c5fda8b1e7292ca2965ad9f2406da2",
+      "inline_safe": true
+    },
+    "AudioProvider::playBGM": {
+      "rva": "0x902da4",
+      "prologue_sha256": "008ba4ef5ff698ddddf9490d662e7a6d164083213f2dfe0230823fbb3c7dd396",
+      "inline_safe": true
+    },
+    "AudioProvider::playSFX": {
+      "rva": "0x903408",
+      "prologue_sha256": "ac95b2ff495869eabf8c3cee7cf8bbeafe2b6181b515050faff1424e370fd481",
+      "inline_safe": true
+    },
+    "AudioProvider::preloadSFX": {
+      "rva": "0x903218",
+      "prologue_sha256": "1b8cf18a127d7e173dd053df8868c4d0559c55fe6354accc0119abb016a40aa3",
+      "inline_safe": true
+    },
+    "AudioProvider::preloadSFXInternal": {
+      "rva": "0x90281c",
+      "prologue_sha256": "2b235a5909f4a67c0c354b26a70deeaf34fed12350b63e27e11e9c7e1459a925",
+      "inline_safe": true
+    },
+    "AudioProvider::scheduleSFX": {
+      "rva": "0x9025d8",
+      "prologue_sha256": "9d6e7b7935cd193ea103d1614b306eda24df3ffc317e7c9cb572d19e3f8c17fe",
+      "inline_safe": true
+    },
+    "AudioProvider::setBGMPaused": {
+      "rva": "0x902f10",
+      "prologue_sha256": "f03228ef346223236bda41868c688a6e01bed4ac44d97766630f55aa6c935b7c",
+      "inline_safe": true
+    },
+    "AudioProvider::setBGMPosition": {
+      "rva": "0x902f98",
+      "prologue_sha256": "0ce4bc973af48a733ad03cf9740bf019e7c69708cdf7d03f595d61b5ecfa83e9",
+      "inline_safe": true
+    },
+    "AudioProvider::setBGMVolume": {
+      "rva": "0x903104",
+      "prologue_sha256": "9e968da9731422ad7e35d3e8bb58bcdf09e2fca37aad53c49f939ca2268def33",
+      "inline_safe": true
+    },
+    "AudioProvider::setSFXVolume": {
+      "rva": "0x90379c",
+      "prologue_sha256": "12f63e462faeb56559ccbfea4955ba83edec15edaa98ed122e79e7920b95c38b",
+      "inline_safe": true
+    },
+    "AudioProvider::stopSFX": {
+      "rva": "0x903860",
+      "prologue_sha256": "1b8cf18a127d7e173dd053df8868c4d0559c55fe6354accc0119abb016a40aa3",
+      "inline_safe": true
+    },
+    "AudioProvider::unloadBGM": {
+      "rva": "0x902c5c",
+      "prologue_sha256": "fbe683e9e276dcb4a3da4a8d09495d6eaeb9863cf16f8eb20e5c02507b663995",
+      "inline_safe": true
+    },
     "CSLoader::createNode": {
       "rva": "0xf8f75c",
       "prologue_sha256": "375cd3cec86a1ec972033ed20abb789106aa8006f353febc6ad7f7a8183209ea",
@@ -509,8 +574,8 @@
       "inline_safe": true
     },
     "ChartCompile::ast_destroy": {
-      "rva": "0x932250",
-      "prologue_sha256": "8b111235efa2c71dcb1c88144934d8886151f12a715838de91078e0ea4a5a4d6",
+      "rva": "0x17ef3c",
+      "prologue_sha256": "09fdc6668d86dd15b76b4942d4ec4d8c537617003787afffa593eeb3c67befe1",
       "inline_safe": true
     },
     "ChartCompile::authored_arctap_gate": {
@@ -574,8 +639,8 @@
       "inline_safe": true
     },
     "ChartCompile::render_factory": {
-      "rva": "0xb4ac54",
-      "prologue_sha256": "09fdc6668d86dd15b76b4942d4ec4d8c537617003787afffa593eeb3c67befe1",
+      "rva": "0xb4a5e0",
+      "prologue_sha256": "81e81fbfcccc064ec8c8eb110b2166c06419fd398a62d2c557f144e942372db2",
       "inline_safe": true
     },
     "ChartCompile::scenecontrol_gate": {
@@ -719,8 +784,8 @@
       "inline_safe": true
     },
     "DeformableSprite::create(file,isFrame)": {
-      "rva": "0x870028",
-      "prologue_sha256": "9793e5bb7f221e3b08e9c1072036fee6d8b6757bd0b6574757a5b2ed2397f93e",
+      "rva": "0x166a00",
+      "prologue_sha256": "8268334874fb3072ac3fb93a1e037f265fae8252ccb273e5e28574678cf9545d",
       "inline_safe": true
     },
     "Director::getInstance": {
@@ -738,14 +803,154 @@
       "prologue_sha256": "dcf66c511662d9315675fbd956b355f470873f53e5a5caba7334f4f8a60eb3c4",
       "inline_safe": true
     },
+    "FMOD::Channel::getCurrentSound": {
+      "rva": "0x10910f4",
+      "prologue_sha256": "6336876818402887d3d600cc2407f9bed2637753aef3958b99f813ba8f69bfcd",
+      "inline_safe": true
+    },
+    "FMOD::Channel::getFrequency": {
+      "rva": "0x1090f24",
+      "prologue_sha256": "6336876818402887d3d600cc2407f9bed2637753aef3958b99f813ba8f69bfcd",
+      "inline_safe": true
+    },
+    "FMOD::Channel::getPosition": {
+      "rva": "0x1090b54",
+      "prologue_sha256": "dd5e86e820bb0b49c29cf21a85d3afa5d4993f17300dc4583ea188356627a786",
+      "inline_safe": true
+    },
+    "FMOD::Channel::setFrequency": {
+      "rva": "0x1090e44",
+      "prologue_sha256": "8eac324afd4f739544778ddb01d7cdd33580787c68b455e705cc825a4f1d4433",
+      "inline_safe": true
+    },
+    "FMOD::Channel::setPosition": {
+      "rva": "0x1090a2c",
+      "prologue_sha256": "dd5e86e820bb0b49c29cf21a85d3afa5d4993f17300dc4583ea188356627a786",
+      "inline_safe": true
+    },
+    "FMOD::ChannelControl::addDSP": {
+      "rva": "0x114212c",
+      "prologue_sha256": "dd5e86e820bb0b49c29cf21a85d3afa5d4993f17300dc4583ea188356627a786",
+      "inline_safe": true
+    },
+    "FMOD::ChannelControl::getDSPClock": {
+      "rva": "0x1141608",
+      "prologue_sha256": "8c0aa7ef6a7573c6949e37f24d50d743a7ff2a9a3de29ab1c179c91b7ce4c040",
+      "inline_safe": true
+    },
+    "FMOD::ChannelControl::getDelay": {
+      "rva": "0x11418d8",
+      "prologue_sha256": "04b2070505269b0cd62d30daa3e83e66ce0d4d6f4bdd4b2a58f2fbe930bc5528",
+      "inline_safe": true
+    },
+    "FMOD::ChannelControl::getPaused": {
+      "rva": "0x113fd44",
+      "prologue_sha256": "6336876818402887d3d600cc2407f9bed2637753aef3958b99f813ba8f69bfcd",
+      "inline_safe": true
+    },
+    "FMOD::ChannelControl::getSystemObject": {
+      "rva": "0x113fac8",
+      "prologue_sha256": "f3cf38c50a24b3e96756b6e5a3f21072e3610a5c3c113fab3308daf2e251bd7a",
+      "inline_safe": true
+    },
+    "FMOD::ChannelControl::isPlaying": {
+      "rva": "0x1140ce4",
+      "prologue_sha256": "6336876818402887d3d600cc2407f9bed2637753aef3958b99f813ba8f69bfcd",
+      "inline_safe": true
+    },
+    "FMOD::ChannelControl::removeDSP": {
+      "rva": "0x114225c",
+      "prologue_sha256": "6336876818402887d3d600cc2407f9bed2637753aef3958b99f813ba8f69bfcd",
+      "inline_safe": true
+    },
+    "FMOD::ChannelControl::setDelay": {
+      "rva": "0x1141760",
+      "prologue_sha256": "04b2070505269b0cd62d30daa3e83e66ce0d4d6f4bdd4b2a58f2fbe930bc5528",
+      "inline_safe": true
+    },
+    "FMOD::ChannelControl::setPaused": {
+      "rva": "0x113fc64",
+      "prologue_sha256": "6336876818402887d3d600cc2407f9bed2637753aef3958b99f813ba8f69bfcd",
+      "inline_safe": true
+    },
+    "FMOD::ChannelControl::stop": {
+      "rva": "0x113fb98",
+      "prologue_sha256": "44165da22a5cd39babe0aa95b0ccb7ada964c010728d0aec041a3b2a97ed96f0",
+      "inline_safe": true
+    },
+    "FMOD::ChannelGroup::getChannel": {
+      "rva": "0x1094ce4",
+      "prologue_sha256": "dd5e86e820bb0b49c29cf21a85d3afa5d4993f17300dc4583ea188356627a786",
+      "inline_safe": true
+    },
+    "FMOD::ChannelGroup::getNumChannels": {
+      "rva": "0x1094c0c",
+      "prologue_sha256": "6336876818402887d3d600cc2407f9bed2637753aef3958b99f813ba8f69bfcd",
+      "inline_safe": true
+    },
+    "FMOD::DSP::release": {
+      "rva": "0x10bf5f0",
+      "prologue_sha256": "44165da22a5cd39babe0aa95b0ccb7ada964c010728d0aec041a3b2a97ed96f0",
+      "inline_safe": true
+    },
+    "FMOD::DSP::setParameterFloat": {
+      "rva": "0x10c0d0c",
+      "prologue_sha256": "b1f0b431869133e45e18aecbaf39426b4e0df14c8606de27d0e69f2f08e626e6",
+      "inline_safe": true
+    },
+    "FMOD::Sound::getDefaults": {
+      "rva": "0x10fb5c4",
+      "prologue_sha256": "8c0aa7ef6a7573c6949e37f24d50d743a7ff2a9a3de29ab1c179c91b7ce4c040",
+      "inline_safe": true
+    },
+    "FMOD::Sound::getFormat": {
+      "rva": "0x10fc46c",
+      "prologue_sha256": "6a4bf2e48ff6ee7742e2eef47e135a2dbcd141953df870224e9f7e63f09428da",
+      "inline_safe": true
+    },
+    "FMOD::Sound::getLength": {
+      "rva": "0x10fc30c",
+      "prologue_sha256": "dd5e86e820bb0b49c29cf21a85d3afa5d4993f17300dc4583ea188356627a786",
+      "inline_safe": true
+    },
+    "FMOD::Sound::getName": {
+      "rva": "0x10fc1ac",
+      "prologue_sha256": "dd5e86e820bb0b49c29cf21a85d3afa5d4993f17300dc4583ea188356627a786",
+      "inline_safe": true
+    },
+    "FMOD::Sound::readData": {
+      "rva": "0x10fcbbc",
+      "prologue_sha256": "04b2070505269b0cd62d30daa3e83e66ce0d4d6f4bdd4b2a58f2fbe930bc5528",
+      "inline_safe": true
+    },
+    "FMOD::Sound::release": {
+      "rva": "0x10fae3c",
+      "prologue_sha256": "f3cf38c50a24b3e96756b6e5a3f21072e3610a5c3c113fab3308daf2e251bd7a",
+      "inline_safe": true
+    },
+    "FMOD::System::createDSPByType": {
+      "rva": "0x11089fc",
+      "prologue_sha256": "dd5e86e820bb0b49c29cf21a85d3afa5d4993f17300dc4583ea188356627a786",
+      "inline_safe": true
+    },
+    "FMOD::System::createSound": {
+      "rva": "0x11085cc",
+      "prologue_sha256": "6a4bf2e48ff6ee7742e2eef47e135a2dbcd141953df870224e9f7e63f09428da",
+      "inline_safe": true
+    },
+    "FMOD::System::getSoftwareFormat": {
+      "rva": "0x1104f7c",
+      "prologue_sha256": "04b2070505269b0cd62d30daa3e83e66ce0d4d6f4bdd4b2a58f2fbe930bc5528",
+      "inline_safe": true
+    },
     "FileUtils::getInstance": {
       "rva": "0xf94dec",
       "prologue_sha256": "8bb7465c24cfca647a01a1d97ade08f287eabe25fd28e4bc6b45fd4fbcb5e1a3",
       "inline_safe": true
     },
     "GLProgram::create": {
-      "rva": "0xe52f98",
-      "prologue_sha256": "09fdc6668d86dd15b76b4942d4ec4d8c537617003787afffa593eeb3c67befe1",
+      "rva": "0xe52f84",
+      "prologue_sha256": "26b225571fc89e5e7e6ecfcaaa0bdf4b4bb0210d0d3416eec1bdf719d32a2413",
       "inline_safe": true
     },
     "GLProgramState::setUniformFloat": {
@@ -859,8 +1064,8 @@
       "inline_safe": true
     },
     "Gfx::shader_create": {
-      "rva": "0xe52f98",
-      "prologue_sha256": "09fdc6668d86dd15b76b4942d4ec4d8c537617003787afffa593eeb3c67befe1",
+      "rva": "0xe52f84",
+      "prologue_sha256": "26b225571fc89e5e7e6ecfcaaa0bdf4b4bb0210d0d3416eec1bdf719d32a2413",
       "inline_safe": true
     },
     "Gfx::shader_refresh": {
@@ -994,8 +1199,8 @@
       "inline_safe": true
     },
     "NotePipeline::logic_factory": {
-      "rva": "0x933390",
-      "prologue_sha256": "b3db379e551c9d9fa0414696a5b05ad847de5d0ac5171d9eadc039cd1ccbcdbb",
+      "rva": "0x92f9c4",
+      "prologue_sha256": "93e035f2b9efa0952b23c878e11a3fdb20f32bd8b3fe5b9b96e802e23da7a08f",
       "inline_safe": true
     },
     "NotePipeline::parse_note_dispatch": {
@@ -1004,8 +1209,8 @@
       "inline_safe": true
     },
     "NotePipeline::render_factory": {
-      "rva": "0xb4ac54",
-      "prologue_sha256": "09fdc6668d86dd15b76b4942d4ec4d8c537617003787afffa593eeb3c67befe1",
+      "rva": "0xb4a5e0",
+      "prologue_sha256": "81e81fbfcccc064ec8c8eb110b2166c06419fd398a62d2c557f144e942372db2",
       "inline_safe": true
     },
     "NotePipeline::touch_start": {
@@ -1364,8 +1569,8 @@
       "inline_safe": true
     },
     "UserData::isPackOwned": {
-      "rva": "0xc1135c",
-      "prologue_sha256": "6a4bf2e48ff6ee7742e2eef47e135a2dbcd141953df870224e9f7e63f09428da",
+      "rva": "0xc11ab8",
+      "prologue_sha256": "94b8f18dbe20550e7207323ee3d2039c5c9f823b42035e45d84f2bb76f23a87d",
       "inline_safe": true
     },
     "UserData::isPackOwnedByPtr": {
@@ -1449,8 +1654,8 @@
       "inline_safe": true
     },
     "cocos2d::ui::Button::setTitleFontName": {
-      "rva": "0xee6b2c",
-      "prologue_sha256": "52ad2bbff2142d6282e887c964c71b26731cea9f0a9e8e4863aba6ffb0f384df",
+      "rva": "0xee6c18",
+      "prologue_sha256": "0cb39fcb0f37839301391a42b62c6bd3e0667d87c69fb02ecb314581fb425e9c",
       "inline_safe": true
     },
     "cocos2d::ui::Button::setTitleFontSize": {
@@ -1469,7 +1674,7 @@
       "inline_safe": false
     },
     "cocos2d::ui::Widget::updateSizeAndPosition": {
-      "rva": "0xe3d884",
+      "rva": "0xe3ddc4",
       "prologue_sha256": "9c9a8740cec34b328767e6c3cce9df99b9bc70dced66bcb8c72cad7696f737ea",
       "inline_safe": true
     },

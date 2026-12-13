@@ -6,7 +6,7 @@
 ## Summary
 
 - **C-ABI Contract Version**: `v2.2` (FROZEN)
-- **Total C-ABI Table Methods**: `510` (`218` mapped to Lua = **42.7%**; `292` native-only ABI/hook/binary-event primitives)
+- **Total C-ABI Table Methods**: `513` (`218` mapped to Lua = **42.5%**; `295` native-only ABI/hook/binary-event primitives)
 - **Total Lua SDK Functions**: `767` (`187` mapped directly to C-ABI = **24.4%**; `580` Lua-only ergonomics & kernel services)
 
 ## Per-Domain Parity Matrix
@@ -31,7 +31,7 @@
 | [`graphics_media`](../sdk/idl/graphics_media.yaml) | `ArkGraphicsMediaAPI` | 25 | 8 | 21 | 7 |
 | [`platform_bridge`](../sdk/idl/platform_bridge.yaml) | `ArkPlatformBridgeAPI` | 25 | 15 | 39 | 15 |
 | [`i18n_theme`](../sdk/idl/i18n_theme.yaml) | `ArkI18nThemeAPI` | 11 | 6 | 20 | 6 |
-| [`runtime_services`](../sdk/idl/runtime_services.yaml) | `ArkRuntimeServicesAPI` | 57 | 8 | 0 | 0 |
+| [`runtime_services`](../sdk/idl/runtime_services.yaml) | `ArkRuntimeServicesAPI` | 60 | 8 | 0 | 0 |
 | [`live_art`](../sdk/idl/live_art.yaml) | `ArkLiveArtAPI` | 11 | 7 | 15 | 3 |
 | [`partners`](../sdk/idl/partners.yaml) | `ArkPartnerSkillAPI` | 14 | 9 | 19 | 9 |
 | [`story_vn`](../sdk/idl/story_vn.yaml) | `ArkStoryVnAPI` | 12 | 5 | 62 | 5 |
@@ -146,8 +146,8 @@
 
 ### Domain: `runtime_services` — Kernel Storage, Descriptor Registry, Hook Arbitration, Settings, Catalog, Audio & Game String Services
 
-- **C-ABI Table**: `ArkRuntimeServicesAPI` (8/57 methods mapped to Lua)
-  - Native/C-only (49): `storage_get_string`, `storage_set_string`, `storage_remove_key`, `storage_save`, `storage_list_entries`, `storage_get_bool`, `storage_set_bool`, `registry_register_descriptor`, `registry_unregister_descriptor`, `registry_add_host_capabilities`, `hooks_set_default_fallback`, `hooks_dispatch_observers`, `hooks_run_modifiers`, `hooks_invoke_replacement`, `settings_register_category`, `settings_register_toggle`, `settings_unregister_item`, `settings_unregister_callback_owner`, `catalog_get_local_custom_song`, `audio_play_sfx_file`, `audio_stop_sfx_file`, `vfs_purge_game_path_cache`, `read_game_std_string`, `init_game_std_string`, `destroy_game_std_string`, `registry_has_capability`, `registry_is_module_active`, `registry_get_binding_coverage`, `registry_list_capabilities`, `binding_has_code_patch`, `binding_apply_code_patch`, `binding_restore_code_patch`, `settings_register_slider`, `settings_register_action`, `settings_register_text`, `settings_register_submenu`, `settings_mod_register_category`, `settings_mod_register_toggle`, `settings_mod_register_slider`, `settings_mod_register_action`, `settings_mod_register_text`, `settings_mod_register_submenu`, `settings_mod_remove_item`, `settings_mod_clear_items`, `settings_ui_refresh`, `settings_ui_go_back`, `settings_ui_close`, `pause_add_timeline_button`, `pause_remove_timeline_button`
+- **C-ABI Table**: `ArkRuntimeServicesAPI` (8/60 methods mapped to Lua)
+  - Native/C-only (52): `storage_get_string`, `storage_set_string`, `storage_remove_key`, `storage_save`, `storage_list_entries`, `storage_get_bool`, `storage_set_bool`, `registry_register_descriptor`, `registry_unregister_descriptor`, `registry_add_host_capabilities`, `hooks_set_default_fallback`, `hooks_dispatch_observers`, `hooks_run_modifiers`, `hooks_invoke_replacement`, `settings_register_category`, `settings_register_toggle`, `settings_unregister_item`, `settings_unregister_callback_owner`, `catalog_get_local_custom_song`, `audio_play_sfx_file`, `audio_stop_sfx_file`, `vfs_purge_game_path_cache`, `read_game_std_string`, `init_game_std_string`, `destroy_game_std_string`, `registry_has_capability`, `registry_is_module_active`, `registry_get_binding_coverage`, `registry_list_capabilities`, `binding_has_code_patch`, `binding_apply_code_patch`, `binding_restore_code_patch`, `settings_register_slider`, `settings_register_action`, `settings_register_text`, `settings_register_submenu`, `settings_mod_register_category`, `settings_mod_register_toggle`, `settings_mod_register_slider`, `settings_mod_register_action`, `settings_mod_register_text`, `settings_mod_register_submenu`, `settings_mod_remove_item`, `settings_mod_clear_items`, `settings_ui_refresh`, `settings_ui_go_back`, `settings_ui_close`, `pause_add_timeline_button`, `pause_remove_timeline_button`, `settings_mod_get_option`, `settings_mod_get_float`, `settings_mod_set_option`
 
 ### Domain: `live_art` — Multi-Backend Live-Art Engine & Animation Controllers
 

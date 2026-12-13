@@ -255,7 +255,7 @@ async function iconPreview() {
   const enabled = document.querySelector("[name=default_icon]").checked;
   $("icon-filename").textContent = path ? filename(path) : "";
   preview.src = path ? await api.preview_icon(path) : originalIcon;
-  preview.hidden = input?.platform === "ios" || (!enabled && !path);
+  preview.hidden = !enabled && !path;
 }
 
 async function pickFor(button) {

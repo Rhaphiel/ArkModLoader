@@ -1,4 +1,5 @@
 #include "support/test_assert.hpp"
+#include "support/test_files.hpp"
 #include "support/test_host_fixtures.hpp"
 #include "support/test_nodes.hpp"
 #include "support/test_audio_fixtures.hpp"
@@ -6,6 +7,9 @@
 #include "support/test_elf.hpp"
 
 #include <algorithm>
+#include <utility>
+#include <atomic>
+#include <barrier>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -718,393 +722,389 @@ void test_seek_rewind_freeze_blank_sandbox_and_side_meta_switch() {
 // -----------------------------------------------------------------------------
 // Test 44 (M2.2 Full Rewind): Camera/SceneControl/Hold/Arc/ScoreState + Spawn Sandbox & 2D Drag
 // -----------------------------------------------------------------------------
-void test_full_rewind_camera_scenecontrol_longnotes_score_and_spawn_sandbox() {
+namespace {
+
+template <typename T>
+void gp_put(std::vector<uint8_t>& buf, size_t off, const T& v) {
+    std::memcpy(buf.data() + off, &v, sizeof(T));
+}
+
+template <typename T>
+T gp_get(const std::vector<uint8_t>& buf, size_t off) {
+    T v{};
+    std::memcpy(&v, buf.data() + off, sizeof(T));
+    return v;
+}
+
+struct FullRewindFixture {
+    static constexpr uintptr_t kTapVt = 0x5101;
+    static constexpr uintptr_t kHoldVt = 0x5102;
+    static constexpr uintptr_t kArcVt = 0x5103;
+    static constexpr uintptr_t kCamEvVt = 0x5201;
+    static constexpr uintptr_t kScEvVt = 0x5202;
+    static constexpr uintptr_t kVisualHandlerVt = 0x5203;
+    static constexpr uintptr_t kScoreStateVt = 0x5204;
+
+    MockNodeOps* ops_raw = nullptr;
+    MockNode* track_layer = nullptr;
+    MockNode* bg_layer = nullptr;
+    MockNode* ui_layer = nullptr;
+    MockNode* title_lbl = nullptr;
+    MockNode* art_lbl = nullptr;
+    MockNode* diff_lbl = nullptr;
+    MockNode* jacket = nullptr;
+
+    std::vector<uint8_t> scene_buf{std::vector<uint8_t>(0x500, 0)};
+    std::vector<uint8_t> game_buf{std::vector<uint8_t>(0x180, 0)};
+    std::vector<uint8_t> chart_buf{std::vector<uint8_t>(0x100, 0)};
+    std::vector<uint8_t> tl_buf{std::vector<uint8_t>(0x60, 0)};
+    std::vector<uint8_t> ss_buf{std::vector<uint8_t>(0x120, 0)};
+    std::vector<uint8_t> vh_buf{std::vector<uint8_t>(0x2e0, 0)};
+    std::vector<uint8_t> cam_ctrl_buf{std::vector<uint8_t>(0x2e0, 0)};
+    std::vector<uint8_t> replay_q_obj{std::vector<uint8_t>(0x50, 0)};
+    std::vector<uint8_t> tg0{std::vector<uint8_t>(0x10, 0)}, tg1{std::vector<uint8_t>(0x10, 0)};
+    std::vector<void*> tg_vec;
+    std::vector<uint8_t> arc_color{std::vector<uint8_t>(0x40, 0)};
+    std::vector<void*> arc_colors;
+    std::vector<uint8_t> rq_entries{std::vector<uint8_t>(3 * bindings::GameplaySeams::kReplayQueueEntryStride, 0)};
+    std::vector<uint8_t> active_touches{std::vector<uint8_t>(2 * bindings::GameplaySeams::kGameActiveTouchStride, 0)};
+    std::vector<uint8_t> hold_note{std::vector<uint8_t>(0x100, 0)};
+    std::vector<uint8_t> hold_jps{std::vector<uint8_t>(3 * bindings::GameplaySeams::kLogicLongNoteJudgePtStride, 0)};
+    std::vector<uint8_t> cam1{std::vector<uint8_t>(0xA0, 0)}, cam2{std::vector<uint8_t>(0xA0, 0)};
+    std::vector<uint8_t> sc_cam{std::vector<uint8_t>(0x80, 0)}, sc_lane{std::vector<uint8_t>(0x80, 0)};
+    std::vector<uint8_t> sc_hide_on{std::vector<uint8_t>(0x80, 0)}, sc_hide_off{std::vector<uint8_t>(0x80, 0)};
+    std::vector<void*> all_notes;
+    void* gs_slots[bindings::GameplaySeams::kGameSceneExpectedSlots + 2]{};
+    void** gs_vt = gs_slots + 2; // Leave space for the ABI prefix copied by a shadow table.
+
+    DummyBinaryImage img;
+    core::RttiResolver resolver{img};
+    WritableVTableHookBackend hooks;
+    core::NativeHookRegistry hook_reg{&img, &hooks};
+    runtime::GameplayTelemetryService practice{resolver, hook_reg};
+    MockFmodChannel channel{};
+    std::vector<uint8_t> provider{std::vector<uint8_t>(0x100, 0)};
+    std::vector<uint8_t> channels{std::vector<uint8_t>(bindings::FmodProviderBgmAbi::kChannelRecordSize, 0)};
+    runtime::FmodAudioService audio;
+    runtime::CocosBridge bridge;
+    runtime::ArkNodeHandle gs_root = runtime::kInvalidNodeHandle;
+    runtime::OnlineSyncIsolator isolator;
+    runtime::GameplayContext gctx;
+    int cam_reset_calls = 0;
+    std::vector<void*> replayed_cams;
+    int32_t observed_cam_dur_during_replay = -1;
+
+    FullRewindFixture()
+        : bridge([this] {
+              auto ops = std::make_unique<MockNodeOps>();
+              ops_raw = ops.get();
+              return ops;
+          }()),
+          gctx(&bridge, &isolator) {
+        using namespace ark::bindings;
+        using namespace ark::runtime;
+        using G = GameplaySeams;
+
+        track_layer = ops_raw->alloc_node("TrackLayer");
+        ops_raw->add_child(track_layer, ops_raw->alloc_node("TrackBase"), 0);
+        bg_layer = ops_raw->alloc_node("BackgroundLayer");
+        ops_raw->add_child(bg_layer, ops_raw->alloc_node("BackgroundImage"), 0);
+        ui_layer = ops_raw->alloc_node("UILayer");
+        title_lbl = ops_raw->alloc_node("titleLabel-fullnolocalize");
+        art_lbl = ops_raw->alloc_node("artistLabel-fullnolocalize");
+        diff_lbl = ops_raw->alloc_node("difficultyLabel-fullnolocalize");
+        jacket = ops_raw->alloc_node("jacketImage");
+        for (auto* c : {title_lbl, art_lbl, diff_lbl, jacket}) ops_raw->add_child(ui_layer, c, 1);
+
+        gp_put<uint64_t>(vh_buf, 0, kVisualHandlerVt);
+        gp_put<const void*>(vh_buf, G::kVisualHandlerGameModelOffset, game_buf.data());
+        gp_put<const void*>(vh_buf, G::kVisualHandlerCameraCtrlOffset, cam_ctrl_buf.data());
+        gp_put<const void*>(vh_buf, G::kVisualHandlerLogicChartOffset, chart_buf.data());
+        gp_put<int32_t>(vh_buf, G::kVisualHandlerTrackAlphaOffset, 128);
+
+        gp_put<uint64_t>(ss_buf, 0, kScoreStateVt);
+        gp_put<int32_t>(ss_buf, G::kGameStateMaxComboOffset, 321);
+        gp_put<int32_t>(ss_buf, G::kGameStateScoreOffset, 7777777);
+        gp_put<int32_t>(ss_buf, G::kGameStateScoreShadowOffset, 2592592);
+        gp_put<float>(ss_buf, G::kGameStateHpOffset, 55.0f);
+        gp_put<float>(ss_buf, G::kGameStateInitialHpOffset, 0.0f);
+        gp_put<int32_t>(ss_buf, G::kGameStateComboOffset, 150);
+        gp_put<int32_t>(ss_buf, G::kGameStateMaxPureOffset, 100);
+        gp_put<int32_t>(ss_buf, G::kGameStatePureOffset, 140);
+        gp_put<int32_t>(ss_buf, G::kGameStateFarOffset, 10);
+        gp_put<int32_t>(ss_buf, G::kGameStateLostOffset, 2);
+        gp_put<int32_t>(ss_buf, G::kGameStateMaxPureShadowOffset, 16);
+        gp_put<int32_t>(ss_buf, G::kGameStatePureShadowOffset, 28);
+        gp_put<int32_t>(ss_buf, G::kGameStateFarShadowOffset, 20);
+        gp_put<int32_t>(ss_buf, G::kGameStateFarLateOffset, 4);
+        gp_put<int32_t>(ss_buf, G::kGameStateFarEarlyOffset, 6);
+        gp_put<int32_t>(ss_buf, G::kGameStatePureLateOffset, 19);
+        gp_put<int32_t>(ss_buf, G::kGameStatePureEarlyOffset, 21);
+        gp_put<int32_t>(ss_buf, G::kGameStatePartnerComboTrigOffset, 3);
+        gp_put<int32_t>(ss_buf, G::kGameStateDeltaSumOffset, -450);
+        gp_put<int32_t>(ss_buf, G::kGameStateTimedCountOffset, 95);
+
+        gp_put<int32_t>(tl_buf, G::kTimelineRawAudioMsOffset, 6020);
+        gp_put<int32_t>(tl_buf, G::kTimelineAudioOffsetMsOffset, 20);
+        gp_put<int32_t>(tl_buf, G::kTimelineAudioStartChartMsOffset, -20);
+        tl_buf[G::kTimelineAudioStartedOffset] = 1;
+
+        tg1[G::kTimingGroupHiddenFlagOffset] = 1;
+        tg_vec = {tg0.data(), tg1.data()};
+        gp_put<const void*>(chart_buf, G::kLogicChartTimingGrpBeginOffset, tg_vec.data());
+        gp_put<const void*>(chart_buf, G::kLogicChartTimingGrpEndOffset, tg_vec.data() + tg_vec.size());
+
+        arc_color[G::kLogicArcGroupTouchedFrameOffset] = 1;
+        arc_color[G::kLogicArcGroupHoldingOffset] = 1;
+        gp_put<int32_t>(arc_color, G::kArcColorStateRedTimerOffset, 320);
+        gp_put<int32_t>(arc_color, G::kArcColorStateRedStartOffset, 5990);
+        arc_colors = {arc_color.data()};
+        gp_put<const void*>(chart_buf, G::kLogicChartArcGroupsBeginOffset, arc_colors.data());
+        gp_put<const void*>(chart_buf, G::kLogicChartArcGroupsEndOffset, arc_colors.data() + arc_colors.size());
+
+        gp_put<int32_t>(rq_entries, 0 * G::kReplayQueueEntryStride, 1000);
+        gp_put<int32_t>(rq_entries, 1 * G::kReplayQueueEntryStride, 3500);
+        gp_put<int32_t>(rq_entries, 2 * G::kReplayQueueEntryStride, 5000);
+        gp_put<const void*>(replay_q_obj, G::kReplayQueueVecBeginOffset, rq_entries.data());
+        gp_put<const void*>(replay_q_obj, G::kReplayQueueVecEndOffset, rq_entries.data() + rq_entries.size());
+        gp_put<uint64_t>(replay_q_obj, G::kReplayQueueCursorOffset, 3);
+
+        active_touches[0 * G::kGameActiveTouchStride + G::kGameActiveTouchAliveOffset] = 1;
+        active_touches[1 * G::kGameActiveTouchStride + G::kGameActiveTouchAliveOffset] = 1;
+        gp_put<const void*>(game_buf, G::kGameActiveTouchesBeginOffset, active_touches.data());
+        gp_put<const void*>(game_buf, G::kGameActiveTouchesEndOffset, active_touches.data() + active_touches.size());
+
+        gp_put<uint64_t>(hold_note, 0, kHoldVt);
+        gp_put<int32_t>(hold_note, G::kLogicNoteStartTimeMsOffset, 1500);
+        gp_put<int32_t>(hold_note, G::kLogicNoteEndTimeMsOffset, 4500);
+        gp_put<int32_t>(hold_note, G::kLogicNoteTimingGroupIdxOffset, 1);
+        hold_note[G::kLogicNoteJudgedFlagOffset] = 1;
+        hold_note[G::kLogicLongNoteHeldFlag0Offset] = 1;
+        hold_note[G::kLogicLongNoteHeldFlag1Offset] = 1;
+        hold_note[G::kLogicLongNoteTickedFlagOffset] = 1;
+        const int32_t jp_times[3] = {2000, 3000, 4000};
+        for (int i = 0; i < 3; ++i) {
+            const size_t base = static_cast<size_t>(i) * G::kLogicLongNoteJudgePtStride;
+            gp_put<int32_t>(hold_jps, base + G::kLogicLongNoteJudgePtTimeOff, jp_times[i]);
+            hold_jps[base + G::kLogicLongNoteJudgePtJudgedOff] = 1;
+        }
+        gp_put<const void*>(hold_note, G::kLogicLongNoteJudgePtsBeginOff, hold_jps.data());
+        gp_put<const void*>(hold_note, G::kLogicLongNoteJudgePtsEndOff, hold_jps.data() + hold_jps.size());
+
+        auto init_cam = [](std::vector<uint8_t>& b, int32_t t, int32_t dur) {
+            gp_put<uint64_t>(b, 0, kCamEvVt);
+            gp_put<int32_t>(b, G::kLogicNoteStartTimeMsOffset, t);
+            gp_put<int32_t>(b, G::kLogicNoteEndTimeMsOffset, t);
+            gp_put<int32_t>(b, G::kLogicCameraControlDurMsOffset, dur);
+            b[G::kLogicNoteJudgedFlagOffset] = 1;
+        };
+        init_cam(cam1, 1000, 500);
+        init_cam(cam2, 4000, 750);
+
+        auto init_sc = [](std::vector<uint8_t>& b, int32_t t, int32_t type, float p1, int32_t p2, int32_t tg = 0) {
+            gp_put<uint64_t>(b, 0, kScEvVt);
+            gp_put<int32_t>(b, G::kLogicNoteStartTimeMsOffset, t);
+            gp_put<int32_t>(b, G::kLogicNoteEndTimeMsOffset, t);
+            gp_put<int32_t>(b, G::kLogicNoteTimingGroupIdxOffset, tg);
+            gp_put<int32_t>(b, G::kLogicSceneControlTypeOffset, type);
+            gp_put<float>(b, G::kLogicSceneControlParam1Offset, p1);
+            gp_put<int32_t>(b, G::kLogicSceneControlParam2Offset, p2);
+            b[G::kLogicNoteJudgedFlagOffset] = 1;
+        };
+        init_sc(sc_cam, 1200, 5, 1000.0f, 1);
+        init_sc(sc_lane, 1200, 6, 1000.0f, 1);
+        init_sc(sc_hide_on, 1500, 4, 0.0f, 1, 1);
+        init_sc(sc_hide_off, 4200, 4, 0.0f, 0, 1);
+
+        all_notes = {hold_note.data(), cam1.data(), cam2.data(),
+                     sc_cam.data(), sc_lane.data(), sc_hide_on.data(), sc_hide_off.data()};
+        gp_put<const void*>(game_buf, G::kGameCameraControllerOffset, cam_ctrl_buf.data());
+        gp_put<const void*>(game_buf, G::kGameLogicChartOffset, chart_buf.data());
+        gp_put<const void*>(game_buf, G::kGameTimelineOffset, tl_buf.data());
+        gp_put<const void*>(game_buf, G::kGameStateOffset, ss_buf.data());
+        gp_put<const void*>(game_buf, G::kGameNotesVectorBeginOffset, all_notes.data());
+        gp_put<const void*>(game_buf, G::kGameNotesVectorEndOffset, all_notes.data() + all_notes.size());
+
+        gp_put<const void*>(scene_buf, G::kGameSceneVisualHandlerOffset, vh_buf.data());
+        gp_put<const void*>(scene_buf, G::kGameSceneReplayCursorObjOffset, replay_q_obj.data());
+        gp_put<const void*>(scene_buf, G::kGameSceneTrackLayerOffset, track_layer);
+        gp_put<const void*>(scene_buf, G::kGameSceneBackgroundLayerOffset, bg_layer);
+        gp_put<const void*>(scene_buf, G::kGameSceneUILayerOffset, ui_layer);
+        gp_put<const void*>(scene_buf, G::kGameSceneGameModelOffset, game_buf.data());
+
+        gs_vt[G::kGameSceneUpdateSlot] = reinterpret_cast<void*>(&mock_gs_update);
+        gs_vt[G::kGameSceneSetPausedSlot] = reinterpret_cast<void*>(&mock_m22_game_pause);
+        gs_vt[G::kGameSceneQuitRequestedSlot] = reinterpret_cast<void*>(&mock_m22_game_quit);
+        gs_vt[G::kGameSceneNoteJudgedSlot] = reinterpret_cast<void*>(&mock_gs_note_judged);
+        gs_vt[G::kGameSceneFinishSlot] = reinterpret_cast<void*>(&mock_m22_game_finish);
+        gp_put<const void*>(scene_buf, 0, gs_vt);
+        ARK_CHECK(practice.install_on_vtable(gs_vt, G::kGameSceneExpectedSlots, ARK_SANDBOX_OFFLINE));
+
+        channel.pos_ms = 6020;
+        gp_put<const void*>(channels, FmodProviderBgmAbi::kChannelInRecord, &channel);
+        gp_put<const void*>(provider, FmodProviderBgmAbi::kChannelVector, channels.data());
+        gp_put<const void*>(provider, FmodProviderBgmAbi::kChannelVector + sizeof(void*), channels.data() + channels.size());
+        AudioProviderApiTable provider_api{};
+        provider_api.set_bgm_position = [](void* self, int target, int index) {
+            uint8_t* records = nullptr;
+            std::memcpy(&records, static_cast<uint8_t*>(self) + FmodProviderBgmAbi::kChannelVector, sizeof(records));
+            MockFmodChannel* ch = nullptr;
+            std::memcpy(&ch, records + static_cast<size_t>(index) * FmodProviderBgmAbi::kChannelRecordSize +
+                                FmodProviderBgmAbi::kChannelInRecord, sizeof(ch));
+            ch->pos_ms = static_cast<uint32_t>(target);
+        };
+        audio.bind_api_table(make_mock_fmod_api());
+        audio.bind_provider_table(provider_api, true);
+        audio.set_provider_override(provider.data());
+
+        gs_root = bridge.register_scene_root(scene_buf.data(), "GameScene");
+        gctx.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+        gctx.bind_auxiliary_services(&audio, &practice);
+        gctx.set_note_vtables(kTapVt, kHoldVt, kArcVt, 0, 0);
+        gctx.set_rewind_vtables(kCamEvVt, kScEvVt, kVisualHandlerVt, kScoreStateVt);
+        gctx.set_rewind_callbacks(
+            [this](void* cc) { ARK_CHECK(cc == cam_ctrl_buf.data()); ++cam_reset_calls; },
+            [this](void* vh, void* ev) {
+                ARK_CHECK(vh == vh_buf.data());
+                replayed_cams.push_back(ev);
+                std::memcpy(&observed_cam_dur_during_replay,
+                            static_cast<uint8_t*>(ev) + G::kLogicCameraControlDurMsOffset, sizeof(int32_t));
+            },
+            nullptr);
+    }
+
+    ~FullRewindFixture() {
+        gctx.detach_game_scene(scene_buf.data());
+        practice.uninstall();
+        bridge.cleanup_scene(scene_buf.data(), false);
+    }
+};
+
+} // namespace
+
+void test_full_rewind_camera_scenecontrol_longnotes_and_score() {
+    using G = ark::bindings::GameplaySeams;
+    FullRewindFixture fx;
+    fx.gctx.attach_game_scene(fx.scene_buf.data(), "rewind_test_song", 2);
+
+    // Rewind to 3000ms (after cam1@1000, enwiden@1200, hide_on@1500; BEFORE cam2@4000, hide_off@4200, hold ticks 3000/4000)
+    ARK_CHECK(fx.gctx.seek_to_ms(3000, true, true));
+
+    // 1. CameraController reset called; ONLY cam1 replayed instantaneously (dur=0, restored to 500); cam2 unjudged
+    ARK_CHECK(fx.cam_reset_calls == 1 && fx.replayed_cams.size() == 1 && fx.replayed_cams[0] == fx.cam1.data());
+    ARK_CHECK(fx.observed_cam_dur_during_replay == 0);
+    ARK_CHECK(gp_get<int32_t>(fx.cam1, G::kLogicCameraControlDurMsOffset) == 500);
+    ARK_CHECK(fx.cam1[G::kLogicNoteJudgedFlagOffset] == 1 && fx.cam2[G::kLogicNoteJudgedFlagOffset] == 0);
+
+    // 2. SceneControl state at 3000ms
+    ARK_CHECK(std::fabs(gp_get<float>(fx.game_buf, G::kGameEnwidenCamFactorOffset) - 1.5f) < 1e-4f);
+    ARK_CHECK(std::fabs(gp_get<float>(fx.game_buf, G::kGameExtraLanesAlphaOffset) - 1.0f) < 1e-4f);
+    ARK_CHECK(fx.tg1[G::kTimingGroupHiddenFlagOffset] == 1 && fx.hold_note[G::kLogicNoteGroupHiddenOffset] == 1);
+    ARK_CHECK(fx.sc_hide_on[G::kLogicNoteJudgedFlagOffset] == 1 && fx.sc_hide_off[G::kLogicNoteJudgedFlagOffset] == 0);
+    ARK_CHECK(gp_get<int32_t>(fx.vh_buf, G::kVisualHandlerTrackAlphaOffset) == 255);
+    ARK_CHECK(gp_get<uint64_t>(fx.replay_q_obj, G::kReplayQueueCursorOffset) == 1);
+
+    // 3. Hold ticks, hold flags, Arc contact state and active touches reset cleanly
+    ARK_CHECK(fx.hold_note[G::kLogicLongNoteHeldFlag0Offset] == 0 &&
+              fx.hold_note[G::kLogicLongNoteHeldFlag1Offset] == 0 &&
+              fx.hold_note[G::kLogicLongNoteTickedFlagOffset] == 0);
+    ARK_CHECK(fx.hold_jps[0 * G::kLogicLongNoteJudgePtStride + G::kLogicLongNoteJudgePtJudgedOff] == 1);
+    ARK_CHECK(fx.hold_jps[1 * G::kLogicLongNoteJudgePtStride + G::kLogicLongNoteJudgePtJudgedOff] == 0);
+    ARK_CHECK(fx.hold_jps[2 * G::kLogicLongNoteJudgePtStride + G::kLogicLongNoteJudgePtJudgedOff] == 0);
+    ARK_CHECK(fx.arc_color[G::kLogicArcGroupTouchedFrameOffset] == 0 &&
+              fx.arc_color[G::kLogicArcGroupHoldingOffset] == 0 &&
+              gp_get<int32_t>(fx.arc_color, G::kArcColorStateRedTimerOffset) == -1 &&
+              gp_get<int32_t>(fx.arc_color, G::kArcColorStateRedStartOffset) == -1);
+    ARK_CHECK(fx.active_touches[G::kGameActiveTouchAliveOffset] == 0 &&
+              fx.active_touches[G::kGameActiveTouchStride + G::kGameActiveTouchAliveOffset] == 0);
+
+    // 4. Full ScoreState reset
+    ARK_CHECK(gp_get<int32_t>(fx.ss_buf, G::kGameStateMaxComboOffset) == 0 &&
+              gp_get<int32_t>(fx.ss_buf, G::kGameStateScoreOffset) == 0 &&
+              gp_get<int32_t>(fx.ss_buf, G::kGameStateScoreShadowOffset) == 0 &&
+              std::fabs(gp_get<float>(fx.ss_buf, G::kGameStateHpOffset) - 0.0f) < 1e-4f &&
+              gp_get<int32_t>(fx.ss_buf, G::kGameStateMaxPureShadowOffset) == 0 &&
+              gp_get<int32_t>(fx.ss_buf, G::kGameStatePureShadowOffset) == 0 &&
+              gp_get<int32_t>(fx.ss_buf, G::kGameStateFarShadowOffset) == 0 &&
+              gp_get<int32_t>(fx.ss_buf, G::kGameStateFarLateOffset) == 0 &&
+              gp_get<int32_t>(fx.ss_buf, G::kGameStatePureEarlyOffset) == 0 &&
+              gp_get<int32_t>(fx.ss_buf, G::kGameStatePartnerComboTrigOffset) == 0 &&
+              gp_get<int32_t>(fx.ss_buf, G::kGameStateDeltaSumOffset) == 0 &&
+              gp_get<int32_t>(fx.ss_buf, G::kGameStateTimedCountOffset) == 0);
+
+    // 5. Seek earlier to 500ms -> all events undone
+    fx.replayed_cams.clear();
+    ARK_CHECK(fx.gctx.seek_to_ms(500, true, false));
+    ARK_CHECK(fx.replayed_cams.empty());
+    ARK_CHECK(std::fabs(gp_get<float>(fx.game_buf, G::kGameEnwidenCamFactorOffset) - 1.0f) < 1e-4f);
+    ARK_CHECK(std::fabs(gp_get<float>(fx.game_buf, G::kGameExtraLanesAlphaOffset) - 0.0f) < 1e-4f);
+    ARK_CHECK(fx.tg1[G::kTimingGroupHiddenFlagOffset] == 0 && fx.hold_note[G::kLogicNoteGroupHiddenOffset] == 0);
+    ARK_CHECK(gp_get<uint64_t>(fx.replay_q_obj, G::kReplayQueueCursorOffset) == 0);
+}
+
+void test_blank_sandbox_spawn_drag_calibration_and_rewind_sigs() {
     using namespace ark::bindings;
     using namespace ark::core;
     using namespace ark::runtime;
 
-    auto put_ptr = [](std::vector<uint8_t>& buf, size_t off, const void* p) {
-        std::memcpy(buf.data() + off, &p, sizeof(p));
-    };
-    auto put_i32 = [](std::vector<uint8_t>& buf, size_t off, int32_t v) {
-        std::memcpy(buf.data() + off, &v, sizeof(v));
-    };
-    auto put_f32 = [](std::vector<uint8_t>& buf, size_t off, float v) {
-        std::memcpy(buf.data() + off, &v, sizeof(v));
-    };
-    auto put_u8 = [](std::vector<uint8_t>& buf, size_t off, uint8_t v) {
-        buf[off] = v;
-    };
-    auto put_u64 = [](std::vector<uint8_t>& buf, size_t off, uint64_t v) {
-        std::memcpy(buf.data() + off, &v, sizeof(v));
-    };
-    auto get_i32 = [](const std::vector<uint8_t>& buf, size_t off) {
-        int32_t v = 0; std::memcpy(&v, buf.data() + off, sizeof(v)); return v;
-    };
-    auto get_f32 = [](const std::vector<uint8_t>& buf, size_t off) {
-        float v = 0; std::memcpy(&v, buf.data() + off, sizeof(v)); return v;
-    };
-    auto get_u64 = [](const std::vector<uint8_t>& buf, size_t off) {
-        uint64_t v = 0; std::memcpy(&v, buf.data() + off, sizeof(v)); return v;
-    };
-
-    auto ops = std::make_unique<MockNodeOps>();
-    MockNodeOps* ops_raw = ops.get();
-    MockNode* track_layer = ops_raw->alloc_node("TrackLayer");
-    MockNode* track_base  = ops_raw->alloc_node("TrackBase");
-    ops_raw->add_child(track_layer, track_base, 0);
-    MockNode* bg_layer = ops_raw->alloc_node("BackgroundLayer");
-    MockNode* bg_img   = ops_raw->alloc_node("BackgroundImage");
-    ops_raw->add_child(bg_layer, bg_img, 0);
-    MockNode* ui_layer  = ops_raw->alloc_node("UILayer");
-    MockNode* title_lbl = ops_raw->alloc_node("titleLabel-fullnolocalize");
-    MockNode* art_lbl   = ops_raw->alloc_node("artistLabel-fullnolocalize");
-    MockNode* diff_lbl  = ops_raw->alloc_node("difficultyLabel-fullnolocalize");
-    MockNode* jacket    = ops_raw->alloc_node("jacketImage");
-    ops_raw->add_child(ui_layer, title_lbl, 1);
-    ops_raw->add_child(ui_layer, art_lbl, 1);
-    ops_raw->add_child(ui_layer, diff_lbl, 1);
-    ops_raw->add_child(ui_layer, jacket, 1);
-
-    constexpr uintptr_t kTapVt = 0x5101;
-    constexpr uintptr_t kHoldVt = 0x5102;
-    constexpr uintptr_t kArcVt = 0x5103;
-    constexpr uintptr_t kCamEvVt = 0x5201;
-    constexpr uintptr_t kScEvVt = 0x5202;
-    constexpr uintptr_t kVisualHandlerVt = 0x5203;
-    constexpr uintptr_t kScoreStateVt = 0x5204;
-
-    std::vector<uint8_t> scene_buf(0x500, 0);
-    std::vector<uint8_t> game_buf(0x180, 0);
-    std::vector<uint8_t> chart_buf(0x100, 0);
-    std::vector<uint8_t> tl_buf(0x60, 0);
-    std::vector<uint8_t> ss_buf(0x120, 0);
-    std::vector<uint8_t> vh_buf(0x2e0, 0);
-    std::vector<uint8_t> cam_ctrl_buf(0x2e0, 0);
-    std::vector<uint8_t> replay_q_obj(0x50, 0);
-
-    // Visual handler & ScoreState vtables
-    put_u64(vh_buf, 0, kVisualHandlerVt);
-    put_ptr(vh_buf, GameplaySeams::kVisualHandlerGameModelOffset, game_buf.data());
-    put_ptr(vh_buf, GameplaySeams::kVisualHandlerCameraCtrlOffset, cam_ctrl_buf.data());
-    put_ptr(vh_buf, GameplaySeams::kVisualHandlerLogicChartOffset, chart_buf.data());
-    put_i32(vh_buf, GameplaySeams::kVisualHandlerTrackAlphaOffset, 128);
-
-    put_u64(ss_buf, 0, kScoreStateVt);
-    put_i32(ss_buf, GameplaySeams::kGameStateMaxComboOffset, 321);
-    put_i32(ss_buf, GameplaySeams::kGameStateScoreOffset, 7777777);
-    put_i32(ss_buf, GameplaySeams::kGameStateScoreShadowOffset, 2592592);
-    put_f32(ss_buf, GameplaySeams::kGameStateHpOffset, 55.0f);
-    put_f32(ss_buf, GameplaySeams::kGameStateInitialHpOffset, 0.0f); // Normal gauge starts at 0.0
-    put_i32(ss_buf, GameplaySeams::kGameStateComboOffset, 150);
-    put_i32(ss_buf, GameplaySeams::kGameStateMaxPureOffset, 100);
-    put_i32(ss_buf, GameplaySeams::kGameStatePureOffset, 140);
-    put_i32(ss_buf, GameplaySeams::kGameStateFarOffset, 10);
-    put_i32(ss_buf, GameplaySeams::kGameStateLostOffset, 2);
-    put_i32(ss_buf, GameplaySeams::kGameStateMaxPureShadowOffset, 16);
-    put_i32(ss_buf, GameplaySeams::kGameStatePureShadowOffset, 28);
-    put_i32(ss_buf, GameplaySeams::kGameStateFarShadowOffset, 20);
-    put_i32(ss_buf, GameplaySeams::kGameStateFarLateOffset, 4);
-    put_i32(ss_buf, GameplaySeams::kGameStateFarEarlyOffset, 6);
-    put_i32(ss_buf, GameplaySeams::kGameStatePureLateOffset, 19);
-    put_i32(ss_buf, GameplaySeams::kGameStatePureEarlyOffset, 21);
-    put_i32(ss_buf, GameplaySeams::kGameStatePartnerComboTrigOffset, 3);
-    put_i32(ss_buf, GameplaySeams::kGameStateDeltaSumOffset, -450);
-    put_i32(ss_buf, GameplaySeams::kGameStateTimedCountOffset, 95);
-
-    // Timeline at 6000ms
-    put_i32(tl_buf, GameplaySeams::kTimelineRawAudioMsOffset, 6020);
-    put_i32(tl_buf, GameplaySeams::kTimelineAudioOffsetMsOffset, 20);
-    put_i32(tl_buf, GameplaySeams::kTimelineAudioStartChartMsOffset, -20);
-    put_u8(tl_buf, GameplaySeams::kTimelineAudioStartedOffset, 1);
-
-    // Timing group attributes (groups 0 and 1)
-    std::vector<uint8_t> tg0(0x10, 0), tg1(0x10, 0);
-    tg1[GameplaySeams::kTimingGroupHiddenFlagOffset] = 1; // currently hidden
-    std::vector<void*> tg_vec = {tg0.data(), tg1.data()};
-    put_ptr(chart_buf, GameplaySeams::kLogicChartTimingGrpBeginOffset, tg_vec.data());
-    put_ptr(chart_buf, GameplaySeams::kLogicChartTimingGrpEndOffset, tg_vec.data() + tg_vec.size());
-
-    // The chart table stores LogicColor contact state.
-    std::vector<uint8_t> arc_color(0x40, 0);
-    put_u8(arc_color, GameplaySeams::kLogicArcGroupTouchedFrameOffset, 1);
-    put_u8(arc_color, GameplaySeams::kLogicArcGroupHoldingOffset, 1);
-    put_i32(arc_color, GameplaySeams::kArcColorStateRedTimerOffset, 320);
-    put_i32(arc_color, GameplaySeams::kArcColorStateRedStartOffset, 5990);
-    std::vector<void*> arc_colors = {arc_color.data()};
-    put_ptr(chart_buf, GameplaySeams::kLogicChartArcGroupsBeginOffset, arc_colors.data());
-    put_ptr(chart_buf, GameplaySeams::kLogicChartArcGroupsEndOffset, arc_colors.data() + arc_colors.size());
-
-    // Replay timed visual queue [GameScene+0x380] with 3 entries at 1000, 3500, 5000ms (cursor currently 3)
-    std::vector<uint8_t> rq_entries(3 * GameplaySeams::kReplayQueueEntryStride, 0);
-    put_i32(rq_entries, 0 * GameplaySeams::kReplayQueueEntryStride, 1000);
-    put_i32(rq_entries, 1 * GameplaySeams::kReplayQueueEntryStride, 3500);
-    put_i32(rq_entries, 2 * GameplaySeams::kReplayQueueEntryStride, 5000);
-    put_ptr(replay_q_obj, GameplaySeams::kReplayQueueVecBeginOffset, rq_entries.data());
-    put_ptr(replay_q_obj, GameplaySeams::kReplayQueueVecEndOffset, rq_entries.data() + rq_entries.size());
-    put_u64(replay_q_obj, GameplaySeams::kReplayQueueCursorOffset, 3);
-
-    // Active touch entries [GameModel+0x120..0x128]
-    std::vector<uint8_t> active_touches(2 * GameplaySeams::kGameActiveTouchStride, 0);
-    active_touches[0 * GameplaySeams::kGameActiveTouchStride + GameplaySeams::kGameActiveTouchAliveOffset] = 1;
-    active_touches[1 * GameplaySeams::kGameActiveTouchStride + GameplaySeams::kGameActiveTouchAliveOffset] = 1;
-    put_ptr(game_buf, GameplaySeams::kGameActiveTouchesBeginOffset, active_touches.data());
-    put_ptr(game_buf, GameplaySeams::kGameActiveTouchesEndOffset, active_touches.data() + active_touches.size());
-
-    // Build LogicNotes: HoldNote (1500..4500ms with 3 JudgePoints), Camera events (1000ms & 4000ms),
-    // SceneControl events (enwidenlanes@1200ms, enwidencamera@1200ms, hidegroup1@1500ms, hidegroup1_off@4200ms)
-    std::vector<uint8_t> hold_note(0x100, 0);
-    put_u64(hold_note, 0, kHoldVt);
-    put_i32(hold_note, GameplaySeams::kLogicNoteStartTimeMsOffset, 1500);
-    put_i32(hold_note, GameplaySeams::kLogicNoteEndTimeMsOffset, 4500);
-    put_i32(hold_note, GameplaySeams::kLogicNoteTimingGroupIdxOffset, 1);
-    put_u8(hold_note, GameplaySeams::kLogicNoteJudgedFlagOffset, 1);
-    put_u8(hold_note, GameplaySeams::kLogicLongNoteHeldFlag0Offset, 1);
-    put_u8(hold_note, GameplaySeams::kLogicLongNoteHeldFlag1Offset, 1);
-    put_u8(hold_note, GameplaySeams::kLogicLongNoteTickedFlagOffset, 1);
-    std::vector<uint8_t> hold_jps(3 * GameplaySeams::kLogicLongNoteJudgePtStride, 0);
-    // ticks at 2000ms (<3000), 3000ms (>=3000), 4000ms (>=3000) — all previously judged=1
-    int32_t jp_times[3] = {2000, 3000, 4000};
-    for (int i = 0; i < 3; ++i) {
-        const size_t base = static_cast<size_t>(i) * GameplaySeams::kLogicLongNoteJudgePtStride;
-        put_i32(hold_jps, base + GameplaySeams::kLogicLongNoteJudgePtTimeOff, jp_times[i]);
-        put_u8(hold_jps, base + GameplaySeams::kLogicLongNoteJudgePtJudgedOff, 1);
-    }
-    put_ptr(hold_note, GameplaySeams::kLogicLongNoteJudgePtsBeginOff, hold_jps.data());
-    put_ptr(hold_note, GameplaySeams::kLogicLongNoteJudgePtsEndOff, hold_jps.data() + hold_jps.size());
-
-    std::vector<uint8_t> cam1(0xA0, 0), cam2(0xA0, 0);
-    put_u64(cam1, 0, kCamEvVt);
-    put_i32(cam1, GameplaySeams::kLogicNoteStartTimeMsOffset, 1000);
-    put_i32(cam1, GameplaySeams::kLogicNoteEndTimeMsOffset, 1000);
-    put_i32(cam1, GameplaySeams::kLogicCameraControlDurMsOffset, 500);
-    put_u8(cam1, GameplaySeams::kLogicNoteJudgedFlagOffset, 1);
-
-    put_u64(cam2, 0, kCamEvVt);
-    put_i32(cam2, GameplaySeams::kLogicNoteStartTimeMsOffset, 4000);
-    put_i32(cam2, GameplaySeams::kLogicNoteEndTimeMsOffset, 4000);
-    put_i32(cam2, GameplaySeams::kLogicCameraControlDurMsOffset, 750);
-    put_u8(cam2, GameplaySeams::kLogicNoteJudgedFlagOffset, 1);
-
-    // SceneControls:
-    // sc_cam: enwidencamera@1200ms dur=1000ms enable=1
-    // sc_lane: enwidenlanes@1200ms dur=1000ms enable=1
-    // sc_hide_on: hidegroup(group=1)@1500ms hidden=1
-    // sc_hide_off: hidegroup(group=1)@4200ms hidden=0
-    std::vector<uint8_t> sc_cam(0x80, 0), sc_lane(0x80, 0), sc_hide_on(0x80, 0), sc_hide_off(0x80, 0);
-    auto init_sc = [&](std::vector<uint8_t>& b, int32_t t, int32_t type, float p1, int32_t p2, int32_t tg = 0) {
-        put_u64(b, 0, kScEvVt);
-        put_i32(b, GameplaySeams::kLogicNoteStartTimeMsOffset, t);
-        put_i32(b, GameplaySeams::kLogicNoteEndTimeMsOffset, t);
-        put_i32(b, GameplaySeams::kLogicNoteTimingGroupIdxOffset, tg);
-        put_i32(b, GameplaySeams::kLogicSceneControlTypeOffset, type);
-        put_f32(b, GameplaySeams::kLogicSceneControlParam1Offset, p1);
-        put_i32(b, GameplaySeams::kLogicSceneControlParam2Offset, p2);
-        put_u8(b, GameplaySeams::kLogicNoteJudgedFlagOffset, 1);
-    };
-    init_sc(sc_cam, 1200, 5, 1000.0f, 1);
-    init_sc(sc_lane, 1200, 6, 1000.0f, 1);
-    init_sc(sc_hide_on, 1500, 4, 0.0f, 1, 1);
-    init_sc(sc_hide_off, 4200, 4, 0.0f, 0, 1);
-
-    std::vector<void*> all_notes = {
-        hold_note.data(), cam1.data(), cam2.data(),
-        sc_cam.data(), sc_lane.data(), sc_hide_on.data(), sc_hide_off.data()
-    };
-    put_ptr(game_buf, GameplaySeams::kGameCameraControllerOffset, cam_ctrl_buf.data());
-    put_ptr(game_buf, GameplaySeams::kGameLogicChartOffset, chart_buf.data());
-    put_ptr(game_buf, GameplaySeams::kGameTimelineOffset, tl_buf.data());
-    put_ptr(game_buf, GameplaySeams::kGameStateOffset, ss_buf.data());
-    put_ptr(game_buf, GameplaySeams::kGameNotesVectorBeginOffset, all_notes.data());
-    put_ptr(game_buf, GameplaySeams::kGameNotesVectorEndOffset, all_notes.data() + all_notes.size());
-
-    put_ptr(scene_buf, GameplaySeams::kGameSceneVisualHandlerOffset, vh_buf.data());
-    put_ptr(scene_buf, GameplaySeams::kGameSceneReplayCursorObjOffset, replay_q_obj.data());
-    put_ptr(scene_buf, GameplaySeams::kGameSceneTrackLayerOffset, track_layer);
-    put_ptr(scene_buf, GameplaySeams::kGameSceneBackgroundLayerOffset, bg_layer);
-    put_ptr(scene_buf, GameplaySeams::kGameSceneUILayerOffset, ui_layer);
-    put_ptr(scene_buf, GameplaySeams::kGameSceneGameModelOffset, game_buf.data());
-
-    void* gs_vt[GameplaySeams::kGameSceneExpectedSlots]{};
-    gs_vt[GameplaySeams::kGameSceneUpdateSlot]     = reinterpret_cast<void*>(&mock_gs_update);
-    gs_vt[GameplaySeams::kGameSceneSetPausedSlot]  = reinterpret_cast<void*>(&mock_m22_game_pause);
-    gs_vt[GameplaySeams::kGameSceneQuitRequestedSlot] = reinterpret_cast<void*>(&mock_m22_game_quit);
-    gs_vt[GameplaySeams::kGameSceneNoteJudgedSlot] = reinterpret_cast<void*>(&mock_gs_note_judged);
-    gs_vt[GameplaySeams::kGameSceneFinishSlot]     = reinterpret_cast<void*>(&mock_m22_game_finish);
-    put_ptr(scene_buf, 0, gs_vt);
-
-    DummyBinaryImage img;
-    RttiResolver resolver(img);
-    WritableVTableHookBackend hooks;
-    ark::core::NativeHookRegistry hook_reg(&img, &hooks);
-    GameplayTelemetryService practice(resolver, hook_reg);
-    ARK_CHECK(practice.install_on_vtable(gs_vt, GameplaySeams::kGameSceneExpectedSlots, ARK_SANDBOX_OFFLINE));
-
-    MockFmodChannel channel{};
-    channel.pos_ms = 6020;
-    std::vector<uint8_t> provider(0x100, 0);
-    std::vector<uint8_t> channels(FmodProviderBgmAbi::kChannelRecordSize, 0);
-    put_ptr(channels, FmodProviderBgmAbi::kChannelInRecord, &channel);
-    put_ptr(provider, FmodProviderBgmAbi::kChannelVector, channels.data());
-    put_ptr(provider, FmodProviderBgmAbi::kChannelVector + sizeof(void*), channels.data() + channels.size());
-    AudioProviderApiTable provider_api{};
-    provider_api.set_bgm_position = [](void* self, int target, int index) {
-        uint8_t* records = nullptr;
-        std::memcpy(&records, static_cast<uint8_t*>(self) + FmodProviderBgmAbi::kChannelVector, sizeof(records));
-        MockFmodChannel* ch = nullptr;
-        std::memcpy(&ch, records + static_cast<size_t>(index) * FmodProviderBgmAbi::kChannelRecordSize +
-                            FmodProviderBgmAbi::kChannelInRecord, sizeof(ch));
-        ch->pos_ms = static_cast<uint32_t>(target);
-    };
-    FmodAudioService audio;
-    audio.bind_api_table(make_mock_fmod_api());
-    audio.bind_provider_table(provider_api, true);
-    audio.set_provider_override(provider.data());
-
-    CocosBridge bridge(std::move(ops));
-    const ArkNodeHandle gs_root = bridge.register_scene_root(scene_buf.data(), "GameScene");
-    OnlineSyncIsolator isolator;
-    GameplayContext gctx(&bridge, &isolator);
-    gctx.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
-    gctx.bind_auxiliary_services(&audio, &practice);
-    gctx.set_note_vtables(kTapVt, kHoldVt, kArcVt, 0, 0);
-    gctx.set_rewind_vtables(kCamEvVt, kScEvVt, kVisualHandlerVt, kScoreStateVt);
-
-    int cam_reset_calls = 0;
-    std::vector<void*> replayed_cams;
-    int32_t observed_cam_dur_during_replay = -1;
-    gctx.set_rewind_callbacks(
-        [&](void* cc) { ARK_CHECK(cc == cam_ctrl_buf.data()); ++cam_reset_calls; },
-        [&](void* vh, void* ev) {
-            ARK_CHECK(vh == vh_buf.data());
-            replayed_cams.push_back(ev);
-            std::memcpy(&observed_cam_dur_during_replay,
-                        static_cast<uint8_t*>(ev) + GameplaySeams::kLogicCameraControlDurMsOffset,
-                        sizeof(int32_t));
-        },
-        nullptr);
-
-    gctx.attach_game_scene(scene_buf.data(), "rewind_test_song", 2);
-
-    // Rewind to 3000ms (after cam1@1000, enwiden@1200, hide_on@1500; BEFORE cam2@4000, hide_off@4200, hold ticks 3000/4000)!
-    ARK_CHECK(gctx.seek_to_ms(3000, true, true));
-
-    // 1. CameraController reset called; ONLY cam1 replayed instantaneously (dur=0, restored to 500); cam2 reset to unjudged!
-    ARK_CHECK(cam_reset_calls == 1);
-    ARK_CHECK(replayed_cams.size() == 1 && replayed_cams[0] == cam1.data());
-    ARK_CHECK(observed_cam_dur_during_replay == 0);
-    ARK_CHECK(get_i32(cam1, GameplaySeams::kLogicCameraControlDurMsOffset) == 500);
-    ARK_CHECK(cam1[GameplaySeams::kLogicNoteJudgedFlagOffset] == 1);
-    ARK_CHECK(cam2[GameplaySeams::kLogicNoteJudgedFlagOffset] == 0);
-
-    // 2. SceneControl state at 3000ms: enwidencamera=1.5, enwidenlanes=1.0, group 1 hidden=1, hide_off reset to unjudged!
-    ARK_CHECK(std::fabs(get_f32(game_buf, GameplaySeams::kGameEnwidenCamFactorOffset) - 1.5f) < 1e-4f);
-    ARK_CHECK(std::fabs(get_f32(game_buf, GameplaySeams::kGameExtraLanesAlphaOffset) - 1.0f) < 1e-4f);
-    ARK_CHECK(tg1[GameplaySeams::kTimingGroupHiddenFlagOffset] == 1);
-    ARK_CHECK(hold_note[GameplaySeams::kLogicNoteGroupHiddenOffset] == 1);
-    ARK_CHECK(sc_hide_on[GameplaySeams::kLogicNoteJudgedFlagOffset] == 1);
-    ARK_CHECK(sc_hide_off[GameplaySeams::kLogicNoteJudgedFlagOffset] == 0);
-    ARK_CHECK(get_i32(vh_buf, GameplaySeams::kVisualHandlerTrackAlphaOffset) == 255);
-    ARK_CHECK(get_u64(replay_q_obj, GameplaySeams::kReplayQueueCursorOffset) == 1); // 1000<=3000, next is 3500
-
-    // 3. Earlier Hold tick stays judged. Later ticks, hold flags, Arc contact state and active touches reset.
-    ARK_CHECK(hold_note[GameplaySeams::kLogicLongNoteHeldFlag0Offset] == 0);
-    ARK_CHECK(hold_note[GameplaySeams::kLogicLongNoteHeldFlag1Offset] == 0);
-    ARK_CHECK(hold_note[GameplaySeams::kLogicLongNoteTickedFlagOffset] == 0);
-    ARK_CHECK(hold_jps[0 * GameplaySeams::kLogicLongNoteJudgePtStride + GameplaySeams::kLogicLongNoteJudgePtJudgedOff] == 1);
-    ARK_CHECK(hold_jps[1 * GameplaySeams::kLogicLongNoteJudgePtStride + GameplaySeams::kLogicLongNoteJudgePtJudgedOff] == 0);
-    ARK_CHECK(hold_jps[2 * GameplaySeams::kLogicLongNoteJudgePtStride + GameplaySeams::kLogicLongNoteJudgePtJudgedOff] == 0);
-    ARK_CHECK(arc_color[GameplaySeams::kLogicArcGroupTouchedFrameOffset] == 0);
-    ARK_CHECK(arc_color[GameplaySeams::kLogicArcGroupHoldingOffset] == 0);
-    ARK_CHECK(get_i32(arc_color, GameplaySeams::kArcColorStateRedTimerOffset) == -1);
-    ARK_CHECK(get_i32(arc_color, GameplaySeams::kArcColorStateRedStartOffset) == -1);
-    ARK_CHECK(active_touches[GameplaySeams::kGameActiveTouchAliveOffset] == 0);
-    ARK_CHECK(active_touches[GameplaySeams::kGameActiveTouchStride + GameplaySeams::kGameActiveTouchAliveOffset] == 0);
-
-    // 4. Full ScoreState reset (including shadows, max_combo, early/late, delta_sum, initial_hp=0.0 for Normal gauge!)
-    ARK_CHECK(get_i32(ss_buf, GameplaySeams::kGameStateMaxComboOffset) == 0);
-    ARK_CHECK(get_i32(ss_buf, GameplaySeams::kGameStateScoreOffset) == 0);
-    ARK_CHECK(get_i32(ss_buf, GameplaySeams::kGameStateScoreShadowOffset) == 0);
-    ARK_CHECK(std::fabs(get_f32(ss_buf, GameplaySeams::kGameStateHpOffset) - 0.0f) < 1e-4f);
-    ARK_CHECK(get_i32(ss_buf, GameplaySeams::kGameStateMaxPureShadowOffset) == 0);
-    ARK_CHECK(get_i32(ss_buf, GameplaySeams::kGameStatePureShadowOffset) == 0);
-    ARK_CHECK(get_i32(ss_buf, GameplaySeams::kGameStateFarShadowOffset) == 0);
-    ARK_CHECK(get_i32(ss_buf, GameplaySeams::kGameStateFarLateOffset) == 0);
-    ARK_CHECK(get_i32(ss_buf, GameplaySeams::kGameStatePureEarlyOffset) == 0);
-    ARK_CHECK(get_i32(ss_buf, GameplaySeams::kGameStatePartnerComboTrigOffset) == 0);
-    ARK_CHECK(get_i32(ss_buf, GameplaySeams::kGameStateDeltaSumOffset) == 0);
-    ARK_CHECK(get_i32(ss_buf, GameplaySeams::kGameStateTimedCountOffset) == 0);
-
-    // 5. Seek earlier to 500ms -> ALL events undone (enwiden back to 1.0/0.0, group 1 unhidden, cursor 0)!
-    replayed_cams.clear();
-    ARK_CHECK(gctx.seek_to_ms(500, true, false));
-    ARK_CHECK(replayed_cams.empty());
-    ARK_CHECK(std::fabs(get_f32(game_buf, GameplaySeams::kGameEnwidenCamFactorOffset) - 1.0f) < 1e-4f);
-    ARK_CHECK(std::fabs(get_f32(game_buf, GameplaySeams::kGameExtraLanesAlphaOffset) - 0.0f) < 1e-4f);
-    ARK_CHECK(tg1[GameplaySeams::kTimingGroupHiddenFlagOffset] == 0);
-    ARK_CHECK(hold_note[GameplaySeams::kLogicNoteGroupHiddenOffset] == 0);
-    ARK_CHECK(get_u64(replay_q_obj, GameplaySeams::kReplayQueueCursorOffset) == 0);
-
-    // 6. Standalone Blank Sandbox launch from OUTSIDE GameScene + Example 4b 2D Drag Calibration!
-    gctx.detach_game_scene(scene_buf.data());
+    FullRewindFixture fx;
     std::string spawned_song;
     int32_t spawned_diff = -1;
-    gctx.set_sandbox_launcher([&](std::string_view sid, int32_t diff, bool blank, std::string*) -> bool {
+    fx.gctx.set_sandbox_launcher([&](std::string_view sid, int32_t diff, bool blank, std::string*) -> bool {
         if (!blank) return false;
         spawned_song = std::string(sid);
         spawned_diff = diff;
         return true;
     });
 
-    const auto tmp_dir = std::filesystem::temp_directory_path() / "ark_m22_sandbox_test";
-    std::filesystem::remove_all(tmp_dir);
-    ModStorageService storage(tmp_dir.string());
+    files::ScopedTempDir tmp_dir("ark_m22_sandbox_test");
+    ModStorageService storage(tmp_dir.path().string());
     SettingsRegistry settings;
-    TouchRouterService touch(resolver, hook_reg, &bridge);
+    TouchRouterService touch(fx.resolver, fx.hook_reg, &fx.bridge);
     ConsoleLogger logger;
 
     ark::tests::TestLuaBindings sb;
-    sb.ui = &bridge;
+    sb.ui = &fx.bridge;
     sb.touch = &touch;
     sb.settings = &settings;
     sb.storage = &storage;
-    sb.gameplay = &gctx;
+    sb.gameplay = &fx.gctx;
     sb.logger = &logger;
     sb.sandbox_mode = ARK_SANDBOX_OFFLINE;
     ark::tests::TestLuaHost lua(std::move(sb));
 
     std::string err;
     ARK_CHECK(lua.execute_file("demo.judgement_bar", 80, "examples/judgement_bar_mod/main.lua", &err));
-    // Verify demo.judgement_bar registers unified per-mod settings (2 categories, 4 items)
     ARK_CHECK(settings.has_mod_config("demo.judgement_bar"));
     ARK_CHECK(settings.mod_categories("demo.judgement_bar").size() == 2);
     ARK_CHECK(settings.mod_item_snapshots("demo.judgement_bar").size() == 4);
-    // Trigger per-mod Settings action -> spawns blank calibration sandbox!
     ARK_CHECK(settings.trigger_mod_action("demo.judgement_bar", "open_sandbox"));
-    ARK_CHECK(spawned_song == "sayonarahatsukoi" && spawned_diff == 0);
-    ARK_CHECK(gctx.has_pending_sandbox());
+    ARK_CHECK(spawned_song == "sayonarahatsukoi" && spawned_diff == 0 && fx.gctx.has_pending_sandbox());
 
-    // Now simulate carrier GameScene entering & tick_pending_sandbox()
-    gctx.attach_game_scene(scene_buf.data(), spawned_song, spawned_diff);
-    ARK_CHECK(gctx.tick_pending_sandbox());
-    ARK_CHECK(!gctx.has_pending_sandbox());
-    ARK_CHECK(gctx.is_blank_sandbox_mode() && gctx.is_time_frozen() && gctx.is_finish_suppressed());
-    ARK_CHECK(scene_buf[GameplaySeams::kGameSceneIsPausedOffset] == 0); // Must NOT trigger PauseOverlay!
-    ARK_CHECK(game_buf[GameplaySeams::kGameIsPausedOffset] == 1);      // Silently frozen!
-    ARK_CHECK(title_lbl->text == "判定条位置校准");
-    ARK_CHECK(art_lbl->text == "拖动判定条调整位置");
-    ARK_CHECK(diff_lbl->text == "校准模式");
-    ARK_CHECK(isolator.should_block_online_submit());
+    fx.gctx.attach_game_scene(fx.scene_buf.data(), spawned_song, spawned_diff);
+    // A static bridge leaves a dispatch entry in the slot, not the detour's address.
+    auto& shadows = fx.hook_reg.shadow_vtables();
+    auto& finish = fx.gs_vt[GameplaySeams::kGameSceneFinishSlot];
+    void* original = std::exchange(finish, reinterpret_cast<void*>(&mock_m22_game_finish));
+    ARK_CHECK(shadows.track(fx.scene_buf.data(),
+                            {fx.gs_vt, GameplaySeams::kGameSceneExpectedSlots, true}, [](void*) {}));
+    ARK_CHECK(fx.gctx.tick_pending_sandbox() && !fx.gctx.has_pending_sandbox());
+    ARK_CHECK(shadows.detach(fx.scene_buf.data()));
+    finish = original;
+    ARK_CHECK(fx.gctx.is_blank_sandbox_mode() && fx.gctx.is_time_frozen() && fx.gctx.is_finish_suppressed());
+    ARK_CHECK(fx.scene_buf[GameplaySeams::kGameSceneIsPausedOffset] == 0);
+    ARK_CHECK(fx.game_buf[GameplaySeams::kGameIsPausedOffset] == 1);
+    ARK_CHECK(fx.title_lbl->text == "判定条位置校准" &&
+              fx.art_lbl->text == "拖动判定条调整位置" &&
+              fx.diff_lbl->text == "校准模式");
+    ARK_CHECK(fx.isolator.should_block_online_submit());
 
-    lua.dispatch_scene_enter("GameScene", gs_root);
-    // Touch starting inside the top-right Exit button zone MUST pass through (return false, unconsumed)
-    // so the native/TouchRouter Exit button receives it cleanly without nudging the bar!
+    lua.dispatch_scene_enter("GameScene", fx.gs_root);
     ARK_CHECK(!touch.dispatch_design_touch(0, 1220.0f, 680.0f));
     ARK_CHECK(!touch.dispatch_design_touch(1, 1140.0f, 620.0f));
     ARK_CHECK(!touch.dispatch_design_touch(2, 1140.0f, 620.0f));
     ARK_CHECK(!storage.get_number("demo.judgement_bar", "bar_x").has_value());
 
-    // Drag bar +120px right, +90px up via TouchRouter 2D drag, then release to save!
     ARK_CHECK(touch.dispatch_design_touch(0, 640.0f, 100.0f));
     ARK_CHECK(touch.dispatch_design_touch(1, 760.0f, 190.0f));
     ARK_CHECK(touch.dispatch_design_touch(2, 760.0f, 190.0f));
@@ -1113,39 +1113,252 @@ void test_full_rewind_camera_scenecontrol_longnotes_score_and_spawn_sandbox() {
     g_m22_quit_calls = 0;
     ARK_CHECK(lua.execute_script("demo.judgement_bar", 80, "assert(ark.game.exit_sandbox() == true)", &err));
     ARK_CHECK(g_m22_quit_calls == 1);
-    lua.dispatch_scene_exit("GameScene", gs_root);
+    lua.dispatch_scene_exit("GameScene", fx.gs_root);
 
-    // 7. Verify all 10 M2.2 Rewind, Launcher & Silent-Freeze 16-byte signatures against clean libcocos2dcpp.so!
     const std::string so_path = ark::tests::find_baseline_so_path();
     if (!so_path.empty()) {
         OfflineElf64Image bin;
         ARK_CHECK(bin.load(so_path));
         SignatureResolver sig(bin);
-        ARK_CHECK(sig.verify_entry(GameplayRewindSignatures::kCameraControllerReset).has_value());
-        ARK_CHECK(sig.verify_entry(GameplayRewindSignatures::kVisualHandlerApplyCamera).has_value());
-        ARK_CHECK(sig.verify_entry(GameplayRewindSignatures::kVisualHandlerApplySceneControl).has_value());
-        ARK_CHECK(sig.verify_entry(GameplayRewindSignatures::kLogicChartSetTimingGroupHidden).has_value());
-        ARK_CHECK(sig.verify_entry(GameplayRewindSignatures::kGameSceneCtor).has_value());
-        ARK_CHECK(sig.verify_entry(GameplayRewindSignatures::kGameLoadingSceneCreate).has_value());
-        ARK_CHECK(sig.verify_entry(GameplayRewindSignatures::kDirectorGetInstance).has_value());
-        ARK_CHECK(sig.verify_entry(GameplayRewindSignatures::kDirectorReplaceScene).has_value());
-        ARK_CHECK(sig.verify_entry(GameplayRewindSignatures::kOperatorNewPlt).has_value());
-        ARK_CHECK(sig.verify_entry(GameplayRewindSignatures::kGameModelSetPaused).has_value());
+        for (const auto* entry : {
+                 &GameplayRewindSignatures::kCameraControllerReset,
+                 &GameplayRewindSignatures::kVisualHandlerApplyCamera,
+                 &GameplayRewindSignatures::kVisualHandlerApplySceneControl,
+                 &GameplayRewindSignatures::kLogicChartSetTimingGroupHidden,
+                 &GameplayRewindSignatures::kGameSceneCtor,
+                 &GameplayRewindSignatures::kGameLoadingSceneCreate,
+                 &GameplayRewindSignatures::kDirectorGetInstance,
+                 &GameplayRewindSignatures::kDirectorReplaceScene,
+                 &GameplayRewindSignatures::kOperatorNewPlt,
+                 &GameplayRewindSignatures::kGameModelSetPaused}) {
+            ARK_CHECK(sig.verify_entry(*entry).has_value());
+        }
     } else {
         ARK_NOTE_SKIPPED_BASELINE_SO("test_gameplay:m2_2_rewind_signatures");
     }
-
-    gctx.detach_game_scene(scene_buf.data());
-    practice.uninstall();
-    bridge.cleanup_scene(scene_buf.data(), false);
-    std::filesystem::remove_all(tmp_dir);
 }
 
+void test_live_chart_invalid_edits_preserve_document() {
+    using namespace ark::bindings;
+    using namespace ark::runtime;
+    using G = GameplaySeams;
 
+    alignas(16) std::array<uint8_t, G::kGameSceneSizeBytes> scene_buf{};
+    alignas(16) std::array<uint8_t, G::kGameSceneSizeBytes> other_scene_buf{};
+    alignas(16) std::array<uint8_t, 0x160> game_buf{};
+    alignas(16) std::array<uint8_t, 0x120> chart_buf{};
+    auto put_ptr = [](uint8_t* base, size_t off, void* p) { std::memcpy(base + off, &p, sizeof(p)); };
+    put_ptr(game_buf.data(), G::kGameLogicChartOffset, chart_buf.data());
+    put_ptr(scene_buf.data(), G::kGameSceneGameModelOffset, game_buf.data());
+    put_ptr(scene_buf.data(), G::kGameSceneLogicChartOffset, chart_buf.data());
+
+    CocosBridge bridge(std::make_unique<MockNodeOps>());
+    const ArkNodeHandle gs_root = bridge.register_scene_root(scene_buf.data(), "GameScene");
+    const ArkNodeHandle other_root = bridge.register_scene_root(other_scene_buf.data(), "SongSelectScene");
+
+    OnlineSyncIsolator isolator;
+    GameplayContext gctx(&bridge, &isolator);
+    gctx.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+    gctx.attach_game_scene(scene_buf.data(), "regression_song", 2);
+
+    bool allow_swap = true;
+    gctx.set_hot_swap_callback([&](void* s, std::string_view, float, std::string* out_err) -> bool {
+        if (s != scene_buf.data()) return false;
+        if (!allow_swap) {
+            if (out_err) *out_err = "Injected swap failure";
+            return false;
+        }
+        return true;
+    });
+
+    TestLuaBindings sb;
+    sb.ui = &bridge;
+    sb.gameplay = &gctx;
+    sb.sandbox_mode = ARK_SANDBOX_OFFLINE;
+    TestLuaHost lua(std::move(sb));
+    ARK_CHECK(lua.service<GameplayContext>() == nullptr);
+    ARK_CHECK(lua.service<ILiveChartPort>() == &gctx);
+    ARK_CHECK(lua.service<IGameplaySandboxPort>() == &gctx);
+
+    std::string err;
+    ARK_CHECK(lua.execute_script("mod.chart_reg", ARK_CAP_TIMELINE_CONTROL, R"LUA(
+        local ok, rev = ark.game.apply_chart_aff(
+            "AudioOffset:15\n-\ntiming(0,180.00,4.00);\n(1000,1);\n(2000,2);\n")
+        assert(ok and rev == 2)
+    )LUA", &err));
+
+    const auto baseline = gctx.live_chart_snapshot();
+    ARK_CHECK(baseline.has_value() && baseline->revision == 2u &&
+              baseline->document.audio_offset == 15 && baseline->document.events.size() == 3u);
+
+    auto assert_unchanged = [&]() {
+        const auto cur = gctx.live_chart_snapshot();
+        ARK_CHECK(cur.has_value());
+        ARK_CHECK(cur->revision == baseline->revision);
+        ARK_CHECK(cur->document.audio_offset == baseline->document.audio_offset);
+        ARK_CHECK(cur->document.events.size() == baseline->document.events.size());
+        ARK_CHECK(cur->document.events[1].time_ms == 1000 && cur->document.events[2].time_ms == 2000);
+    };
+
+    // Wrong scene handle, stale revision, and partial invalid input must leave doc & revision untouched.
+    const std::string fail_script =
+        "local other = " + std::to_string(other_root) + "\n"
+        "local good = " + std::to_string(gs_root) + "\n"
+        R"LUA(
+        assert(ark.game.get_chart_doc(other) == nil)
+        assert(ark.game.get_chart_aff(other) == nil)
+        assert(ark.game.get_chart_doc(999999) == nil)
+        assert(ark.game.get_chart_doc(good).revision == 2)
+        local function expect_fail(ok, msg, needle)
+          assert(not ok and type(msg) == 'string' and msg:find(needle, 1, true) ~= nil, tostring(msg))
+        end
+        local ok, msg = ark.game.apply_chart_aff('AudioOffset:0\n-\ntiming(0,120,4);\n', { root = other })
+        expect_fail(ok, msg, 'Stale GameScene root handle')
+        ok, msg = ark.game.edit_chart({ { op = 'add', event = { type = 'tap', time_ms = 3000, lane = 1 } } }, { root = other })
+        expect_fail(ok, msg, 'Stale GameScene root handle')
+        ok, msg = ark.game.add_note({ type = 'tap', time_ms = 3000, lane = 1 }, { root = other })
+        expect_fail(ok, msg, 'Stale GameScene root handle')
+        ok, msg = ark.game.update_note(2, { type = 'tap', time_ms = 1100, lane = 3 }, { root = 999999 })
+        expect_fail(ok, msg, 'Stale GameScene root handle')
+        ok, msg = ark.game.remove_note(2, { root = other })
+        expect_fail(ok, msg, 'Stale GameScene root handle')
+        ok, msg = ark.game.apply_chart_aff('AudioOffset:0\n-\ntiming(0,120,4);\n', { expected_revision = 1 })
+        expect_fail(ok, msg, 'conflict')
+        ok, msg = ark.game.edit_chart({ { op = 'add', event = { type = 'tap', time_ms = 3000, lane = 1 } } }, { expected_revision = 1 })
+        expect_fail(ok, msg, 'conflict')
+        ok, msg = ark.game.update_note(2, { type = 'tap', time_ms = 1100, lane = 3 }, { expected_revision = 1 })
+        expect_fail(ok, msg, 'conflict')
+        ok, msg = ark.game.remove_note(2, { expected_revision = 1 })
+        expect_fail(ok, msg, 'conflict')
+        for _, invalid in ipairs({ -1, 1.5, 'bad', false }) do
+            ok, msg = ark.game.remove_note(2, { expected_revision = invalid })
+            expect_fail(ok, msg, 'expected_revision')
+        end
+        for _, key in ipairs({ 'AudioOffset', 'TimingPointDensityFactor' }) do
+            ok, msg = ark.game.edit_chart({ { op = 'set_header', key = key, value = '12abc' } })
+            expect_fail(ok, msg, key)
+        end
+        ok, msg = ark.game.edit_chart({})
+        expect_fail(ok, msg, 'Empty edit batch')
+        ok, msg = ark.game.edit_chart({ 'bad_op' })
+        expect_fail(ok, msg, 'table')
+        ok, msg = ark.game.edit_chart({ { op = 'add', event = { type = 'tap', time_ms = 3000, lane = 1 } }, { op = 'bogus' } })
+        expect_fail(ok, msg, 'Unknown chart edit op')
+        ok, msg = ark.game.edit_chart({ { op = 'add', event = { type = 'tap', time_ms = 3000, lane = 1 } }, { op = 'update', index = 0, event = { type = 'tap', time_ms = 3100, lane = 2 } } })
+        expect_fail(ok, msg, 'index >= 1')
+        ok, msg = ark.game.edit_chart({ { op = 'add', event = { type = 'tap', time_ms = 3000, lane = 1 } }, { op = 'remove', index = 0 } })
+        expect_fail(ok, msg, 'index >= 1')
+        ok, msg = ark.game.edit_chart({ { op = 'add' } })
+        expect_fail(ok, msg, 'event table')
+        ok, msg = ark.game.edit_chart({ { op = 'set_header', key = 'AudioOffset', value = 'nan' } })
+        expect_fail(ok, msg, 'AudioOffset')
+        ok, msg = ark.game.edit_chart({ { op = 'replace_all', aff = '' } })
+        expect_fail(ok, msg, 'Empty AFF')
+        ok, msg = ark.game.update_note(0, { type = 'tap', time_ms = 500, lane = 1 })
+        expect_fail(ok, msg, 'Index must be >= 1')
+        ok, msg = ark.game.remove_note(0)
+        expect_fail(ok, msg, 'Index must be >= 1')
+    )LUA";
+    ARK_CHECK(lua.execute_script("mod.chart_reg", ARK_CAP_TIMELINE_CONTROL, fail_script, &err));
+    if (!err.empty()) std::cerr << err << "\n";
+    assert_unchanged();
+
+    // Hot-swap callback rejection must also preserve document and revision.
+    allow_swap = false;
+    ARK_CHECK(lua.execute_script("mod.chart_reg", ARK_CAP_TIMELINE_CONTROL, R"LUA(
+        local ok1, err1 = ark.game.add_note({ type = "tap", time_ms = 3000, lane = 1 })
+        assert(not ok1 and err1 == "Injected swap failure")
+        local ok2, err2 = ark.game.edit_chart({
+            { op = "set_header", key = "AudioOffset", value = "99" },
+            { op = "remove", index = 2 },
+        })
+        assert(not ok2 and err2 == "Injected swap failure")
+    )LUA", &err));
+    assert_unchanged();
+
+    gctx.detach_game_scene(scene_buf.data());
+    bridge.cleanup_scene(scene_buf.data(), false);
+    bridge.cleanup_scene(other_scene_buf.data(), false);
+}
+
+void test_live_chart_rejects_reentrant_edit_and_recycled_scene() {
+    using namespace ark::runtime;
+    alignas(16) std::array<uint8_t, ark::bindings::GameplaySeams::kGameSceneSizeBytes> scene{};
+    GameplayContext gctx;
+    gctx.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+    gctx.attach_game_scene(scene.data(), "original", 2);
+    int rejected = 0;
+    gctx.set_hot_swap_callback([&](void* ptr, std::string_view, float, std::string*) {
+        const auto nested = gctx.set_scroll_speed(4.5f);
+        if (!nested.ok && nested.error.find("already in progress") != std::string::npos) ++rejected;
+        gctx.detach_game_scene(ptr);
+        gctx.attach_game_scene(ptr, "replacement", 2);
+        return true;
+    });
+
+    for (const auto& result : {gctx.apply_chart_aff("AudioOffset:37\n-\ntiming(0,120,4);\n"),
+                               gctx.set_scroll_speed(5.0f), gctx.set_bpm_base_override(90.0f)}) {
+        ARK_CHECK(!result.ok && result.error.find("GameScene changed") != std::string::npos);
+    }
+    const auto snap = gctx.live_chart_snapshot();
+    ARK_CHECK(rejected == 3);
+    ARK_CHECK(snap && snap->revision == 1 && snap->document.audio_offset == 0);
+    gctx.detach_game_scene(scene.data());
+}
+
+void test_live_chart_snapshot_matches_revision_during_edits() {
+    using namespace ark::runtime;
+    alignas(16) std::array<uint8_t, ark::bindings::GameplaySeams::kGameSceneSizeBytes> scene{};
+    GameplayContext gctx;
+    gctx.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+    gctx.attach_game_scene(scene.data(), "concurrent", 2);
+    gctx.set_hot_swap_callback([](void*, std::string_view, float, std::string*) { return true; });
+    const auto baseline = gctx.live_chart_snapshot();
+    ARK_CHECK(baseline);
+    const size_t base_events = baseline->document.events.size();
+    const uint64_t base_rev = baseline->revision;
+    constexpr int kEdits = 40;
+    std::barrier round(2);
+    bool snapshots_ok = true;
+    bool edits_ok = true;
+    std::thread reader([&] {
+        for (int i = 0; i < kEdits; ++i) {
+            round.arrive_and_wait();
+            const auto snap = gctx.live_chart_snapshot();
+            if (!gctx.has_hot_rebuild_runtime() || !snap ||
+                (snap->revision != base_rev + i && snap->revision != base_rev + i + 1) ||
+                snap->document.events.size() != base_events + (snap->revision - base_rev)) {
+                snapshots_ok = false;
+            }
+        }
+    });
+    for (int i = 0; i < kEdits; ++i) {
+        round.arrive_and_wait();
+        ChartMutationOp op{};
+        op.kind = ChartMutationKind::AddEvent;
+        op.event.type = AffEventType::Tap;
+        op.event.time_ms = 3000 + i * 10;
+        op.event.lane = static_cast<float>((i % 4) + 1);
+        const auto res = gctx.apply_chart_batch({&op, 1});
+        if (!res.ok || res.revision != base_rev + i + 1) edits_ok = false;
+    }
+    reader.join();
+    ARK_CHECK(edits_ok && snapshots_ok);
+    const auto final_snap = gctx.live_chart_snapshot();
+    ARK_CHECK(final_snap.has_value() && final_snap->revision == base_rev + kEdits &&
+              final_snap->document.events.size() == base_events + kEdits);
+
+    gctx.detach_game_scene(scene.data());
+}
+
+ARK_REGISTER_TEST(gameplay_charts, test_live_chart_rejects_reentrant_edit_and_recycled_scene);
+ARK_REGISTER_TEST(gameplay_charts, test_live_chart_snapshot_matches_revision_during_edits);
 ARK_REGISTER_TEST(gameplay_charts, test_gameplay_telemetry_live_vtable);
 ARK_REGISTER_TEST(gameplay_charts, test_gameplay_context_live_offsets_hp_and_end_game);
 ARK_REGISTER_TEST(gameplay_charts, test_precision_telemetry_and_logic_note_delta_ms);
 ARK_REGISTER_TEST(gameplay_charts, test_seek_rewind_freeze_blank_sandbox_and_side_meta_switch);
-ARK_REGISTER_TEST(gameplay_charts, test_full_rewind_camera_scenecontrol_longnotes_score_and_spawn_sandbox);
+ARK_REGISTER_TEST(gameplay_charts, test_full_rewind_camera_scenecontrol_longnotes_and_score);
+ARK_REGISTER_TEST(gameplay_charts, test_blank_sandbox_spawn_drag_calibration_and_rewind_sigs);
+ARK_REGISTER_TEST(gameplay_charts, test_live_chart_invalid_edits_preserve_document);
 
 } // namespace ark::tests

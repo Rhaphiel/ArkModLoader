@@ -334,6 +334,13 @@ def pack_embedded_header(out_path: pathlib.Path) -> None:
     out_path.write_bytes(content)
 
 
+def platform_specific_symbols(profile: dict) -> set[str]:
+    prefixes = ("CommunityMode::",)
+    if profile.get("platform") == "ios-arm64":
+        prefixes += ("FMOD::", "AudioProvider::")
+    return {name for name in profile.get("symbols", {}) if name.startswith(prefixes)}
+
+
 def validate_secondary_profiles(baseline: dict) -> List[str]:
     """Validate all non-baseline *.profile.json files against baseline schema & key completeness."""
     errors: List[str] = []
@@ -380,7 +387,7 @@ def validate_secondary_profiles(baseline: dict) -> List[str]:
                 continue
             cur_keys = set(cur_map.keys())
             if sec == "symbols":
-                profile_specific_keys = {key for key in cur_keys - base_keys if key.startswith("CommunityMode::")}
+                profile_specific_keys = platform_specific_symbols(obj) - base_keys
             elif sec in ("code_patches", "struct_offsets"):
                 profile_specific_keys = {key for key in cur_keys - base_keys if key.startswith("CommunityMode.")}
             else:

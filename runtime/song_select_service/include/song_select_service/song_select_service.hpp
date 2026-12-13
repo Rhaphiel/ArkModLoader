@@ -15,16 +15,17 @@
 #include "ark/core/native_hook_registry.hpp"
 #include "ark/core/rtti_resolver.hpp"
 #include "chart_service/catalog_port.hpp"
-#include "gameplay_service/gameplay_events.hpp"
-#include "gameplay_service/gameplay_port.hpp"
 #include "history_service/history_port.hpp"
-#include "hook_service/hook_arbitration_port.hpp"
+#include "host/node_handle.hpp"
 #include "host/runtime_module.hpp"
 #include "song_select_service/song_select_port.hpp"
-#include "ui_service/ui_bridge_port.hpp"
 
 namespace ark::runtime {
 
+class IGameplayPort;
+class IHookArbitrationPort;
+class IUiBridgePort;
+struct PlayResultInfo;
 struct SongSelectRuntimeState;
 
 enum class SongSortKey : uint8_t {

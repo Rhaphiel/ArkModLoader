@@ -12,12 +12,11 @@ includes:
 sources:
   - runtime/graphics_service/graphics_media_service.cpp
   - runtime/graphics_service/gfx_module.cpp
-public_depends:
-  - gameplay
-  - ui_bridge
 depends:
   - anomaly
   - audio
+  - gameplay
+  - ui_bridge
   - vfs
 public_links:
   - ark_arcaea_bindings

@@ -1433,6 +1433,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ipa.add_argument("--base-profile", type=Path, default=None, help="Optional baseline iOS profile JSON for --auto-adapt")
     p_ipa.add_argument("--base-binary", type=Path, default=None, help="Optional baseline decrypted Arc-mobile Mach-O for --auto-adapt")
     p_ipa.add_argument("--profiles-dir", type=Path, default=None, help="Optional custom directory of reviewed *.profile.json")
+    p_ipa.add_argument("--app-name", default="", help="Set the iOS CFBundleDisplayName / CFBundleName")
+    p_ipa.add_argument("--app-icon", type=Path, default=None, help="Replace the iOS primary AppIcon with a PNG (generates @2x/@3x iPhone & iPad sizes)")
 
     args = parser.parse_args(argv)
     if args.cmd == "doctor":
@@ -1462,6 +1464,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             base_profile_path=args.base_profile,
             base_binary_path=args.base_binary,
             profiles_dir=args.profiles_dir,
+            app_label=args.app_name,
+            app_icon=args.app_icon,
         )
     if args.cmd == "bootstrap-smali":
         return cmd_bootstrap_smali(args.out_dir)
@@ -1483,6 +1487,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             base_profile_path=args.base_profile,
             base_binary_path=args.base_binary,
             profiles_dir=args.profiles_dir,
+            app_label=args.app_name,
+            app_icon=args.app_icon,
         )
     if args.cmd == "patch":
         has_upd = any(m.name == "libark_updater_ext.so" for m in args.mod_so)

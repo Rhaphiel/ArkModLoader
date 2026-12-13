@@ -281,6 +281,7 @@ private:
     };
 
     struct VisibilityTransformParams {
+        std::atomic<bool> active{false};
         std::atomic<bool> want_sudden{false};
         std::atomic<float> cutoff_z{-4785.0f};
         std::atomic<float> fade_start_z{-5220.0f};
@@ -290,6 +291,8 @@ private:
 
     void seed_builtin_modifiers();
     void register_mod_settings();
+    void restore_builtin_modifiers();
+    void sync_builtin_toggle_settings();
     void sync_chart_compile_modifiers();
     bool effective_modifier_enabled_locked(std::string_view id) const;
     void clear_chart_compile_modifiers();
@@ -334,6 +337,7 @@ private:
     const ArkPlatformBridgeAPI* platform_ = nullptr;
 
     std::atomic<ArkSandboxMode> sandbox_mode_{ARK_SANDBOX_STANDARD};
+    std::atomic<bool> syncing_mod_settings_{false};
     VisibilityTransformParams vis_params_{};
 
     mutable std::mutex mutex_;
@@ -355,6 +359,7 @@ private:
     std::optional<ActiveCourseRun> active_run_;
     std::optional<ActiveCourseRun> last_run_;
     bool gameplay_active_ = false;
+    uint64_t active_gameplay_root_ = kInvalidNodeHandle;
     uint64_t visibility_render_transform_id_ = 0;
     uint64_t visibility_opacity_hook_id_ = 0;
     uint64_t aff_preprocessor_handle_ = 0;
@@ -368,6 +373,26 @@ private:
 };
 
 StandaloneModesExtension* active_extension() noexcept;
+
+/* Shared internal constants & helpers across modes translation units (implemented in plugin.cpp) */
+inline constexpr uint32_t kAccessTierStandard = 0u;
+inline constexpr uint32_t kAccessTierOfflineNotSaved = 1u;
+inline constexpr uint8_t kNoteKindArc = 2u;
+inline constexpr uint8_t kNoteKindArcTap = 3u;
+inline constexpr float kLaneFarZ = -8700.0f;
+inline constexpr const char* kCallbackOwnerId = "ark.modes";
+inline constexpr const char* kPresentationPoint = "ark:modes.course_presentation";
+
+bool fail(std::string* out_error, std::string_view msg);
+bool is_safe_id(std::string_view id) noexcept;
+uint64_t splitmix64(uint64_t& x) noexcept;
+uint64_t hash_fnv1a64(std::string_view s) noexcept;
+int64_t now_unix_sec() noexcept;
+float parse_finite_float(std::string_view s, float fallback) noexcept;
+int32_t parse_i32(std::string_view s, int32_t fallback) noexcept;
+std::string setting_id_for_modifier(std::string_view modifier_id);
+std::string format_aff_float(float v);
+
 void push_string_array_arg(ArkLuaCallContext* call, const ArkHostLuaBridgeAPI* lua, const std::vector<std::string>& items);
 void push_course_run_arg(ArkLuaCallContext* call, const ArkHostLuaBridgeAPI* lua, const ActiveCourseRun& run);
 bool register_modes_lua_bridge(const ArkModContext* ctx, const ArkHostLuaBridgeAPI* lua, StandaloneModesExtension* ext);

@@ -11,113 +11,87 @@
 
 namespace ark::runtime {
 
-using lua_bind::caller_mod_id;
-using lua_bind::get_host;
-using lua_bind::invoke_lua_callback;
-using lua_bind::retain_lua_ref;
-
 namespace {
 
 std::string_view resolve_settings_owner(lua_State* L, std::string_view default_owner, int arg_idx) {
     if (lua_type(L, arg_idx) == LUA_TSTRING) {
         size_t len = 0;
-        const char* s = lua_tolstring(L, arg_idx, &len);
-        if (s && len > 0) return std::string_view(s, len);
+        if (const char* s = lua_tolstring(L, arg_idx, &len); s && len > 0) return {s, len};
     }
     return default_owner;
 }
 
-std::function<void()> make_void_cb(lua_State* L, LuaScriptHost* host, int idx, const char* err_prefix) {
-    if (!lua_isfunction(L, idx) || !host) return {};
-    auto ref = retain_lua_ref(L, host, idx);
-    const std::string mod_id = caller_mod_id(L);
-    return [host, ref, mod_id, err_prefix]() {
-        invoke_lua_callback(host, ref, mod_id, err_prefix, 0, [](lua_State*) {}, false);
-    };
-}
-
-int commit_spec(lua_State* L, LuaScriptHost* host, SettingItemSpec&& spec) {
-    auto* svc = host ? host->service<ISettingsPort>() : nullptr;
-    const bool ok = svc && svc->register_mod_item(std::move(spec));
-    lua_pushboolean(L, ok ? 1 : 0);
-    return 1;
-}
-
-SettingItemSpec init_spec(lua_State* L, LuaScriptHost* host, SettingControlType type) {
+SettingItemSpec make_base_setting_spec(const std::string& owner, const char* id, const char* cat,
+                                       const char* title, const char* desc, SettingControlType type) {
     SettingItemSpec s;
-    s.id = luaL_checkstring(L, 1);
-    s.owner_mod_id = host ? caller_mod_id(L) : "";
-    s.target = SettingTarget::ModConfig;
-    s.category = luaL_checkstring(L, 2);
-    s.title = luaL_checkstring(L, 3);
-    s.description = luaL_optstring(L, 4, "");
-    s.type = type;
+    s.id = id; s.owner_mod_id = owner; s.target = SettingTarget::ModConfig;
+    s.category = cat; s.title = title; s.description = desc; s.type = type;
     return s;
+}
+
+bool register_action_setting_lua(ISettingsPort& svc, const std::string& owner,
+                                 const char* id, const char* cat, const char* title, const char* desc,
+                                 std::function<void()> on_action, const char* btn_label, const char* sub) {
+    auto spec = make_base_setting_spec(owner, id, cat, title, desc, SettingControlType::ActionButton);
+    spec.on_action = std::move(on_action);
+    if (btn_label && btn_label[0]) spec.options.emplace_back(btn_label);
+    spec.submenu_id = sub;
+    return svc.register_mod_item(std::move(spec));
+}
+
+bool register_text_input_setting_lua(ISettingsPort& svc, const std::string& owner,
+                                     const char* id, const char* cat, const char* title, const char* desc,
+                                     const char* def_text, std::function<void(const std::string&)> on_changed,
+                                     const char* hint, const char* sub) {
+    auto spec = make_base_setting_spec(owner, id, cat, title, desc, SettingControlType::TextInput);
+    spec.default_text = def_text; spec.on_text_changed = std::move(on_changed);
+    spec.hint = hint; spec.submenu_id = sub;
+    return svc.register_mod_item(std::move(spec));
+}
+
+bool register_submenu_setting_lua(ISettingsPort& svc, const std::string& owner,
+                                  const char* id, const char* cat, const char* title, const char* desc,
+                                  const char* target_sub, std::function<void()> on_action,
+                                  const char* btn_label, const char* sub) {
+    auto spec = make_base_setting_spec(owner, id, cat, title, desc, SettingControlType::Submenu);
+    spec.target_submenu_id = target_sub; spec.on_action = std::move(on_action);
+    if (btn_label && btn_label[0]) spec.options.emplace_back(btn_label);
+    spec.submenu_id = sub;
+    return svc.register_mod_item(std::move(spec));
+}
+
+struct ConfigOpenState { bool open = false; std::string mod_id; };
+
+ConfigOpenState get_config_open_state_lua(SettingsUiInjector& inj) {
+    return inj.is_mod_config_open() ? ConfigOpenState{true, inj.active_mod_config_id()} : ConfigOpenState{};
+}
+
+bool enable_native_page_injection_lua(NativeMenuService& menu, LuaScriptHost* host, bool enable) {
+    const bool ok = menu.enable_native_settings_pages(enable);
+    if (ok && host && host->service<SettingsUiInjector>() && menu.status().native_settings_hooked) {
+        host->service<SettingsUiInjector>()->set_native_settings_button_enabled(!enable);
+    }
+    return ok;
 }
 
 } // namespace
 
-int lua_settings_add_action(lua_State* L) {
-    auto* host = get_host(L);
-    auto spec = init_spec(L, host, SettingControlType::ActionButton);
-    spec.on_action = make_void_cb(L, host, 5, "settings action error");
-    if (lua_type(L, 6) == LUA_TSTRING) {
-        size_t len = 0;
-        if (const char* b = lua_tolstring(L, 6, &len); b && len > 0) spec.options.emplace_back(b, len);
-    }
-    spec.submenu_id = luaL_optstring(L, 7, "");
-    return commit_spec(L, host, std::move(spec));
-}
-
-int lua_settings_add_text_input(lua_State* L) {
-    auto* host = get_host(L);
-    auto spec = init_spec(L, host, SettingControlType::TextInput);
-    spec.default_text = luaL_optstring(L, 5, "");
-    if (lua_isfunction(L, 6) && host) {
-        auto ref = retain_lua_ref(L, host, 6);
-        const std::string mod_id = caller_mod_id(L);
-        spec.on_text_changed = [host, ref, mod_id](const std::string& val) {
-            invoke_lua_callback(host, ref, mod_id, "settings text_input error", 1,
-                                [&](lua_State* st) { lua_pushlstring(st, val.data(), val.size()); }, false);
-        };
-    }
-    spec.hint = luaL_optstring(L, 7, "");
-    spec.submenu_id = luaL_optstring(L, 8, "");
-    return commit_spec(L, host, std::move(spec));
-}
-
-int lua_settings_add_submenu(lua_State* L) {
-    auto* host = get_host(L);
-    auto spec = init_spec(L, host, SettingControlType::Submenu);
-    spec.target_submenu_id = luaL_checkstring(L, 5);
-    spec.on_action = make_void_cb(L, host, 6, "settings submenu error");
-    if (lua_type(L, 7) == LUA_TSTRING) {
-        size_t len = 0;
-        if (const char* b = lua_tolstring(L, 7, &len); b && len > 0) spec.options.emplace_back(b, len);
-    }
-    spec.submenu_id = luaL_optstring(L, 8, "");
-    return commit_spec(L, host, std::move(spec));
-}
-
 int lua_settings_update_item(lua_State* L) {
-    auto* host = get_host(L);
+    auto* host = lua_bind::get_host(L);
     auto* svc = host ? host->service<ISettingsPort>() : nullptr;
     if (!svc || !lua_istable(L, 1)) { lua_pushboolean(L, 0); return 1; }
     SettingItemSpec spec;
     spec.target = SettingTarget::ModConfig;
-    spec.owner_mod_id = std::string(resolve_settings_owner(L, caller_mod_id(L), 2));
-    auto read_s = [&](const char* k, std::string& dst) {
-        lua_getfield(L, 1, k);
-        if (lua_type(L, -1) == LUA_TSTRING) {
-            size_t len = 0;
-            if (const char* s = lua_tolstring(L, -1, &len)) dst.assign(s, len);
-        }
-        lua_pop(L, 1);
-    };
-    read_s("id", spec.id); read_s("category", spec.category); read_s("title", spec.title);
-    read_s("description", spec.description); read_s("text", spec.default_text);
-    read_s("hint", spec.hint); read_s("submenu_id", spec.submenu_id);
-    read_s("target_submenu_id", spec.target_submenu_id);
+    const std::string mod_id = lua_bind::caller_mod_id(L);
+    spec.owner_mod_id = std::string(resolve_settings_owner(L, mod_id, 2));
+    spec.id = lua_bind::string_field(L, 1, "id");
+    spec.category = lua_bind::string_field(L, 1, "category");
+    spec.title = lua_bind::string_field(L, 1, "title");
+    spec.description = lua_bind::string_field(L, 1, "description");
+    spec.default_text = lua_bind::string_field(L, 1, "text");
+    spec.hint = lua_bind::string_field(L, 1, "hint");
+    spec.submenu_id = lua_bind::string_field(L, 1, "submenu_id");
+    spec.target_submenu_id = lua_bind::string_field(L, 1, "target_submenu_id");
     lua_getfield(L, 1, "options");
     if (lua_istable(L, -1)) {
         for (lua_Integer i = 1, n = luaL_len(L, -1); i <= n; ++i) {
@@ -127,68 +101,19 @@ int lua_settings_update_item(lua_State* L) {
         }
     }
     lua_pop(L, 1);
-    std::string btn_label;
-    read_s("button_label", btn_label);
-    if (!btn_label.empty() && spec.options.empty()) spec.options.push_back(std::move(btn_label));
+    if (auto btn = lua_bind::string_field(L, 1, "button_label"); !btn.empty() && spec.options.empty()) {
+        spec.options.push_back(std::move(btn));
+    }
     lua_getfield(L, 1, "on_action");
-    spec.on_action = make_void_cb(L, host, lua_gettop(L), "settings update_item error");
+    if (lua_isfunction(L, -1)) {
+        auto ref = lua_bind::retain_lua_ref(L, host, lua_gettop(L));
+        spec.on_action = [host, ref, mod_id]() {
+            lua_bind::invoke_lua_callback(host, ref, mod_id, "settings update_item error", 0, [](lua_State*) {}, false);
+        };
+    }
     lua_pop(L, 1);
     lua_pushboolean(L, svc->update_mod_item(std::move(spec)) ? 1 : 0);
     return 1;
-}
-
-int lua_settings_on_change(lua_State* L) {
-    auto* host = get_host(L);
-    const char* item_id = luaL_checkstring(L, 1);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-    auto* svc = host ? host->service<ISettingsPort>() : nullptr;
-    if (!svc) { lua_pushinteger(L, 0); return 1; }
-    auto fn_ref = retain_lua_ref(L, host, 2);
-    const std::string mod_id = caller_mod_id(L);
-    auto cb = [host, fn_ref, mod_id](std::string_view id, int32_t opt, float fval) {
-        invoke_lua_callback(host, fn_ref, mod_id, "settings on_change error", 3, [&](lua_State* st) {
-            lua_pushlstring(st, id.data(), id.size());
-            lua_pushinteger(st, opt);
-            lua_pushnumber(st, static_cast<lua_Number>(fval));
-        }, false);
-    };
-    lua_pushinteger(L, static_cast<lua_Integer>(svc->add_mod_change_listener(mod_id, item_id, std::move(cb))));
-    return 1;
-}
-
-int lua_settings_enable_native_page_injection(lua_State* L) {
-    auto* host = get_host(L);
-    const bool enable = lua_toboolean(L, 1) != 0;
-    const bool ok = (host && host->service<NativeMenuService>()) &&
-                    host->service<NativeMenuService>()->enable_native_settings_pages(enable);
-    if (ok && host && host->service<SettingsUiInjector>() &&
-        host->service<NativeMenuService>()->status().native_settings_hooked) {
-        host->service<SettingsUiInjector>()->set_native_settings_button_enabled(!enable);
-    }
-    lua_pushboolean(L, ok ? 1 : 0);
-    return 1;
-}
-
-int lua_settings_open_config(lua_State* L) {
-    auto* host = get_host(L);
-    const char* mod_id = luaL_checkstring(L, 1);
-    const ArkNodeHandle parent_root = static_cast<ArkNodeHandle>(luaL_checkinteger(L, 2));
-    const char* display_name = luaL_optstring(L, 3, "");
-    if (!host || !host->service<SettingsUiInjector>()) { lua_pushboolean(L, 0); return 1; }
-    const bool ok = host->service<SettingsUiInjector>()->open_mod_config(
-        mod_id, parent_root, display_name, make_void_cb(L, host, 4, "settings on_close error"));
-    lua_pushboolean(L, ok ? 1 : 0);
-    return 1;
-}
-
-int lua_settings_is_config_open(lua_State* L) {
-    auto* host = get_host(L);
-    auto* inj = host ? host->service<SettingsUiInjector>() : nullptr;
-    if (!inj || !inj->is_mod_config_open()) { lua_pushboolean(L, 0); lua_pushnil(L); return 2; }
-    const auto& mid = inj->active_mod_config_id();
-    lua_pushboolean(L, 1);
-    lua_pushlstring(L, mid.data(), mid.size());
-    return 2;
 }
 
 #include "generated/idl_settings_lua_bind.generated.hpp"

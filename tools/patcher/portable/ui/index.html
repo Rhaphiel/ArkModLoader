@@ -81,11 +81,11 @@
 
           <div class="stack output-stack">
             <section class="panel appearance">
-              <div class="section-heading"><h2>应用标识</h2><img id="app-preview" src="{{ARK_ICON}}" alt="默认启动图标" data-android></div>
+              <div class="section-heading"><h2>应用标识</h2><img id="app-preview" src="{{ARK_ICON}}" alt="默认启动图标"></div>
               <label>包名 / Bundle ID<select id="package_mode" name="package_mode"><option value="default">gem.arc.aml</option><option value="keep">保留原标识</option><option value="custom">自定义</option></select></label>
               <label id="custom-id" hidden>自定义标识<input name="package_name" placeholder="gem.arc.aml.custom"></label>
-              <label data-android>应用名<input name="app_label" value="AMLoader" placeholder="留空保留原名"></label>
-              <div data-android class="icon-fields"><button class="button small" data-pick="app_icon" data-kind="png">更换图标</button><button class="button ghost small" data-action="clear-icon">重置</button>
+              <label>应用名<input name="app_label" value="AMLoader" placeholder="留空保留原名"></label>
+              <div class="icon-fields"><button class="button small" data-pick="app_icon" data-kind="png">更换图标</button><button class="button ghost small" data-action="clear-icon">重置</button>
                 <input id="app_icon" name="app_icon" type="hidden"><small class="note truncate" id="icon-filename"></small>
                 <label class="check"><input type="checkbox" name="default_icon" checked>使用内置图标</label>
               </div>

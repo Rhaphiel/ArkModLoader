@@ -71,6 +71,32 @@ static int lua_settings_add_slider(lua_State* L) {
     return 1;
 }
 
+static int lua_settings_add_action(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    const auto arg2 = luaL_checkstring(L, 1);
+    const auto arg3 = luaL_checkstring(L, 2);
+    const auto arg4 = luaL_checkstring(L, 3);
+    const auto arg5 = luaL_optstring(L, 4, "");
+    const auto arg7 = (lua_type(L, 6) == LUA_TSTRING ? lua_tostring(L, 6) : "");
+    const auto arg8 = (lua_type(L, 7) == LUA_TSTRING ? lua_tostring(L, 7) : "");
+    auto* service = host ? host->service<ISettingsPort>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    const auto& arg1 = lua_bind::caller_mod_id(L);
+    std::function<void()> arg6;
+    if (lua_gettop(L) >= 5 && lua_isfunction(L, 5)) {
+        auto arg6_ref = lua_bind::retain_lua_ref(L, host, 5);
+        const std::string arg6_owner = lua_bind::caller_mod_id(L);
+        arg6 = [host, arg6_ref, arg6_owner]() {
+            lua_bind::invoke_lua_callback(host, arg6_ref, arg6_owner, "settings action error", 0, [](lua_State*) {}, false);
+        };
+    }
+    lua_pushboolean(L, static_cast<bool>(register_action_setting_lua(*service, arg1, arg2, arg3, arg4, arg5, std::move(arg6), arg7, arg8)));
+    return 1;
+}
+
 static int lua_settings_add_text(lua_State* L) {
     SettingItemSpec arg1{};
     arg1.id = luaL_checkstring(L, 1);
@@ -89,6 +115,60 @@ static int lua_settings_add_text(lua_State* L) {
         return 1;
     }
     lua_pushboolean(L, static_cast<bool>(service->register_mod_item(std::move(arg1))));
+    return 1;
+}
+
+static int lua_settings_add_text_input(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    const auto arg2 = luaL_checkstring(L, 1);
+    const auto arg3 = luaL_checkstring(L, 2);
+    const auto arg4 = luaL_checkstring(L, 3);
+    const auto arg5 = luaL_optstring(L, 4, "");
+    const auto arg6 = luaL_optstring(L, 5, "");
+    const auto arg8 = (lua_type(L, 7) == LUA_TSTRING ? lua_tostring(L, 7) : "");
+    const auto arg9 = (lua_type(L, 8) == LUA_TSTRING ? lua_tostring(L, 8) : "");
+    auto* service = host ? host->service<ISettingsPort>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    const auto& arg1 = lua_bind::caller_mod_id(L);
+    std::function<void(const std::string&)> arg7;
+    if (lua_gettop(L) >= 6 && lua_isfunction(L, 6)) {
+        auto arg7_ref = lua_bind::retain_lua_ref(L, host, 6);
+        const std::string arg7_owner = lua_bind::caller_mod_id(L);
+        arg7 = [host, arg7_ref, arg7_owner](const std::string& val) {
+            lua_bind::invoke_lua_callback(host, arg7_ref, arg7_owner, "settings text_input error", 1, [&](lua_State* vm_) { lua_pushlstring(vm_, val.data(), val.size()); }, false);
+        };
+    }
+    lua_pushboolean(L, static_cast<bool>(register_text_input_setting_lua(*service, arg1, arg2, arg3, arg4, arg5, arg6, std::move(arg7), arg8, arg9)));
+    return 1;
+}
+
+static int lua_settings_add_submenu(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    const auto arg2 = luaL_checkstring(L, 1);
+    const auto arg3 = luaL_checkstring(L, 2);
+    const auto arg4 = luaL_checkstring(L, 3);
+    const auto arg5 = luaL_optstring(L, 4, "");
+    const auto arg6 = luaL_checkstring(L, 5);
+    const auto arg8 = (lua_type(L, 7) == LUA_TSTRING ? lua_tostring(L, 7) : "");
+    const auto arg9 = (lua_type(L, 8) == LUA_TSTRING ? lua_tostring(L, 8) : "");
+    auto* service = host ? host->service<ISettingsPort>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    const auto& arg1 = lua_bind::caller_mod_id(L);
+    std::function<void()> arg7;
+    if (lua_gettop(L) >= 6 && lua_isfunction(L, 6)) {
+        auto arg7_ref = lua_bind::retain_lua_ref(L, host, 6);
+        const std::string arg7_owner = lua_bind::caller_mod_id(L);
+        arg7 = [host, arg7_ref, arg7_owner]() {
+            lua_bind::invoke_lua_callback(host, arg7_ref, arg7_owner, "settings submenu error", 0, [](lua_State*) {}, false);
+        };
+    }
+    lua_pushboolean(L, static_cast<bool>(register_submenu_setting_lua(*service, arg1, arg2, arg3, arg4, arg5, arg6, std::move(arg7), arg8, arg9)));
     return 1;
 }
 
@@ -265,6 +345,25 @@ static int lua_settings_set_float(lua_State* L) {
     return 1;
 }
 
+static int lua_settings_on_change(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    const auto arg2 = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    auto* service = host ? host->service<ISettingsPort>() : nullptr;
+    if (!service) {
+        lua_pushinteger(L, static_cast<lua_Integer>(0));
+        return 1;
+    }
+    const auto& arg1 = lua_bind::caller_mod_id(L);
+    auto arg3_ref = lua_bind::retain_lua_ref(L, host, 2);
+    const std::string arg3_owner = lua_bind::caller_mod_id(L);
+    auto arg3 = [host, arg3_ref, arg3_owner](std::string_view id, int32_t opt, float fval) {
+        lua_bind::invoke_lua_callback(host, arg3_ref, arg3_owner, "settings on_change error", 3, [&](lua_State* vm_) { lua_pushlstring(vm_, id.data(), id.size()); lua_pushinteger(vm_, static_cast<lua_Integer>(opt)); lua_pushnumber(vm_, static_cast<lua_Number>(fval)); }, false);
+    };
+    lua_pushinteger(L, static_cast<lua_Integer>(service->add_mod_change_listener(arg1, arg2, std::move(arg3))));
+    return 1;
+}
+
 static int lua_settings_off_change(lua_State* L) {
     const auto arg1_raw = luaL_checkinteger(L, 1);
     if (arg1_raw <= 0) { lua_pushboolean(L, false); return 1; }
@@ -396,6 +495,28 @@ static int lua_settings_list_items(lua_State* L) {
     return 1;
 }
 
+static int lua_settings_open_config(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    const auto arg1 = luaL_checkstring(L, 1);
+    const auto arg2 = static_cast<ArkNodeHandle>(luaL_checkinteger(L, 2));
+    const auto arg3 = luaL_optstring(L, 3, "");
+    auto* service = host ? host->service<SettingsUiInjector>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    std::function<void()> arg4;
+    if (lua_gettop(L) >= 4 && lua_isfunction(L, 4)) {
+        auto arg4_ref = lua_bind::retain_lua_ref(L, host, 4);
+        const std::string arg4_owner = lua_bind::caller_mod_id(L);
+        arg4 = [host, arg4_ref, arg4_owner]() {
+            lua_bind::invoke_lua_callback(host, arg4_ref, arg4_owner, "settings on_close error", 0, [](lua_State*) {}, false);
+        };
+    }
+    lua_pushboolean(L, static_cast<bool>(service->open_mod_config(arg1, arg2, arg3, std::move(arg4))));
+    return 1;
+}
+
 static int lua_settings_close_config(lua_State* L) {
     const auto arg1 = lua_toboolean(L, 1) != 0;
     auto* host = lua_bind::get_host(L);
@@ -405,6 +526,38 @@ static int lua_settings_close_config(lua_State* L) {
     }
     service->close_modal(arg1);
     return 0;
+}
+
+static int lua_settings_is_config_open(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<SettingsUiInjector>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        lua_pushnil(L);
+        return 2;
+    }
+    const auto value = get_config_open_state_lua(*service);
+    if (!value.open) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        lua_pushnil(L);
+        return 2;
+    }
+    lua_pushboolean(L, static_cast<bool>(value.open));
+    lua_pushlstring(L, value.mod_id.data(), value.mod_id.size());
+    return 2;
+}
+
+static int lua_settings_enable_native_page_injection(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    const auto arg2 = lua_toboolean(L, 1) != 0;
+    auto* service = host ? host->service<NativeMenuService>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    const auto arg1 = host;
+    lua_pushboolean(L, static_cast<bool>(enable_native_page_injection_lua(*service, arg1, arg2)));
+    return 1;
 }
 
 static int lua_settings_native_page_status(lua_State* L) {

@@ -214,7 +214,7 @@
     "AdvancedInputSignatures.GameModelInputBypassOffset": 313,
     "AudioManagerOffsets.AudioManagerFieldOffset": 16,
     "AudioManagerOffsets.AudioProviderChannelGroupOff": 24,
-    "AudioManagerOffsets.AudioProviderFieldOffset": 704,
+    "AudioManagerOffsets.AudioProviderFieldOffset": 640,
     "AudioManagerOffsets.HitSfxHistoryOffset": 664,
     "AudioManagerOffsets.HoldSfxHistoryOffset": 688,
     "ChartCompilationSignatures.AstNotesVecOffset": 24,
@@ -541,7 +541,7 @@
     "LiveCatalogOffsets.SongIdOffset": 0,
     "LiveCatalogOffsets.SongIdxOffset": 24,
     "LiveCatalogOffsets.SongListSelectedPackOffset": 72,
-    "LiveCatalogOffsets.SongListStateHandleOffset": 2104,
+    "LiveCatalogOffsets.SongListStateHandleOffset": 2016,
     "LiveCatalogOffsets.SongPackPtrOffset": 400,
     "LiveCatalogOffsets.SongsByIdTreeOffset": 24,
     "LiveCatalogOffsets.SongsByIdxTreeOffset": 48,
@@ -567,8 +567,8 @@
     "SongSelectSeams.SelectedSongPtrOffset": 976,
     "SongSelectSeams.SongIdStringOffset": 0,
     "StorySeams.StoryEntryIdOffset": 8,
-    "StorySeams.VNSceneEntryPtrOffset": 904,
-    "StorySeams.VNSceneScriptPtrOffset": 800,
+    "StorySeams.VNSceneEntryPtrOffset": 888,
+    "StorySeams.VNSceneScriptPtrOffset": 784,
     "StoryVnCommandSeams.VnPlayGameSongIdOffset": 16,
     "StoryVnCommandSeams.VnSayTextOffset": 16
   },
@@ -618,6 +618,58 @@
       "rva": "0xb91630",
       "bytes": "ff 03 01 d1 f6 57 01 a9 f4 4f 02 a9 fd 7b 03 a9"
     },
+    "AudioProvider::getBGMPosition": {
+      "rva": "0x902f4c",
+      "bytes": "ff 83 00 d1 fd 7b 01 a9 fd 43 00 91 bf c3 1f b8"
+    },
+    "AudioProvider::loadBGM": {
+      "rva": "0x902184",
+      "bytes": "ff 43 05 d1 fc 6f 0f a9 fa 67 10 a9 f8 5f 11 a9"
+    },
+    "AudioProvider::playBGM": {
+      "rva": "0x902da4",
+      "bytes": "ff 43 01 d1 f6 57 02 a9 f4 4f 03 a9 fd 7b 04 a9"
+    },
+    "AudioProvider::playSFX": {
+      "rva": "0x903408",
+      "bytes": "ff c3 02 d1 e9 23 06 6d f8 5f 07 a9 f6 57 08 a9"
+    },
+    "AudioProvider::preloadSFX": {
+      "rva": "0x903218",
+      "bytes": "ff 43 01 d1 f4 4f 03 a9 fd 7b 04 a9 fd 03 01 91"
+    },
+    "AudioProvider::preloadSFXInternal": {
+      "rva": "0x90281c",
+      "bytes": "ff c3 03 d1 f6 57 0c a9 f4 4f 0d a9 fd 7b 0e a9"
+    },
+    "AudioProvider::scheduleSFX": {
+      "rva": "0x9025d8",
+      "bytes": "ff 43 03 d1 fc 6f 07 a9 fa 67 08 a9 f8 5f 09 a9"
+    },
+    "AudioProvider::setBGMPaused": {
+      "rva": "0x902f10",
+      "bytes": "22 01 00 34 48 7c 40 93 09 a8 43 a9 4a 01 09 cb"
+    },
+    "AudioProvider::setBGMPosition": {
+      "rva": "0x902f98",
+      "bytes": "ff 83 02 d1 e9 23 06 6d f6 57 07 a9 f4 4f 08 a9"
+    },
+    "AudioProvider::setBGMVolume": {
+      "rva": "0x903104",
+      "bytes": "ff 03 01 d1 e9 23 01 6d f4 4f 02 a9 fd 7b 03 a9"
+    },
+    "AudioProvider::setSFXVolume": {
+      "rva": "0x90379c",
+      "bytes": "ff 83 01 d1 e9 23 03 6d f4 4f 04 a9 fd 7b 05 a9"
+    },
+    "AudioProvider::stopSFX": {
+      "rva": "0x903860",
+      "bytes": "ff 43 01 d1 f4 4f 03 a9 fd 7b 04 a9 fd 03 01 91"
+    },
+    "AudioProvider::unloadBGM": {
+      "rva": "0x902c5c",
+      "bytes": "ff 83 01 d1 f8 5f 02 a9 f6 57 03 a9 f4 4f 04 a9"
+    },
     "CSLoader::createNode": {
       "rva": "0xf8f75c",
       "bytes": "ff 03 02 d1 f4 4f 06 a9 fd 7b 07 a9 fd c3 01 91"
@@ -647,8 +699,8 @@
       "bytes": "ff 83 02 d1 e9 23 06 6d f6 57 07 a9 f4 4f 08 a9"
     },
     "ChartCompile::ast_destroy": {
-      "rva": "0x932250",
-      "bytes": "ff 83 01 d1 f6 57 03 a9 f4 4f 04 a9 fd 7b 05 a9"
+      "rva": "0x17ef3c",
+      "bytes": "f8 5f bc a9 f6 57 01 a9 f4 4f 02 a9 fd 7b 03 a9"
     },
     "ChartCompile::authored_arctap_gate": {
       "rva": "0x93135c",
@@ -699,8 +751,8 @@
       "bytes": "ff c3 02 d1 e9 23 05 6d fa 67 06 a9 f8 5f 07 a9"
     },
     "ChartCompile::render_factory": {
-      "rva": "0xb4ac54",
-      "bytes": "f8 5f bc a9 f6 57 01 a9 f4 4f 02 a9 fd 7b 03 a9"
+      "rva": "0xb4a5e0",
+      "bytes": "ff 03 05 d1 fc 6f 0e a9 fa 67 0f a9 f8 5f 10 a9"
     },
     "ChartCompile::scenecontrol_gate": {
       "rva": "0x930864",
@@ -790,6 +842,14 @@
       "rva": "0x93a65c",
       "bytes": "ff 83 01 d1 f8 5f 02 a9 f6 57 03 a9 f4 4f 04 a9"
     },
+    "CommunityMode::isSongWorldUnlocked": {
+      "rva": "0xc11f50",
+      "bytes": "fd 7b bf a9 fd 03 00 91 00 e0 0e 91 06 67 0e 94"
+    },
+    "CommunityMode::isUnlockSatisfied": {
+      "rva": "0xbfd520",
+      "bytes": "f4 4f be a9 fd 7b 01 a9 fd 43 00 91 f3 03 00 aa"
+    },
     "CommunityMode::isWorldUnlocked": {
       "rva": "0xc09aec",
       "bytes": "ff 83 01 d1 f4 4f 04 a9 fd 7b 05 a9 fd 43 01 91"
@@ -802,9 +862,13 @@
       "rva": "0xa22808",
       "bytes": "ff 43 02 d1 f8 5f 05 a9 f6 57 06 a9 f4 4f 07 a9"
     },
+    "CommunityMode::updateCharacterUi": {
+      "rva": "0xcbe74",
+      "bytes": "ff c3 07 d1 e9 23 18 6d fc 6f 19 a9 fa 67 1a a9"
+    },
     "DeformableSprite::create(file,isFrame)": {
-      "rva": "0x870028",
-      "bytes": "f6 57 bd a9 f4 4f 01 a9 fd 7b 02 a9 fd 83 00 91"
+      "rva": "0x166a00",
+      "bytes": "ff 43 01 d1 e9 23 01 6d f6 57 02 a9 f4 4f 03 a9"
     },
     "Director::getInstance": {
       "rva": "0xe83a38",
@@ -818,13 +882,125 @@
       "rva": "0xeaa3f4",
       "bytes": "f4 4f be a9 fd 7b 01 a9 fd 43 00 91 f4 03 00 aa"
     },
+    "FMOD::Channel::getCurrentSound": {
+      "rva": "0x10910f4",
+      "bytes": "ff 43 05 d1 f6 57 12 a9 f4 4f 13 a9 fd 7b 14 a9"
+    },
+    "FMOD::Channel::getFrequency": {
+      "rva": "0x1090f24",
+      "bytes": "ff 43 05 d1 f6 57 12 a9 f4 4f 13 a9 fd 7b 14 a9"
+    },
+    "FMOD::Channel::getPosition": {
+      "rva": "0x1090b54",
+      "bytes": "ff c3 05 d1 fc 6f 12 a9 f8 5f 13 a9 f6 57 14 a9"
+    },
+    "FMOD::Channel::setFrequency": {
+      "rva": "0x1090e44",
+      "bytes": "ff 83 05 d1 e9 23 12 6d fc 6f 13 a9 f4 4f 14 a9"
+    },
+    "FMOD::Channel::setPosition": {
+      "rva": "0x1090a2c",
+      "bytes": "ff c3 05 d1 fc 6f 12 a9 f8 5f 13 a9 f6 57 14 a9"
+    },
+    "FMOD::ChannelControl::addDSP": {
+      "rva": "0x114212c",
+      "bytes": "ff c3 05 d1 fc 6f 12 a9 f8 5f 13 a9 f6 57 14 a9"
+    },
+    "FMOD::ChannelControl::getDSPClock": {
+      "rva": "0x1141608",
+      "bytes": "ff 83 05 d1 fc 6f 11 a9 f8 5f 12 a9 f6 57 13 a9"
+    },
+    "FMOD::ChannelControl::getDelay": {
+      "rva": "0x11418d8",
+      "bytes": "ff 03 06 d1 fc 6f 12 a9 fa 67 13 a9 f8 5f 14 a9"
+    },
+    "FMOD::ChannelControl::getPaused": {
+      "rva": "0x113fd44",
+      "bytes": "ff 43 05 d1 f6 57 12 a9 f4 4f 13 a9 fd 7b 14 a9"
+    },
+    "FMOD::ChannelControl::getSystemObject": {
+      "rva": "0x113fac8",
+      "bytes": "ff 03 05 d1 f6 57 11 a9 f4 4f 12 a9 fd 7b 13 a9"
+    },
+    "FMOD::ChannelControl::isPlaying": {
+      "rva": "0x1140ce4",
+      "bytes": "ff 43 05 d1 f6 57 12 a9 f4 4f 13 a9 fd 7b 14 a9"
+    },
+    "FMOD::ChannelControl::removeDSP": {
+      "rva": "0x114225c",
+      "bytes": "ff 43 05 d1 f6 57 12 a9 f4 4f 13 a9 fd 7b 14 a9"
+    },
+    "FMOD::ChannelControl::setDelay": {
+      "rva": "0x1141760",
+      "bytes": "ff 03 06 d1 fc 6f 12 a9 fa 67 13 a9 f8 5f 14 a9"
+    },
+    "FMOD::ChannelControl::setPaused": {
+      "rva": "0x113fc64",
+      "bytes": "ff 43 05 d1 f6 57 12 a9 f4 4f 13 a9 fd 7b 14 a9"
+    },
+    "FMOD::ChannelControl::stop": {
+      "rva": "0x113fb98",
+      "bytes": "ff 43 05 d1 fc 6f 12 a9 f4 4f 13 a9 fd 7b 14 a9"
+    },
+    "FMOD::ChannelGroup::getChannel": {
+      "rva": "0x1094ce4",
+      "bytes": "ff c3 05 d1 fc 6f 12 a9 f8 5f 13 a9 f6 57 14 a9"
+    },
+    "FMOD::ChannelGroup::getNumChannels": {
+      "rva": "0x1094c0c",
+      "bytes": "ff 43 05 d1 f6 57 12 a9 f4 4f 13 a9 fd 7b 14 a9"
+    },
+    "FMOD::DSP::release": {
+      "rva": "0x10bf5f0",
+      "bytes": "ff 43 05 d1 fc 6f 12 a9 f4 4f 13 a9 fd 7b 14 a9"
+    },
+    "FMOD::DSP::setParameterFloat": {
+      "rva": "0x10c0d0c",
+      "bytes": "ff 83 05 d1 e9 23 11 6d f8 5f 12 a9 f6 57 13 a9"
+    },
+    "FMOD::Sound::getDefaults": {
+      "rva": "0x10fb5c4",
+      "bytes": "ff 83 05 d1 fc 6f 11 a9 f8 5f 12 a9 f6 57 13 a9"
+    },
+    "FMOD::Sound::getFormat": {
+      "rva": "0x10fc46c",
+      "bytes": "ff c3 05 d1 fc 6f 11 a9 fa 67 12 a9 f8 5f 13 a9"
+    },
+    "FMOD::Sound::getLength": {
+      "rva": "0x10fc30c",
+      "bytes": "ff c3 05 d1 fc 6f 12 a9 f8 5f 13 a9 f6 57 14 a9"
+    },
+    "FMOD::Sound::getName": {
+      "rva": "0x10fc1ac",
+      "bytes": "ff c3 05 d1 fc 6f 12 a9 f8 5f 13 a9 f6 57 14 a9"
+    },
+    "FMOD::Sound::readData": {
+      "rva": "0x10fcbbc",
+      "bytes": "ff 03 06 d1 fc 6f 12 a9 fa 67 13 a9 f8 5f 14 a9"
+    },
+    "FMOD::Sound::release": {
+      "rva": "0x10fae3c",
+      "bytes": "ff 03 05 d1 f6 57 11 a9 f4 4f 12 a9 fd 7b 13 a9"
+    },
+    "FMOD::System::createDSPByType": {
+      "rva": "0x11089fc",
+      "bytes": "ff c3 05 d1 fc 6f 12 a9 f8 5f 13 a9 f6 57 14 a9"
+    },
+    "FMOD::System::createSound": {
+      "rva": "0x11085cc",
+      "bytes": "ff c3 05 d1 fc 6f 11 a9 fa 67 12 a9 f8 5f 13 a9"
+    },
+    "FMOD::System::getSoftwareFormat": {
+      "rva": "0x1104f7c",
+      "bytes": "ff 03 06 d1 fc 6f 12 a9 fa 67 13 a9 f8 5f 14 a9"
+    },
     "FileUtils::getInstance": {
       "rva": "0xf94dec",
       "bytes": "f4 4f be a9 fd 7b 01 a9 fd 43 00 91 94 3a 00 d0"
     },
     "GLProgram::create": {
-      "rva": "0xe52f98",
-      "bytes": "f8 5f bc a9 f6 57 01 a9 f4 4f 02 a9 fd 7b 03 a9"
+      "rva": "0xe52f84",
+      "bytes": "e4 03 03 aa e3 03 02 aa c2 43 00 b0 42 80 39 91"
     },
     "GLProgramState::setUniformFloat": {
       "rva": "0xe48e80",
@@ -915,8 +1091,8 @@
       "bytes": "f4 4f be a9 fd 7b 01 a9 fd 43 00 91 94 3e 00 f0"
     },
     "Gfx::shader_create": {
-      "rva": "0xe52f98",
-      "bytes": "f8 5f bc a9 f6 57 01 a9 f4 4f 02 a9 fd 7b 03 a9"
+      "rva": "0xe52f84",
+      "bytes": "e4 03 03 aa e3 03 02 aa c2 43 00 b0 42 80 39 91"
     },
     "Gfx::shader_refresh": {
       "rva": "0xe53f34",
@@ -1023,16 +1199,16 @@
       "bytes": "ff c3 01 d1 e9 23 02 6d f8 5f 03 a9 f6 57 04 a9"
     },
     "NotePipeline::logic_factory": {
-      "rva": "0x933390",
-      "bytes": "eb 2b bc 6d e9 23 01 6d f4 4f 02 a9 fd 7b 03 a9"
+      "rva": "0x92f9c4",
+      "bytes": "ef 3b b6 6d ed 33 01 6d eb 2b 02 6d e9 23 03 6d"
     },
     "NotePipeline::parse_note_dispatch": {
       "rva": "0x5b2b8",
       "bytes": "ff c3 01 d1 f6 57 04 a9 f4 4f 05 a9 fd 7b 06 a9"
     },
     "NotePipeline::render_factory": {
-      "rva": "0xb4ac54",
-      "bytes": "f8 5f bc a9 f6 57 01 a9 f4 4f 02 a9 fd 7b 03 a9"
+      "rva": "0xb4a5e0",
+      "bytes": "ff 03 05 d1 fc 6f 0e a9 fa 67 0f a9 f8 5f 10 a9"
     },
     "NotePipeline::touch_start": {
       "rva": "0x93f9c4",
@@ -1325,8 +1501,8 @@
       "bytes": "ff 43 03 d1 ef 3b 03 6d ed 33 04 6d eb 2b 05 6d"
     },
     "UserData::isPackOwned": {
-      "rva": "0xc1135c",
-      "bytes": "ff c3 05 d1 fc 6f 11 a9 fa 67 12 a9 f8 5f 13 a9"
+      "rva": "0xc11ab8",
+      "bytes": "ff 83 02 d1 fc 6f 04 a9 fa 67 05 a9 f8 5f 06 a9"
     },
     "UserData::isPackOwnedByPtr": {
       "rva": "0xc118c0",
@@ -1393,8 +1569,8 @@
       "bytes": "f8 5f bc a9 f6 57 01 a9 f4 4f 02 a9 fd 7b 03 a9"
     },
     "cocos2d::ui::Button::setTitleFontName": {
-      "rva": "0xee6b2c",
-      "bytes": "ff 03 01 d1 f6 57 01 a9 f4 4f 02 a9 fd 7b 03 a9"
+      "rva": "0xee6c18",
+      "bytes": "ff 83 02 d1 f8 5f 06 a9 f6 57 07 a9 f4 4f 08 a9"
     },
     "cocos2d::ui::Button::setTitleFontSize": {
       "rva": "0xee69e0",
@@ -1409,7 +1585,7 @@
       "bytes": "00 40 0d 91 2b 1e c8 17 00 c0 0d 91 01 00 00 14"
     },
     "cocos2d::ui::Widget::updateSizeAndPosition": {
-      "rva": "0xe3d884",
+      "rva": "0xe3ddc4",
       "bytes": "ff c3 00 d1 f4 4f 01 a9 fd 7b 02 a9 fd 83 00 91"
     },
     "operator new@plt": {
@@ -1459,18 +1635,6 @@
     "ui::Widget::clone": {
       "rva": "0xe3f32c",
       "bytes": "f4 4f be a9 fd 7b 01 a9 fd 43 00 91 f3 03 00 aa"
-    },
-    "CommunityMode::isSongWorldUnlocked": {
-      "rva": "0xc11f50",
-      "bytes": "fd 7b bf a9 fd 03 00 91 00 e0 0e 91 06 67 0e 94"
-    },
-    "CommunityMode::isUnlockSatisfied": {
-      "rva": "0xbfd520",
-      "bytes": "f4 4f be a9 fd 7b 01 a9 fd 43 00 91 f3 03 00 aa"
-    },
-    "CommunityMode::updateCharacterUi": {
-      "rva": "0xcbe74",
-      "bytes": "ff c3 07 d1 e9 23 18 6d fc 6f 19 a9 fa 67 1a a9"
     }
   },
   "code_patches": {
@@ -1570,6 +1734,11 @@
   },
   "aot_bridge_requirements": {
     "AudioManager::playSfx": "inline",
+    "AudioProvider::loadBGM": "inline",
+    "AudioProvider::playBGM": "inline",
+    "AudioProvider::preloadSFXInternal": "inline",
+    "AudioProvider::scheduleSFX": "inline",
+    "AudioProvider::unloadBGM": "inline",
     "CSLoader::createNode": "inline",
     "ChartCompile.authored_arctap_gate": "gate",
     "ChartCompile.camera_control_gate": "gate",

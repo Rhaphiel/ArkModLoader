@@ -6,7 +6,9 @@
 #include <cstring>
 
 #include "ark/core/trampoline_slot_pool.hpp"
+#include "audio_service/audio_port.hpp"
 #include "game/targets.hpp"
+#include "vfs_service/vfs_port.hpp"
 
 namespace ark::runtime {
 

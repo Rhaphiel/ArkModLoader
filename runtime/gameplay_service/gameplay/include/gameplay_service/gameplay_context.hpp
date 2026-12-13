@@ -19,67 +19,24 @@
 #include "ark/core/signature_resolver.hpp"
 #include "ark_gameplay_api.h"
 #include "ark_geometry_api.h"
-#include "audio_service/audio_port.hpp"
 #include "chart_service/aff_document.hpp"
 #include "game/views/game_system_views.hpp"
 #include "gameplay_service/gameplay_input_delegate.hpp"
 #include "gameplay_service/gameplay_port.hpp"
+#include "gameplay_service/live_chart_port.hpp"
 #include "gameplay_service/telemetry_port.hpp"
 #include "host/gameplay_probe.hpp"
 #include "note_pipeline/note_pipeline_port.hpp"
-#include "sandbox_service/isolation_port.hpp"
 #include "ui_service/ui_bridge_port.hpp"
-#include "vfs_service/vfs_port.hpp"
 
 namespace ark::runtime {
 
 class IChartPipelinePort;
 class IGameplayTimingPort;
+class IAudioPort;
+class ISandboxIsolationPort;
+class IVfsPort;
 class ITouchRouterPort;
-
-struct LiveNoteSnapshot {
-    int32_t note_id = 0;
-    NoteKind kind = NoteKind::Unknown;
-    int32_t timing_group = 0;
-    int32_t timing_group_index = 0;
-    int32_t start_time_ms = 0;
-    int32_t end_time_ms = 0;
-    float lane = -100.0f;      /* [0..5] ground lane, -100 for sky */
-    float sky_x = 0.0f;        /* Normalized AFF sky X [0..1] */
-    float sky_y = 0.0f;        /* Normalized AFF sky Y [0..1] */
-    float end_sky_x = 0.0f;
-    float end_sky_y = 0.0f;
-    float world_x = 0.0f;      /* Live 3D world X */
-    float world_y = 0.0f;      /* Live 3D world Y */
-    float world_z = 0.0f;      /* Live 3D world Z */
-    int32_t arc_color = -1;    /* 0=blue, 1=red, 2=green, -1=N/A */
-    bool is_skyline = false;   /* true for void/skyline trace */
-    bool judged = false;
-    bool missed = false;
-    bool active_in_window = false;
-    bool held = false;
-    NoteComponents components;
-    std::array<Vec3f, 4> hitbox_world{};
-    std::array<Vec2f, 4> hitbox_screen{};
-    bool hitbox_visible = false;
-};
-
-enum class ChartMutationKind : uint8_t {
-    AddEvent = 0,
-    UpdateEvent = 1,
-    RemoveEvent = 2,
-    SetHeader = 3,
-    ReplaceAll = 4,
-};
-
-struct ChartMutationOp {
-    ChartMutationKind kind = ChartMutationKind::AddEvent;
-    size_t index = 0;
-    AffEvent event;
-    std::string header_key;
-    std::string header_value;
-    std::string raw_aff;
-};
 
 /**
  * Live GameScene Introspection & Sandboxed Control Bridge (`GameplayContext`).
@@ -92,7 +49,8 @@ struct ChartMutationOp {
  *  - Gameplay-altering mutations (`set_hp`, `add_hp`, `end_game`) are STRICTLY gated behind
  *    `ARK_SANDBOX_OFFLINE` and automatically mark `OnlineSyncIsolator` (`NOT SAVED` / offline).
  */
-class GameplayContext : public IGameplayActiveProbe, public IGameplayPort {
+class GameplayContext : public IGameplayActiveProbe, public IGameplayPort,
+                        public ILiveChartPort, public IGameplaySandboxPort {
 public:
     GameplayContext(IUiBridgePort* cocos_bridge = nullptr,
                     ISandboxIsolationPort* isolator = nullptr,
@@ -135,7 +93,7 @@ public:
     void set_mock_gauge_context_for_test(std::optional<ArkGameplayGaugeContext> ctx);
     [[nodiscard]] std::optional<ArkGameplayGaugeContext> active_gauge_override_for_test() const;
     [[nodiscard]] std::optional<float> track_depth_at(int32_t time_ms, int32_t group,
-                                                     int32_t reference_ms) const;
+                                                     int32_t reference_ms) const override;
 
     /* Verified GameScene child layer pointers wrapped in generation-checked ArkNodeHandles */
     [[nodiscard]] ArkNodeHandle scene_handle() const override;
@@ -180,11 +138,11 @@ public:
     void set_blank_sandbox_state_callback(BlankSandboxStateCallback cb) override;
     bool launch_native_game_scene(void* song_ptr, int32_t difficulty,
                                   std::string* out_error = nullptr, bool blank = false) override;
-    bool spawn_sandbox(SandboxLaunchOptions opts = {}, std::string* out_error = nullptr);
+    bool spawn_sandbox(SandboxLaunchOptions opts = {}, std::string* out_error = nullptr) override;
     bool queue_pending_launch_options(SandboxLaunchOptions opts, std::string* out_error = nullptr) override;
     void clear_pending_sandbox() override;
     bool tick_pending_sandbox();
-    [[nodiscard]] bool has_pending_sandbox() const;
+    [[nodiscard]] bool has_pending_sandbox() const override;
     [[nodiscard]] std::optional<ProjectedPoint> project_world_to_screen(float wx, float wy, float wz) const override;
     [[nodiscard]] std::optional<WorldRay> unproject_screen_ray(float x, float y) const override;
     [[nodiscard]] uint16_t track_camera_mask() const override;
@@ -216,12 +174,12 @@ public:
     [[nodiscard]] std::vector<LiveNoteSnapshot> query_active_notes(int32_t window_before_ms = 200,
                                                                    int32_t window_after_ms = 1200,
                                                                    bool include_skylines = false,
-                                                                   bool project_hitboxes = true) const;
+                                                                   bool project_hitboxes = true) const override;
     size_t draw_active_hitboxes(ArkNodeHandle draw_node,
                                 int32_t window_before_ms = 150,
                                 int32_t window_after_ms = 900,
                                 float line_thickness = 2.0f,
-                                bool draw_ground_lanes = true) const;
+                                bool draw_ground_lanes = true) const override;
 
     /* Gameplay preview controls run on the game thread for the attached scene. */
     [[nodiscard]] uint64_t scene_generation() const noexcept override;
@@ -237,13 +195,13 @@ public:
                                                                int32_t lead_real_ms,
                                                                float clock_rate,
                                                                int32_t min_allowed_ms = -3000) noexcept;
-    bool set_time_frozen(bool frozen, int32_t frozen_ms = -1);
-    [[nodiscard]] bool is_time_frozen() const noexcept { return time_frozen_.load(std::memory_order_acquire); }
-    bool set_finish_suppressed(bool suppressed);
-    [[nodiscard]] bool is_finish_suppressed() const noexcept;
-    bool set_blank_sandbox_mode(bool enabled);
-    [[nodiscard]] bool is_blank_sandbox_mode() const noexcept { return blank_sandbox_.load(std::memory_order_acquire); }
-    bool exit_sandbox();
+    bool set_time_frozen(bool frozen, int32_t frozen_ms = -1) override;
+    [[nodiscard]] bool is_time_frozen() const noexcept override { return time_frozen_.load(std::memory_order_acquire); }
+    bool set_finish_suppressed(bool suppressed) override;
+    [[nodiscard]] bool is_finish_suppressed() const noexcept override;
+    bool set_blank_sandbox_mode(bool enabled) override;
+    [[nodiscard]] bool is_blank_sandbox_mode() const noexcept override { return blank_sandbox_.load(std::memory_order_acquire); }
+    bool exit_sandbox() override;
     bool set_side(int32_t side,
                   std::string_view custom_track_tex = {},
                   std::string_view custom_bg_tex = {}) override;
@@ -284,20 +242,20 @@ public:
                                               float effective_scroll_speed,
                                               std::string* out_error)>;
     void set_hot_swap_callback(ChartHotSwapFn cb);
-    [[nodiscard]] bool has_hot_rebuild_runtime() const noexcept;
+    [[nodiscard]] bool has_hot_rebuild_runtime() const noexcept override;
     [[nodiscard]] uint64_t chart_revision() const noexcept override;
     [[nodiscard]] LiveScrollTimingState read_scroll_timing_state() const override;
-    [[nodiscard]] std::optional<std::string> get_live_aff_text();
-    [[nodiscard]] std::optional<AffDocument> get_live_aff_document();
+    [[nodiscard]] std::optional<std::string> get_live_aff_text() override;
+    [[nodiscard]] std::optional<LiveChartSnapshot> live_chart_snapshot() override;
 
     ChartEditResult apply_chart_aff(std::string_view aff_text,
                                     std::optional<int32_t> preserve_time_ms = std::nullopt,
                                     uint64_t expected_revision = 0,
                                     void* expected_root = nullptr) override;
-    ChartEditResult apply_chart_batch(const std::vector<ChartMutationOp>& ops,
+    ChartEditResult apply_chart_batch(std::span<const ChartMutationOp> ops,
                                       std::optional<int32_t> preserve_time_ms = std::nullopt,
                                       uint64_t expected_revision = 0,
-                                      void* expected_root = nullptr);
+                                      void* expected_root = nullptr) override;
     ChartEditResult set_scroll_speed(float scroll_speed,
                                      uint64_t expected_revision = 0,
                                      void* expected_root = nullptr) override;
@@ -307,8 +265,10 @@ public:
 
 private:
     bool ensure_live_aff_loaded_locked();
+    [[nodiscard]] bool has_hot_rebuild_runtime_locked() const noexcept;
     [[nodiscard]] GameplayChartIdentity resolve_chart_identity_locked() const;
-    bool perform_chart_hot_swap(void* scene,
+    struct ChartEdit;
+    bool perform_chart_hot_swap(const ChartEdit& edit,
                                 std::string_view aff_text,
                                 float effective_scroll_speed,
                                 std::string* out_error);
@@ -373,7 +333,6 @@ private:
     std::atomic<ArkSandboxMode> sandbox_mode_{ARK_SANDBOX_STANDARD};
     std::atomic<bool> time_frozen_{false};
     std::atomic<bool> blank_sandbox_{false};
-    std::atomic_flag chart_rebuild_active_ = ATOMIC_FLAG_INIT;
     bool resume_after_freeze_ = false;
     bool blank_was_frozen_ = false;
     bool blank_was_suppressed_ = false;
@@ -414,6 +373,7 @@ private:
     /* live chart edit & decoupled speed state */
     uint64_t scene_generation_ = 0;
     uint64_t chart_revision_ = 0;
+    bool chart_edit_active_ = false;
     std::optional<GameplaySessionMode> test_session_mode_override_;
     bool preview_active_ = false;
     int32_t preview_return_ms_ = 0;

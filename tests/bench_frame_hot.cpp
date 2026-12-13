@@ -310,8 +310,8 @@ int main(int argc, char** argv) {
 
     print_table(results);
 
-    std::cout << "=== 10-Mod Lua Single-VM Observability Snapshot (ADR-001 Data Point) ===\n";
-    std::cout << "  VM live memory: " << multi_mod_vm_bytes << " bytes across "
+    std::cout << "=== Lua memory and callback counts (per-mod VMs) ===\n";
+    std::cout << "  Total live Lua memory (system + user VMs): " << multi_mod_vm_bytes << " bytes, "
               << multi_mod_snapshot.size() << " active frame mods\n";
     if (!multi_mod_snapshot.empty()) {
         uint64_t total_frame_us = 0;

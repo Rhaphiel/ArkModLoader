@@ -2,7 +2,7 @@
 #include "script_host/bindings/lua_bindings.hpp"
 
 #include "chart_service/catalog_port.hpp"
-#include "gameplay_service/gameplay_context.hpp"
+#include "gameplay_service/live_chart_port.hpp"
 #include "gameplay_service/gameplay_port.hpp"
 #include "gameplay_service/telemetry_port.hpp"
 #include "gameplay_service/timing_port.hpp"
@@ -91,27 +91,27 @@ struct LuaChartEditOpts {
     std::optional<int32_t> preserve_time_ms;
     uint64_t expected_revision = 0;
     void* expected_root = nullptr;
-    bool stale_root = false;
+    const char* error = nullptr;
 };
 
 LuaChartEditOpts parse_chart_edit_opts(lua_State* L, int idx, IUiBridgePort* ui) {
     LuaChartEditOpts out;
     if (!lua_istable(L, idx)) return out;
     const int abs_idx = lua_absindex(L, idx);
-    lua_getfield(L, abs_idx, "preserve_time_ms");
-    if (lua_isnumber(L, -1)) out.preserve_time_ms = static_cast<int32_t>(lua_tointeger(L, -1));
-    lua_pop(L, 1);
+    out.preserve_time_ms = lua_bind::integer_field<int32_t>(L, abs_idx, "preserve_time_ms");
     lua_getfield(L, abs_idx, "expected_revision");
-    if (lua_isnumber(L, -1)) {
-        const lua_Integer r = lua_tointeger(L, -1);
-        if (r > 0) out.expected_revision = static_cast<uint64_t>(r);
+    if (!lua_isnil(L, -1)) {
+        int valid = 0;
+        const lua_Integer r = lua_tointegerx(L, -1, &valid);
+        if (!valid || r < 0) out.error = "expected_revision must be a non-negative integer";
+        else out.expected_revision = static_cast<uint64_t>(r);
     }
     lua_pop(L, 1);
     lua_getfield(L, abs_idx, "root");
     if (!lua_isnil(L, -1)) {
         const ArkNodeHandle h = check_handle(L, -1);
         out.expected_root = ui ? ui->owner_scene_of(h) : nullptr;
-        out.stale_root = (out.expected_root == nullptr);
+        if (!out.expected_root) out.error = "Stale GameScene root handle";
     }
     lua_pop(L, 1);
     return out;
@@ -134,14 +134,14 @@ bool prepare_chart_edit(lua_State* L, int opts_idx, ServiceT*& out_game,
         return false;
     }
     out_opts = parse_chart_edit_opts(L, opts_idx, host->service<IUiBridgePort>());
-    if (out_opts.stale_root) {
-        out_err_ret = push_chart_edit_result(L, {false, out_game->chart_revision(), "Stale GameScene root handle"});
+    if (out_opts.error) {
+        out_err_ret = push_chart_edit_result(L, {false, out_game->chart_revision(), out_opts.error});
         return false;
     }
     return true;
 }
 
-bool matches_optional_scene(lua_State* L, int idx, const IGameplayPort* game) {
+bool matches_optional_scene(lua_State* L, int idx, const auto* game) {
     return game && (lua_isnoneornil(L, idx) || check_handle(L, idx) == game->scene_handle());
 }
 
@@ -250,24 +250,6 @@ int lua_game_get_not_saved_state(lua_State* L) {
     return 1;
 }
 
-int lua_game_project_world_to_screen(lua_State* L) {
-    auto* host = get_host(L);
-    const float wx = static_cast<float>(luaL_checknumber(L, 1));
-    const float wy = static_cast<float>(luaL_checknumber(L, 2));
-    const float wz = static_cast<float>(luaL_checknumber(L, 3));
-    if (auto* game = (host && host->flag("gameplay_camera_available")) ? host->service<IGameplayPort>() : nullptr) {
-        if (auto p = game->project_world_to_screen(wx, wy, wz)) {
-            lua_pushnumber(L, p->x);
-            lua_pushnumber(L, p->y);
-            lua_pushboolean(L, p->visible ? 1 : 0);
-            lua_pushnumber(L, p->ndc_z);
-            return 4;
-        }
-    }
-    lua_pushnumber(L, 0.0); lua_pushnumber(L, 0.0); lua_pushboolean(L, 0); lua_pushnumber(L, 1.0);
-    return 4;
-}
-
 int lua_game_set_side(lua_State* L) {
     auto* host = get_host(L);
     const auto side = luaL_checkinteger(L, 1);
@@ -280,53 +262,13 @@ int lua_game_set_side(lua_State* L) {
     return 1;
 }
 
-int lua_game_set_background(lua_State* L) {
-    auto* host = get_host(L);
-    const char* path = luaL_checkstring(L, 1);
-    auto* game = host ? host->service<IGameplayPort>() : nullptr;
-    lua_pushboolean(L, matches_optional_scene(L, 2, game) && game->set_background_texture(path) ? 1 : 0);
-    return 1;
-}
-
-int lua_game_set_metadata(lua_State* L) {
-    auto* host = get_host(L);
-    const char* title = luaL_optstring(L, 1, "");
-    const char* artist = luaL_optstring(L, 2, "");
-    const char* diff = luaL_optstring(L, 3, "");
-    const char* jacket = luaL_optstring(L, 4, "");
-    auto* game = host ? host->service<IGameplayPort>() : nullptr;
-    lua_pushboolean(L, matches_optional_scene(L, 5, game) &&
-                           game->set_song_metadata(title, artist, diff, jacket) ? 1 : 0);
-    return 1;
-}
-
-int lua_game_get_chart_revision(lua_State* L) {
-    auto* host = get_host(L);
-    auto* game = host ? host->service<IGameplayPort>() : nullptr;
-    lua_pushinteger(L, matches_optional_scene(L, 1, game) ? static_cast<lua_Integer>(game->chart_revision()) : 0);
-    return 1;
-}
-
-int lua_game_get_chart_aff(lua_State* L) {
-    auto* host = get_host(L);
-    auto* game = host ? host->service<GameplayContext>() : nullptr;
-    if (matches_optional_scene(L, 1, game)) {
-        if (auto txt = game->get_live_aff_text()) {
-            lua_pushlstring(L, txt->data(), txt->size());
-            return 1;
-        }
-    }
-    lua_pushnil(L);
-    return 1;
-}
-
 int lua_game_get_chart_doc(lua_State* L) {
     auto* host = get_host(L);
-    auto* game = host ? host->service<GameplayContext>() : nullptr;
+    auto* game = host ? host->service<ILiveChartPort>() : nullptr;
     if (matches_optional_scene(L, 1, game)) {
-        if (auto doc = game->get_live_aff_document()) {
-            lua_bind::push_aff_document(L, *doc, /*include_arctype=*/true);
-            lua_pushinteger(L, static_cast<lua_Integer>(game->chart_revision()));
+        if (auto chart = game->live_chart_snapshot()) {
+            lua_bind::push_aff_document(L, chart->document, /*include_arctype=*/true);
+            lua_pushinteger(L, static_cast<lua_Integer>(chart->revision));
             lua_setfield(L, -2, "revision");
             return 1;
         }
@@ -349,7 +291,7 @@ int lua_game_apply_chart_aff(lua_State* L) {
 
 int lua_game_edit_chart(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
-    GameplayContext* game = nullptr;
+    ILiveChartPort* game = nullptr;
     LuaChartEditOpts opts;
     int err_ret = 0;
     if (!prepare_chart_edit(L, 2, game, opts, err_ret)) return err_ret;
@@ -417,20 +359,20 @@ int lua_game_edit_chart(lua_State* L) {
 
 int lua_game_add_note(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
-    GameplayContext* game = nullptr;
+    ILiveChartPort* game = nullptr;
     LuaChartEditOpts opts;
     int err_ret = 0;
     if (!prepare_chart_edit(L, 2, game, opts, err_ret)) return err_ret;
     ChartMutationOp op{ChartMutationKind::AddEvent, 0, lua_bind::parse_aff_event(L, 1), {}, {}, {}};
     return push_chart_edit_result(
-        L, game->apply_chart_batch({std::move(op)}, opts.preserve_time_ms,
+        L, game->apply_chart_batch({&op, 1}, opts.preserve_time_ms,
                                    opts.expected_revision, opts.expected_root));
 }
 
 int lua_game_update_note(lua_State* L) {
     const lua_Integer idx1 = luaL_checkinteger(L, 1);
     luaL_checktype(L, 2, LUA_TTABLE);
-    GameplayContext* game = nullptr;
+    ILiveChartPort* game = nullptr;
     LuaChartEditOpts opts;
     int err_ret = 0;
     if (!prepare_chart_edit(L, 3, game, opts, err_ret)) return err_ret;
@@ -438,40 +380,21 @@ int lua_game_update_note(lua_State* L) {
     ChartMutationOp op{ChartMutationKind::UpdateEvent, static_cast<size_t>(idx1 - 1),
                        lua_bind::parse_aff_event(L, 2), {}, {}, {}};
     return push_chart_edit_result(
-        L, game->apply_chart_batch({std::move(op)}, opts.preserve_time_ms,
+        L, game->apply_chart_batch({&op, 1}, opts.preserve_time_ms,
                                    opts.expected_revision, opts.expected_root));
 }
 
 int lua_game_remove_note(lua_State* L) {
     const lua_Integer idx1 = luaL_checkinteger(L, 1);
-    GameplayContext* game = nullptr;
+    ILiveChartPort* game = nullptr;
     LuaChartEditOpts opts;
     int err_ret = 0;
     if (!prepare_chart_edit(L, 2, game, opts, err_ret)) return err_ret;
     if (idx1 < 1) return push_chart_edit_result(L, {false, game->chart_revision(), "Index must be >= 1"});
     ChartMutationOp op{ChartMutationKind::RemoveEvent, static_cast<size_t>(idx1 - 1), {}, {}, {}, {}};
     return push_chart_edit_result(
-        L, game->apply_chart_batch({std::move(op)}, opts.preserve_time_ms,
+        L, game->apply_chart_batch({&op, 1}, opts.preserve_time_ms,
                                    opts.expected_revision, opts.expected_root));
-}
-
-int lua_game_get_scroll_speed(lua_State* L) {
-    auto* host = get_host(L);
-    auto* game = host ? host->service<IGameplayPort>() : nullptr;
-    if (!matches_optional_scene(L, 1, game)) {
-        lua_pushnil(L);
-        return 1;
-    }
-    const auto st = game->read_scroll_timing_state();
-    if (!st.active) {
-        lua_pushnil(L);
-        return 1;
-    }
-    lua_pushnumber(L, st.scroll_speed);
-    lua_pushnumber(L, st.scroll_factor);
-    lua_pushnumber(L, st.current_raw_bpm);
-    lua_pushnumber(L, st.current_effective_bpm);
-    return 4;
 }
 
 int lua_game_set_scroll_speed(lua_State* L) {

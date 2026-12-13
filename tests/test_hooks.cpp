@@ -871,8 +871,8 @@ void test_arm64_trampoline_relocator_against_all_12_real_prologues() {
         ARK_CHECK(!bad_res.ok);
     }
 
-    // 3. Verify all 12 real Pillar 3 function prologues + 3 conditional-branch prologues
-    //    (Game::currentTimeMs 0x1756F70, Ref::release 0x179BDF0, songsById::destroy 0xE1B374)!
+    // 3. Verify ADRP X8 relocation on real OnlineIsolationSignatures::kOnlineEligible prologue
+    //    (all 62 inline-hooked prologues are verified exhaustively in sdk_audit).
     const std::string so_path = ark::tests::find_baseline_so_path();
     if (so_path.empty()) {
         ARK_NOTE_SKIPPED_BASELINE_SO("test_arm64_trampoline_relocator_against_all_12_real_prologues");
@@ -883,43 +883,27 @@ void test_arm64_trampoline_relocator_against_all_12_real_prologues() {
     ARK_CHECK(elf.load(so_path));
     auto text = elf.text_section();
     ARK_CHECK(text.has_value());
-
+    SignatureResolver sig(elf);
+    const auto eligible_rva = sig.verify_entry(ark::bindings::OnlineIsolationSignatures::kOnlineEligible);
+    ARK_CHECK(eligible_rva.has_value());
     constexpr uint64_t kSimulatedBase = 0x0000007A12340000ull;
-    constexpr std::array<uintptr_t, 15> kTargets = {
-        0x0A79CD8, 0x0EC97F8, 0x0836494, 0x0FE3514, 0x157157C,
-        0x1338F00, 0x0F98D20, 0x184D530, 0x106F5CC, 0x0FDB150,
-        0x0BF10F8, 0x11A5D80,
-        0x1756F70, 0x179BDF0, 0x0E1B374
-    };
-
-    for (uintptr_t rva : kTargets) {
-        const uint8_t* ptr = text->vaddr_to_ptr(rva);
-        ARK_CHECK(ptr != nullptr);
-        auto res = Arm64TrampolineBuilder::build(kSimulatedBase + rva, ptr, 0x0000007B00000000ull);
-        ARK_CHECK(res.ok);
-        ARK_CHECK(res.trampoline_code.size() >= 32 &&
-                  res.trampoline_code.size() <= Arm64TrampolineBuilder::kMaxTrampolineBytes);
-
-        // Tail jump MUST return to kSimulatedBase + rva + 16
-        uint64_t ret_target = 0;
-        std::memcpy(&ret_target, res.trampoline_code.data() + res.trampoline_code.size() - 8, 8);
-        ARK_CHECK(ret_target == kSimulatedBase + rva + 16);
-
-        // Specifically verify ADRP X8, 0x198b000 relocation in online_eligible (0x184D530)!
-        if (rva == 0x184D530) {
-            ARK_CHECK(res.relocated_count == 1);
-            // First 4 instructions = MOVZ X8, h0; MOVK X8, h1, #16; MOVK X8, h2, #32; MOVK X8, h3, #48
-            uint64_t reconstructed = 0;
-            for (int k = 0; k < 4; ++k) {
-                uint32_t insn = 0;
-                std::memcpy(&insn, res.trampoline_code.data() + k * 4, 4);
-                ARK_CHECK((insn & 0x1Fu) == 8u); // Rd == X8
-                uint64_t imm16 = (insn >> 5) & 0xFFFFu;
-                reconstructed |= (imm16 << (k * 16));
-            }
-            ARK_CHECK(reconstructed == kSimulatedBase + 0x198B000ull);
-        }
+    const uint8_t* ptr = text->vaddr_to_ptr(*eligible_rva);
+    ARK_CHECK(ptr != nullptr);
+    auto res = Arm64TrampolineBuilder::build(kSimulatedBase + *eligible_rva, ptr, 0x0000007B00000000ull);
+    ARK_CHECK(res.ok && res.relocated_count == 1);
+    ARK_CHECK(res.trampoline_code.size() >= 32 &&
+              res.trampoline_code.size() <= Arm64TrampolineBuilder::kMaxTrampolineBytes);
+    uint64_t ret_target = 0;
+    std::memcpy(&ret_target, res.trampoline_code.data() + res.trampoline_code.size() - 8, 8);
+    ARK_CHECK(ret_target == kSimulatedBase + *eligible_rva + 16);
+    uint64_t reconstructed = 0;
+    for (int k = 0; k < 4; ++k) {
+        uint32_t insn = 0;
+        std::memcpy(&insn, res.trampoline_code.data() + k * 4, 4);
+        ARK_CHECK((insn & 0x1Fu) == 8u); // Rd == X8
+        reconstructed |= (static_cast<uint64_t>((insn >> 5) & 0xFFFFu) << (k * 16));
     }
+    ARK_CHECK(reconstructed == kSimulatedBase + 0x198B000ull);
 }
 
 // -----------------------------------------------------------------------------
@@ -1143,13 +1127,6 @@ void test_director_tick_service_and_real_binary_vtable() {
 // -----------------------------------------------------------------------------
 // Test 39 (M1.4): C-ABI v0.2 ArkHostAPI Thunks & Real SongDatabase Signature
 // -----------------------------------------------------------------------------
-struct MockStorageProvider final : public ark::core::IStorageProvider {
-    std::string mods_root_dir() const override { return "/tmp/ark_mods"; }
-    std::string logs_dir() const override { return "/tmp/ark_logs"; }
-    std::string cache_dir() const override { return "/tmp/ark_cache"; }
-    bool file_exists(std::string_view) const override { return false; }
-};
-
 void test_c_abi_v0_2_host_api_and_song_db_signature() {
     using namespace ark::bindings;
     using namespace ark::core;
@@ -1158,7 +1135,7 @@ void test_c_abi_v0_2_host_api_and_song_db_signature() {
     auto img = std::make_unique<DummyBinaryImage>();
     auto hooks = std::make_unique<WritableVTableHookBackend>();
     auto logger = std::make_unique<ConsoleLogger>();
-    auto storage = std::make_unique<MockStorageProvider>();
+    auto storage = std::make_unique<MockStorage>();
 
     ArkLoader loader(std::move(img), std::move(hooks), std::move(logger), std::move(storage));
     TypedEventBus event_bus;

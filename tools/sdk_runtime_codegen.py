@@ -80,6 +80,9 @@ def lua_arg(arg: list) -> str:
         return f"lua_isnoneornil(L, {idx}) ? {default} : ({expr})" if defaults else expr
     if kind == "cstr":
         return f"luaL_optstring(L, {idx}, {default})" if defaults else f"luaL_checkstring(L, {idx})"
+    if kind == "strict_cstr":
+        fb = default if defaults else '""'
+        return f"(lua_type(L, {idx}) == LUA_TSTRING ? lua_tostring(L, {idx}) : {fb})"
     if kind == "string_view" and not defaults:
         return f"lua_bind::arg_sv(L, {idx})"
     if kind == "byte":
@@ -197,6 +200,40 @@ def _emit_kernel_decode_field(
             "}",
             "lua_pop(L, 1);",
         ]
+    if kind == "nonempty_lstring":
+        return [
+            f"lua_getfield(L, {tbl_expr}, {cpp_string(key)});",
+            "if (lua_type(L, -1) == LUA_TSTRING) {",
+            "    size_t l_ = 0;",
+            f"    if (const char* s_ = lua_tolstring(L, -1, &l_); s_ && l_ > 0) {dst}.assign(s_, l_);",
+            "}",
+            "lua_pop(L, 1);",
+        ]
+    if kind == "lstring_alias":
+        if not isinstance(key, list) or len(key) < 2:
+            raise ValueError(f"lstring_alias requires key list: {fspec!r}")
+        lines = _emit_kernel_decode_field(["lstring", key[0], member], dst_var, tbl_expr, arg_vars, fail_kind)
+        for alt in key[1:]:
+            sub = _emit_kernel_decode_field(["lstring", alt, member], dst_var, tbl_expr, arg_vars, fail_kind)
+            lines.extend([f"if ({dst}.empty()) {{", *(f"    {ln}" for ln in sub), "}"])
+        return lines
+    if kind == "string_pair_vec":
+        return [
+            f"lua_getfield(L, {tbl_expr}, {cpp_string(key)});",
+            "if (lua_istable(L, -1)) {",
+            "    lua_pushnil(L);",
+            "    while (lua_next(L, -2) != 0) {",
+            "        if (lua_type(L, -2) == LUA_TSTRING && lua_type(L, -1) == LUA_TSTRING) {",
+            "            size_t kl_ = 0, vl_ = 0;",
+            "            const char* ks_ = lua_tolstring(L, -2, &kl_);",
+            "            const char* vs_ = lua_tolstring(L, -1, &vl_);",
+            f"            if (ks_ && vs_) {dst}.emplace_back(std::string(ks_, kl_), std::string(vs_, vl_));",
+            "        }",
+            "        lua_pop(L, 1);",
+            "    }",
+            "}",
+            "lua_pop(L, 1);",
+        ]
     if kind == "string_alias":
         if not isinstance(key, list) or len(key) < 2:
             raise ValueError(f"string_alias requires key list: {fspec!r}")
@@ -220,27 +257,26 @@ def _emit_kernel_decode_field(
             f"if (lua_isboolean(L, -1)) {dst} = (lua_toboolean(L, -1) != 0);",
             "lua_pop(L, 1);",
         ]
-    if kind in ("i32", "int", "u32", "size"):
-        cpp_t = {"i32": "int32_t", "int": "int", "u32": "uint32_t", "size": "size_t"}[kind]
-        strict_int = len(fspec) > 3 and fspec[3] == "strict_int"
-        if kind == "size" and len(fspec) > 3 and type(fspec[3]) is int:
+    if kind in ("i32", "opt_i32", "int", "u32", "size", "pos_u32", "pos_size"):
+        cpp_t = {
+            "i32": "int32_t", "opt_i32": "int32_t", "int": "int",
+            "u32": "uint32_t", "pos_u32": "uint32_t", "size": "size_t", "pos_size": "size_t",
+        }[kind]
+        default = fspec[3] if len(fspec) > 3 else "cpp:keep"
+        if kind == "size" and type(default) is int:
+            # A size with a declared minimum clamps signed inputs before conversion.
             return [
                 f"lua_getfield(L, {tbl_expr}, {cpp_string(key)});",
-                f"if (lua_isinteger(L, -1)) {dst} = static_cast<size_t>(std::max<lua_Integer>({fspec[3]}, lua_tointeger(L, -1)));",
+                f"if (lua_isinteger(L, -1)) {dst} = static_cast<size_t>(std::max<lua_Integer>({default}, lua_tointeger(L, -1)));",
                 "lua_pop(L, 1);",
             ]
-        check = "lua_isinteger(L, -1)" if strict_int else "(lua_isinteger(L, -1) || lua_isnumber(L, -1))"
-        if len(fspec) > 3 and fspec[3] not in ("cpp:keep", "strict_int"):
-            return [
-                f"lua_getfield(L, {tbl_expr}, {cpp_string(key)});",
-                f"{dst} = {check} ? static_cast<{cpp_t}>(lua_tointeger(L, -1)) : static_cast<{cpp_t}>({cpp_literal(fspec[3])});",
-                "lua_pop(L, 1);",
-            ]
-        return [
-            f"lua_getfield(L, {tbl_expr}, {cpp_string(key)});",
-            f"if ({check}) {dst} = static_cast<{cpp_t}>(lua_tointeger(L, -1));",
-            "lua_pop(L, 1);",
-        ]
+        strict = ", true" if default == "strict_int" else ""
+        field = f"lua_bind::integer_field<{cpp_t}>(L, {tbl_expr}, {cpp_string(key)}{strict})"
+        if kind in ("pos_u32", "pos_size"):
+            return [f"if (auto v_ = {field}; v_ && *v_ > 0) {dst} = *v_;"]
+        if default in ("cpp:keep", "strict_int"):
+            return [f"if (auto v_ = {field}) {dst} = *v_;"]
+        return [f"{dst} = {field}.value_or({cpp_literal(default)});"]
     if kind == "float":
         if len(fspec) > 3 and fspec[3] != "cpp:keep":
             return [
@@ -251,15 +287,6 @@ def _emit_kernel_decode_field(
         return [
             f"lua_getfield(L, {tbl_expr}, {cpp_string(key)});",
             f"if (lua_isnumber(L, -1)) {dst} = static_cast<float>(lua_tonumber(L, -1));",
-            "lua_pop(L, 1);",
-        ]
-    if kind == "opt_i32":
-        return [
-            f"lua_getfield(L, {tbl_expr}, {cpp_string(key)});",
-            "if (lua_isnumber(L, -1)) {",
-            "    const auto iv_ = lua_tointeger(L, -1);",
-            f"    if (std::in_range<int32_t>(iv_)) {dst} = static_cast<int32_t>(iv_);",
-            "}",
             "lua_pop(L, 1);",
         ]
     if kind == "opt_float":
@@ -390,6 +417,12 @@ def _emit_kernel_arg(
             f"const char* {var}_ptr = luaL_optlstring(L, {idx}, {default}, &{var}_len);",
             f"const std::string_view {var}({var}_ptr ? {var}_ptr : \"\", {var}_len);",
         ], var
+    if kind == "opt_cstr_ref":
+        idx, ref_arg_num = params[0], params[1]
+        if type(idx) is not int or idx < 1 or type(ref_arg_num) is not int or not 1 <= ref_arg_num <= len(arg_vars):
+            raise ValueError(f"invalid opt_cstr_ref {arg!r}")
+        ref_var = arg_vars[ref_arg_num - 1]
+        return [f"const char* {var} = luaL_optstring(L, {idx}, {ref_var});"], var
     if kind == "opt_float_ref":
         idx, ref_arg_num = params[0], params[1]
         if type(idx) is not int or idx < 1 or type(ref_arg_num) is not int or not 1 <= ref_arg_num <= len(arg_vars):
@@ -578,6 +611,183 @@ def _emit_kernel_arg(
             sub_exprs.append(se)
         lines.append(f"const auto {var} = {fn_name}({', '.join(sub_exprs)});")
         return lines, var
+    if kind == "opt_nonneg_u64":
+        idx = params[0]
+        return [
+            f"const uint64_t {var} = (lua_gettop(L) >= {idx} && !lua_isnoneornil(L, {idx})) "
+            f"? static_cast<uint64_t>(std::max<lua_Integer>(0, luaL_checkinteger(L, {idx}))) : 0u;",
+        ], var
+    if kind == "lua_json":
+        idx = params[0]
+        return [
+            f"core::json::JsonVal {var} = (lua_gettop(L) >= {idx} && !lua_isnoneornil(L, {idx})) "
+            f"? lua_bind::lua_to_json(L, {idx}) : core::json::JsonVal{{core::json::JsonObject{{}}}};",
+        ], var
+    if kind == "lua_cb":
+        idx, spec = params[0], params[1]
+        if type(idx) is not int or idx < 1 or not isinstance(spec, dict):
+            raise ValueError(f"invalid lua_cb arg {arg!r}")
+        optional = bool(spec.get("optional", False))
+        owner_mode = spec.get("owner", "owner")
+        err_label = cpp_string(spec["error_label"])
+        notify = bool(spec.get("notify_error", True))
+        cb_params = spec.get("params", [])
+        extra_pushes = spec.get("extra_pushes", [])
+        ret_spec = spec.get("ret")
+
+        extra_param_names = {ep[1] for ep in extra_pushes if ep[0] == "param"}
+        sig_params: list[str] = []
+        push_stmts: list[str] = []
+        pre_stmts: list[str] = []
+        nargs = 0
+        for cp in cb_params:
+            p_type, p_name = cp[0], cp[1]
+            p_push = cp[2] if len(cp) > 2 else None
+            if p_push is None and p_name not in extra_param_names:
+                sig_params.append(p_type)
+            else:
+                sig_params.append(f"{p_type} {p_name}")
+            if p_push is None:
+                continue
+            nargs += 1
+            if p_push == "integer":
+                push_stmts.append(f"lua_pushinteger(vm_, static_cast<lua_Integer>({p_name}));")
+            elif p_push == "number":
+                push_stmts.append(f"lua_pushnumber(vm_, static_cast<lua_Number>({p_name}));")
+            elif p_push == "bool":
+                push_stmts.append(f"lua_pushboolean(vm_, {p_name} ? 1 : 0);")
+            elif p_push == "string":
+                push_stmts.append(f"lua_pushlstring(vm_, {p_name}.data(), {p_name}.size());")
+            elif p_push == "cstr":
+                push_stmts.append(f"lua_pushstring(vm_, {p_name});")
+            elif isinstance(p_push, list) and p_push[0] == "encoder":
+                push_stmts.append(f"{p_push[1]}(vm_, {p_name});")
+            elif isinstance(p_push, list) and p_push[0] == "array_encoder":
+                push_stmts.extend([
+                    f"lua_createtable(vm_, static_cast<int>({p_name}.size()), 0);",
+                    f"for (size_t ci_ = 0; ci_ < {p_name}.size(); ++ci_) {{",
+                    f"    {p_push[1]}(vm_, {p_name}[ci_]);",
+                    "    lua_rawseti(vm_, -2, static_cast<lua_Integer>(ci_ + 1));",
+                    "}",
+                ])
+            elif isinstance(p_push, list) and p_push[0] == "fields":
+                nargs -= 1
+                for fkind, fmem in p_push[1]:
+                    nargs += 1
+                    fexpr = f"{p_name}.{fmem}"
+                    if fkind == "integer":
+                        push_stmts.append(f"lua_pushinteger(vm_, static_cast<lua_Integer>({fexpr}));")
+                    elif fkind == "number":
+                        push_stmts.append(f"lua_pushnumber(vm_, static_cast<lua_Number>({fexpr}));")
+                    elif fkind == "bool":
+                        push_stmts.append(f"lua_pushboolean(vm_, {fexpr} ? 1 : 0);")
+                    elif fkind == "string":
+                        push_stmts.append(f"lua_pushlstring(vm_, {fexpr}.data(), {fexpr}.size());")
+                    else:
+                        raise ValueError(f"unsupported lua_cb fields kind {fkind!r}")
+            elif isinstance(p_push, list) and p_push[0] == "record":
+                rec_lines = push_record(p_push[1], p_name)
+                push_stmts.extend(ln.replace("(L,", "(vm_,") for ln in rec_lines)
+            elif isinstance(p_push, list) and p_push[0] == "wrap_node":
+                w_var = f"{p_name}_h_"
+                pre_stmts.append(
+                    f"const ArkNodeHandle {w_var} = ({p_name} && host->service<{p_push[1]}>()) "
+                    f"? host->service<{p_push[1]}>()->wrap_borrowed_node({p_name}, nullptr) : 0;"
+                )
+                push_stmts.append(f"lua_pushinteger(vm_, static_cast<lua_Integer>({w_var}));")
+            else:
+                raise ValueError(f"unsupported lua_cb push spec {p_push!r}")
+
+        captures = ["host", f"{var}_ref", f"{var}_owner"]
+        for ep in extra_pushes:
+            if ep[0] == "capture_arg":
+                c_arg = arg_vars[ep[1] - 1]
+                captures.append(c_arg)
+                nargs += 1
+                if ep[2] == "integer":
+                    push_stmts.append(f"lua_pushinteger(vm_, static_cast<lua_Integer>({c_arg}));")
+                else:
+                    raise ValueError(f"unsupported capture_arg push {ep!r}")
+            elif ep[0] == "param":
+                p_name, p_kind = ep[1], ep[2]
+                nargs += 1
+                if p_kind == "integer":
+                    push_stmts.append(f"lua_pushinteger(vm_, static_cast<lua_Integer>({p_name}));")
+                else:
+                    raise ValueError(f"unsupported param push {ep!r}")
+            else:
+                raise ValueError(f"unsupported extra_push {ep!r}")
+
+        notify_arg = "" if notify else ", false"
+        owner_expr = (
+            "lua_bind::caller_mod_id(L)"
+            if owner_mode == "mod_id"
+            else 'lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L)'
+        )
+        push_lambda = (
+            "[&](lua_State* vm_) { " + " ".join(push_stmts) + " }"
+            if push_stmts
+            else "[](lua_State*) {}"
+        )
+        if ret_spec:
+            rkind = ret_spec["kind"]
+            if rkind == "bool_default_true":
+                ret_cpp, init_ret = "bool", "bool out_ = true;"
+                read_ret = "[&](lua_State* vm_) { out_ = lua_isnil(vm_, -1) ? true : (lua_toboolean(vm_, -1) != 0); }"
+            elif rkind == "bool_default_false":
+                ret_cpp, init_ret = "bool", "bool out_ = false;"
+                read_ret = "[&](lua_State* vm_) { out_ = (lua_toboolean(vm_, -1) != 0); }"
+            elif rkind == "bool_not_false":
+                ret_cpp, init_ret = "bool", "bool out_ = true;"
+                read_ret = "[&](lua_State* vm_) { if (lua_isboolean(vm_, -1) && lua_toboolean(vm_, -1) == 0) out_ = false; }"
+            elif rkind == "opt_nonempty_string":
+                ret_cpp, init_ret = "std::optional<std::string>", "std::optional<std::string> out_;"
+                read_ret = (
+                    "[&](lua_State* vm_) { if (lua_isstring(vm_, -1)) { size_t n_ = 0; "
+                    "if (const char* s_ = lua_tolstring(vm_, -1, &n_); s_ && n_ > 0) out_.emplace(s_, n_); } }"
+                )
+            else:
+                raise ValueError(f"unsupported lua_cb ret kind {rkind!r}")
+            lambda_body = [
+                *pre_stmts,
+                init_ret,
+                f"lua_bind::invoke_lua_callback_ret(host, {var}_ref, {var}_owner, {err_label}, {nargs}, 1, "
+                f"{push_lambda}, {read_ret}{notify_arg});",
+                "return out_;",
+            ]
+            ret_arrow = f" -> {ret_cpp}"
+        else:
+            ret_cpp = "void"
+            lambda_body = [
+                *pre_stmts,
+                f"lua_bind::invoke_lua_callback(host, {var}_ref, {var}_owner, {err_label}, {nargs}, "
+                f"{push_lambda}{notify_arg});",
+            ]
+            ret_arrow = ""
+
+        sig_str = ", ".join(sig_params)
+        cap_str = ", ".join(captures)
+        if optional:
+            fn_type = spec.get("cpp_type") or f"std::function<{ret_cpp}({', '.join(cp[0] for cp in cb_params)})>"
+            lines = [
+                f"{fn_type} {var};",
+                f"if (lua_gettop(L) >= {idx} && lua_isfunction(L, {idx})) {{",
+                f"    auto {var}_ref = lua_bind::retain_lua_ref(L, host, {idx});",
+                f"    const std::string {var}_owner = {owner_expr};",
+                f"    {var} = [{cap_str}]({sig_str}){ret_arrow} {{",
+                *(f"        {ln}" for ln in lambda_body),
+                "    };",
+                "}",
+            ]
+        else:
+            lines = [
+                f"auto {var}_ref = lua_bind::retain_lua_ref(L, host, {idx});",
+                f"const std::string {var}_owner = {owner_expr};",
+                f"auto {var} = [{cap_str}]({sig_str}){ret_arrow} {{",
+                *(f"    {ln}" for ln in lambda_body),
+                "};",
+            ]
+        return lines, f"std::move({var})"
     if kind == "table_field":
         idx, key, ftype, default = params[0], params[1], params[2], params[3]
         if ftype == "bool":
@@ -694,6 +904,41 @@ def _push_kernel_field(fspec: list, value: str, depth: int = 0) -> list[str]:
         if not CPP_NAME.fullmatch(method):
             raise ValueError(f"invalid method_number {method!r}")
         return [f"lua_pushnumber(L, static_cast<lua_Number>({value}.{method}()));", f"lua_setfield(L, -2, {key_lit});"]
+    if kind == "nonempty_string_pair_map":
+        expr = _kernel_field_expr(value, fspec[2])
+        return [
+            f"if (!{expr}.empty()) {{",
+            f"    lua_createtable(L, 0, static_cast<int>({expr}.size()));",
+            f"    for (const auto& [mk_, mv_] : {expr}) {{ lua_pushlstring(L, mv_.data(), mv_.size()); lua_setfield(L, -2, mk_.c_str()); }}",
+            f"    lua_setfield(L, -2, {key_lit});",
+            "}",
+        ]
+    if kind == "service_bool":
+        method = fspec[2]
+        if not CPP_NAME.fullmatch(method):
+            raise ValueError(f"invalid service_bool {method!r}")
+        return [f"lua_pushboolean(L, (service && service->{method}()) ? 1 : 0);", f"lua_setfield(L, -2, {key_lit});"]
+    if kind == "service_size":
+        method = fspec[2]
+        if not CPP_NAME.fullmatch(method):
+            raise ValueError(f"invalid service_size {method!r}")
+        return [f"lua_pushinteger(L, static_cast<lua_Integer>(service ? service->{method}().size() : 0));", f"lua_setfield(L, -2, {key_lit});"]
+    if kind == "service_string_array":
+        method = fspec[2]
+        if not CPP_NAME.fullmatch(method):
+            raise ValueError(f"invalid service_string_array {method!r}")
+        idx = f"ssa_{depth}"
+        return [
+            "{",
+            f"    const auto arr_ = service ? service->{method}() : decltype(service->{method}()){{}};",
+            "    lua_createtable(L, static_cast<int>(arr_.size()), 0);",
+            f"    for (size_t {idx} = 0; {idx} < arr_.size(); ++{idx}) {{",
+            f"        lua_pushlstring(L, arr_[{idx}].data(), arr_[{idx}].size());",
+            f"        lua_rawseti(L, -2, static_cast<lua_Integer>({idx} + 1));",
+            "    }",
+            f"    lua_setfield(L, -2, {key_lit});",
+            "}",
+        ]
     if kind == "inline_array":
         member, sub_fields = fspec[2], fspec[3]
         expr = _kernel_field_expr(value, member)
@@ -710,9 +955,17 @@ def _push_kernel_field(fspec: list, value: str, depth: int = 0) -> list[str]:
 
 
 def push_record(fields: list, value: str, depth: int = 0) -> list[str]:
-    lines = [f"lua_createtable(L, 0, {len(fields)});"]
+    start = 0
+    if fields and isinstance(fields[0], list) and fields[0][0] == "extend_encoder":
+        enc_fn, member = fields[0][1], fields[0][2]
+        if not CPP_NAME.fullmatch(enc_fn):
+            raise ValueError(f"invalid extend_encoder {enc_fn!r}")
+        lines = [f"{enc_fn}(L, {_kernel_field_expr(value, member)});"]
+        start = 1
+    else:
+        lines = [f"lua_createtable(L, 0, {len(fields)});"]
     names: set[str] = set()
-    for fspec in fields:
+    for fspec in fields[start:]:
         if not isinstance(fspec, list) or len(fspec) < 3:
             raise ValueError(f"invalid record field {fspec!r}")
         key = fspec[1]
@@ -770,6 +1023,37 @@ def _push_literal_record(fields: list) -> list[str]:
     return lines
 
 
+def _tuple_field_kind_and_name(field: object) -> tuple[str, str]:
+    if isinstance(field, str):
+        return "number", field
+    if isinstance(field, list) and len(field) == 2 and isinstance(field[0], str) and isinstance(field[1], str):
+        return field[0], field[1]
+    raise ValueError(f"invalid tuple field {field!r}")
+
+
+def _push_tuple_value(fkind: str, expr: str, idx: int) -> list[str]:
+    if fkind == "string_array":
+        iv = f"ti_{idx}"
+        return [
+            f"lua_createtable(L, static_cast<int>({expr}.size()), 0);",
+            f"for (size_t {iv} = 0; {iv} < {expr}.size(); ++{iv}) {{",
+            f"    lua_pushlstring(L, {expr}[{iv}].data(), {expr}[{iv}].size());",
+            f"    lua_rawseti(L, -2, static_cast<lua_Integer>({iv} + 1));",
+            "}",
+        ]
+    return [push_result(fkind, expr)[0]]
+
+
+def _push_tuple_default(fkind: str, default: object) -> str:
+    if fkind == "string_array":
+        return "lua_newtable(L);"
+    if default is None:
+        return "lua_pushnil(L);"
+    if fkind in ("string", "c_string", "cstr"):
+        return f"lua_pushliteral(L, {cpp_string(str(default))});"
+    return push_result(fkind, cpp_literal(default))[0]
+
+
 def lua_missing(binding: dict, kind: str, fields: list, call: str, args_available: bool) -> list[str]:
     if missing_err := binding.get("missing_error"):
         return ["lua_pushboolean(L, false);", f"lua_pushstring(L, {cpp_string(missing_err)});", "return 2;"]
@@ -778,10 +1062,28 @@ def lua_missing(binding: dict, kind: str, fields: list, call: str, args_availabl
     if missing_fields := binding.get("missing_record_fields"):
         return [*_push_literal_record(missing_fields), "return 1;"]
     missing = binding.get("missing")
+    if kind == "int_error":
+        if not isinstance(missing, str):
+            raise ValueError("int_error requires a missing service message")
+        return ["lua_pushinteger(L, 0);", f"lua_pushliteral(L, {cpp_string(missing)});", "return 2;"]
+    if kind == "ok_fields_or_err":
+        if not isinstance(missing, str):
+            raise ValueError("ok_fields_or_err requires a missing service message")
+        return ["lua_pushboolean(L, false);", f"lua_pushliteral(L, {cpp_string(missing)});", "return 2;"]
     if kind in ("nil_error", "nil_error_ref"):
         if not isinstance(missing, str):
             raise ValueError("nil_error requires a missing service message")
         return ["lua_pushnil(L);", f"lua_pushstring(L, {cpp_string(missing)});", "return 2;"]
+    if kind == "cond_tuple" and not isinstance(missing, list):
+        return ["lua_pushnil(L);", "return 1;"]
+    if kind == "optional_tuple" and isinstance(missing, list):
+        if len(missing) != len(fields):
+            raise ValueError("optional_tuple defaults must match the field count")
+        out_d = []
+        for f, d in zip(fields, missing):
+            fk, _ = _tuple_field_kind_and_name(f)
+            out_d.append(_push_tuple_default(fk, d))
+        return [*out_d, f"return {len(fields)};"]
     if kind.startswith("optional_") or (kind == "cstr" and missing is None) or (kind == "encoder" and missing == "nil"):
         slot = binding.get("missing_arg")
         if slot is not None:
@@ -791,11 +1093,15 @@ def lua_missing(binding: dict, kind: str, fields: list, call: str, args_availabl
         if "missing_value" in binding:
             return push_result(kind.removeprefix("optional_"), cpp_literal(binding["missing_value"]))
         return ["lua_pushnil(L);", "return 1;"]
-    if kind == "tuple":
+    if kind in ("tuple", "cond_tuple"):
         defaults = missing or []
         if len(defaults) != len(fields):
             raise ValueError("tuple defaults must match the field count")
-        return [*[push_result("number", cpp_literal(default))[0] for default in defaults], f"return {len(fields)};"]
+        out_d = []
+        for f, d in zip(fields, defaults):
+            fk, _ = _tuple_field_kind_and_name(f)
+            out_d.append(_push_tuple_default(fk, d))
+        return [*out_d, f"return {len(fields)};"]
     if kind in ("record", "custom", "encoder") and missing == "default":
         if not args_available:
             raise ValueError("default record requires its arguments before the service guard")
@@ -835,6 +1141,30 @@ def lua_result(binding: dict, kind: str, fields: list, call: str) -> list[str]:
         return push_result(out_kind, f"{conv_fn}({call})")
     if kind == "success":
         return [f"{call};", "lua_pushboolean(L, true);", "return 1;"]
+    if kind == "int_error":
+        return [
+            f"const auto value = {call};",
+            "lua_pushinteger(L, static_cast<lua_Integer>(value));",
+            "lua_pushstring(L, error.c_str());",
+            "return 2;",
+        ]
+    if kind == "ok_fields_or_err":
+        ok_field = binding.get("ok_field", "ok")
+        err_field = binding.get("err_field", "error")
+        ok_values = binding.get("ok_values", [])
+        out_l = [
+            f"const auto value = {call};",
+            f"lua_pushboolean(L, value.{ok_field} ? 1 : 0);",
+            f"if (!value.{ok_field}) {{",
+            f"    lua_pushlstring(L, value.{err_field}.data(), value.{err_field}.size());",
+            "    return 2;",
+            "}",
+        ]
+        for idx_v, ov in enumerate(ok_values):
+            fk, fn = _tuple_field_kind_and_name(ov)
+            out_l.extend(_push_tuple_value(fk, f"value.{fn}", idx_v))
+        out_l.append(f"return {1 + len(ok_values)};")
+        return out_l
     if kind in ("bool_error", "bool_error_ref"):
         encoding = binding.get("error_encoding", "string")
         if encoding not in ("string", "c_string"):
@@ -861,6 +1191,8 @@ def lua_result(binding: dict, kind: str, fields: list, call: str) -> list[str]:
             "    return 2;",
             "}",
         ]
+        if inner == "nonzero_u64":
+            return [*lines, "lua_pushinteger(L, static_cast<lua_Integer>(value));", "return 1;"]
         if inner == "record":
             return [*lines, *push_record(fields, "(*value)"), "return 1;"]
         if inner in ("custom", "encoder"):
@@ -887,26 +1219,37 @@ def lua_result(binding: dict, kind: str, fields: list, call: str) -> list[str]:
         lines.extend(["if (!value) {", *(f"    {line}" for line in missing), "}"])
         value = "(*value)"
         kind = kind.removeprefix("optional_")
+    if kind == "cond_tuple":
+        valid_field = binding["valid_field"]
+        missing = lua_missing(binding, kind, fields, call, False)
+        lines.extend([f"if (!value.{valid_field}) {{", *(f"    {line}" for line in missing), "}"])
+        for idx_f, field in enumerate(fields):
+            fk, fn = _tuple_field_kind_and_name(field)
+            lines.extend(_push_tuple_value(fk, f"value.{fn}", idx_f))
+        return [*lines, f"return {len(fields)};"]
     if kind == "tuple":
         member = "value->" if value == "(*value)" else "value."
-        lines.extend(push_result("number", member + field)[0] for field in fields)
+        for idx_f, field in enumerate(fields):
+            fk, fn = _tuple_field_kind_and_name(field)
+            lines.extend(_push_tuple_value(fk, member + fn, idx_f))
         return [*lines, f"return {len(fields)};"]
     if kind == "record":
         return [*lines, *push_record(fields, value), "return 1;"]
     if kind == "array":
         element = binding.get("element")
+        item = f"{value}[i]"
         if fields:
-            pushed = push_record(fields, "value[i]")
+            pushed = push_record(fields, item)
         elif "pusher" in binding or "encoder" in binding:
-            pushed = push_with(binding, "value[i]")
+            pushed = push_with(binding, item)
         elif element in SCALAR_RESULTS:
-            pushed = push_result(element, "value[i]")[:1]
+            pushed = push_result(element, item)[:1]
         else:
             raise ValueError("unsupported array element type")
         return [
             *lines,
-            "lua_createtable(L, static_cast<int>(value.size()), 0);",
-            "for (size_t i = 0; i < value.size(); ++i) {",
+            f"lua_createtable(L, static_cast<int>({value}.size()), 0);",
+            f"for (size_t i = 0; i < {value}.size(); ++i) {{",
             *(f"    {line}" for line in pushed),
             "    lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));",
             "}", "return 1;",
@@ -922,7 +1265,8 @@ def lua_wrapper(callback: str, binding: dict, lua_event_slots: dict[str, str] | 
         "fields", "element", "error_encoding", "pusher", "encoder", "missing_arg", "missing_value",
         "read_order", "host_event", "host_guard", "capability_guard", "flag_guard", "caller_guard",
         "missing_record_fields", "missing_error", "missing_nil_error", "fail_error", "convert_result", "nil_error_kind",
-        "error_after_args", "error_at",
+        "error_after_args", "error_at", "valid_field", "ok_field", "err_field", "ok_values",
+        "optional_scene_arg", "service_pred_guard",
     }
     if set(binding) - allowed:
         raise ValueError(f"unknown properties {sorted(set(binding) - allowed)}")
@@ -969,10 +1313,13 @@ def lua_wrapper(callback: str, binding: dict, lua_event_slots: dict[str, str] | 
     arguments = [f"arg{i}" for i in range(1, len(args) + 1)]
     kind = binding["result"]
     fields = binding.get("fields", [])
-    if kind.removeprefix("optional_") == "tuple" and (
-        not fields or not all(CPP_FIELD.fullmatch(field) for field in fields)
-    ):
-        raise ValueError("tuple results require valid field names")
+    if kind.removeprefix("optional_").removeprefix("cond_") == "tuple":
+        if not fields:
+            raise ValueError("tuple results require valid field names")
+        for field in fields:
+            _, fname = _tuple_field_kind_and_name(field)
+            if not CPP_FIELD.fullmatch(fname):
+                raise ValueError(f"invalid tuple field name {fname!r}")
     if kind.removeprefix("optional_") == "record" and not fields:
         raise ValueError("record results require fields")
 
@@ -997,7 +1344,7 @@ def lua_wrapper(callback: str, binding: dict, lua_event_slots: dict[str, str] | 
     call_args = list(call_exprs)
     if service and function:
         call_args.insert(0, "*service")
-    needs_error = kind in ("bool_error", "bool_error_ref", "bool_error_opt", "nil_error", "nil_error_ref")
+    needs_error = kind in ("bool_error", "bool_error_ref", "bool_error_opt", "nil_error", "nil_error_ref", "int_error")
     if needs_error:
         err_arg = "error" if kind in ("bool_error_ref", "nil_error_ref") else "&error"
         err_at = binding.get("error_at")
@@ -1007,7 +1354,7 @@ def lua_wrapper(callback: str, binding: dict, lua_event_slots: dict[str, str] | 
             call_args.append(err_arg)
     call = f"{receiver}{target}({', '.join(call_args)})"
 
-    early_host = host_guard or flag_guard or any(arg[0] == "host" for arg in args)
+    early_host = host_guard or flag_guard or cap_guard or any(arg[0] in ("host", "lua_cb") for arg in args)
     if early_host:
         lines.append("    auto* host = lua_bind::get_host(L);")
     if host_guard:
@@ -1018,6 +1365,9 @@ def lua_wrapper(callback: str, binding: dict, lua_event_slots: dict[str, str] | 
         ])
     for block in read_blocks[:before]:
         lines.extend(f"    {line}" for line in block)
+    for a in args[before:]:
+        if a[0] == "lua_cb" and not a[2].get("optional", False):
+            lines.append(f"    luaL_checktype(L, {a[1]}, LUA_TFUNCTION);")
     if guarded:
         if not early_host:
             lines.append("    auto* host = lua_bind::get_host(L);")
@@ -1026,9 +1376,35 @@ def lua_wrapper(callback: str, binding: dict, lua_event_slots: dict[str, str] | 
         guard_cond = "!service" if service else "!host"
         if flag_guard:
             guard_cond = f"!host || !host->flag({cpp_string(flag_guard)}) || {guard_cond}"
+        if opt_scene := binding.get("optional_scene_arg"):
+            guard_cond = f"{guard_cond} || (!lua_isnoneornil(L, {opt_scene}) && lua_bind::check_handle(L, {opt_scene}) != service->scene_handle())"
         lines.append(f"    if ({guard_cond}) {{")
         fallback = lua_missing(binding, kind, fields, call, before == len(args))
         lines.extend(f"        {line}" for line in fallback)
+        lines.append("    }")
+    if spg := binding.get("service_pred_guard"):
+        pred_fn, pred_args, pred_err, pred_style = spg[0], spg[1], spg[2], spg[3]
+        if not CPP_NAME.fullmatch(pred_fn):
+            raise ValueError(f"invalid service_pred_guard fn {pred_fn!r}")
+        p_exprs = []
+        for pa in pred_args:
+            if pa == "host":
+                p_exprs.append("host")
+            elif pa == "service":
+                p_exprs.append("service")
+            elif pa == "mod_id":
+                p_exprs.append("lua_bind::caller_mod_id(L)")
+            elif isinstance(pa, list):
+                p_exprs.append(lua_arg(pa))
+            else:
+                raise ValueError(f"invalid service_pred_guard arg {pa!r}")
+        lines.append(f"    if (!{pred_fn}({', '.join(p_exprs)})) {{")
+        if pred_style == "bool":
+            lines.extend(["        lua_pushboolean(L, false);", f"        lua_pushliteral(L, {cpp_string(pred_err)});", "        return 2;"])
+        elif pred_style == "zero":
+            lines.extend(["        lua_pushinteger(L, 0);", f"        lua_pushliteral(L, {cpp_string(pred_err)});", "        return 2;"])
+        else:
+            lines.extend(["        lua_pushnil(L);", f"        lua_pushliteral(L, {cpp_string(pred_err)});", "        return 2;"])
         lines.append("    }")
     if cap_guard:
         caps = cap_guard[0] if isinstance(cap_guard[0], list) else [cap_guard[0]]
@@ -1037,7 +1413,7 @@ def lua_wrapper(callback: str, binding: dict, lua_event_slots: dict[str, str] | 
             "bool" if kind in ("bool_error", "bool_error_ref", "bool_error_opt") else "nil"
         )
         cap_expr = " && ".join(f"!host->has_capability(lua_bind::caller_mod_id(L), {c})" for c in caps)
-        lines.append(f"    if ({cap_expr}) {{")
+        lines.append(f"    if (!host || ({cap_expr})) {{")
         if cap_msg is not None:
             if cap_style == "bool":
                 lines.extend(["        lua_pushboolean(L, false);", f"        lua_pushliteral(L, {cpp_string(cap_msg)});", "        return 2;"])

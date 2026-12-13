@@ -14,10 +14,10 @@ sources:
   - runtime/input_pipeline/input_pipeline_module.cpp
 public_depends:
   - gameplay
-  - isolation
   - touch
 depends:
   - chart_pipeline
+  - isolation
   - registry
 public_links:
   - ark_arcaea_bindings

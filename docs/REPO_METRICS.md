@@ -9,7 +9,7 @@
 | :--- | :---: | :--- |
 | Runtime single-source targets | **36** (6 infra, 27 kernel, 0 in-process ext, 3 composition) | `runtime/**/module.yaml` |
 | Runtime kernel modules | **27** (0 in-process extensions) | `runtime/**/module.yaml` |
-| Declared narrow service ports | **27** | `runtime/**/module.yaml` |
+| Declared narrow service ports | **29** | `runtime/**/module.yaml` |
 | Standalone C-ABI first-party extensions | **8** | `extensions/*/mod.json` |
 | SDK IDL domains | **29** | `sdk/idl/manifest.yaml` |
 | Converged C-ABI version | **v2.2** (`ArkHostAPI`: **18** bootstrap methods) | `sdk/idl/manifest.yaml` / `sdk/c_api/abi_v2.0.lock.json` |
@@ -28,7 +28,7 @@
 | `android-arm64-831159a0` | `7.3.1` | 219 | 169 | 364 | 5 |
 | `android-arm64-bddf7389` | `7.3.1c` | 220 | 169 | 364 | 6 |
 | `ios-arm64-c2e0da47` | `6.15.0` | 203 | 169 | 355 | 4 |
-| `ios-arm64-e0598f23` | `7.3.1` | 219 | 169 | 364 | 5 |
+| `ios-arm64-e0598f23` | `7.3.1` | 260 | 169 | 364 | 5 |
 
 ## Vendored Third-Party Libraries (`third_party/SBOM.json`)
 
@@ -41,7 +41,7 @@
 
 ## Verification & Test Coverage
 
-- **Per-test CTest registrations**: **207** across **22** suites
+- **Per-test CTest registrations**: **240** across **22** suites
 - **Python tooling tests (`tools/test_tools_suite.py`)**: **33**
 - **libFuzzer untrusted-input targets**: **7** (`fuzz_aff, fuzz_amod_zip, fuzz_binding_profile, fuzz_ipc_jsonrpc, fuzz_json, fuzz_manifest, fuzz_wasm_module`)
 
@@ -49,26 +49,26 @@
 | :--- | :---: |
 | `UxLayoutSettings` | 5 |
 | `api_extensions` | 10 |
-| `audio_catalog` | 8 |
+| `audio_catalog` | 14 |
 | `backup_restore` | 8 |
-| `binding_profiles` | 14 |
+| `binding_profiles` | 16 |
 | `configuration` | 5 |
 | `core_hooks` | 15 |
-| `extensions` | 8 |
-| `gameplay_charts` | 8 |
+| `extensions` | 10 |
+| `gameplay_charts` | 12 |
 | `hook_contracts` | 3 |
-| `mod_isolation` | 17 |
-| `mods_sandbox` | 26 |
+| `mod_isolation` | 21 |
+| `mods_sandbox` | 31 |
 | `ops_extensions` | 5 |
-| `package_trust` | 7 |
-| `runtime_contracts` | 21 |
-| `sdk_audit` | 4 |
-| `sdk_contracts` | 9 |
-| `ui_ipc` | 14 |
+| `package_trust` | 9 |
+| `runtime_contracts` | 24 |
+| `sdk_audit` | 8 |
+| `sdk_contracts` | 10 |
+| `ui_ipc` | 13 |
 | `wasm_host` | 4 |
 | `wp210` | 5 |
 | `wp220` | 4 |
-| `wp230` | 7 |
+| `wp230` | 8 |
 
 ## Formal JSON Schemas (`schemas/`)
 

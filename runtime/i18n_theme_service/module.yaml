@@ -13,11 +13,12 @@ sources:
   - runtime/i18n_theme_service/i18n_theme_service.cpp
   - runtime/i18n_theme_service/i18n_theme_module.cpp
 public_depends:
-  - audio
   - ui_bridge
-  - vfs
 depends:
+  - audio
+  - gameplay
   - song_select
+  - vfs
 public_links:
   - ark_arcaea_bindings
 required_binding_keys:

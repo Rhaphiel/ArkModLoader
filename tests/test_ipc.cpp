@@ -517,26 +517,8 @@ void test_ipc_jsonrpc_v1_repl_and_lua_dap() {
 }
 
 // -----------------------------------------------------------------------------
-// M9.10: IPC Session Pairing Authentication, 0600 Token File & Dev-Scope Isolation
+// IPC Session Pairing Authentication, 0600 Token File & Dev-Scope Isolation
 // -----------------------------------------------------------------------------
-namespace {
-
-class IpcTempStorage final : public ark::core::IStorageProvider {
-public:
-    explicit IpcTempStorage(std::filesystem::path root) : root_(std::move(root)) {}
-    std::string mods_root_dir() const override { return (root_ / "mods").generic_string(); }
-    std::string cache_dir() const override { return (root_ / "cache").generic_string(); }
-    std::string logs_dir() const override { return (root_ / "logs").generic_string(); }
-    bool file_exists(std::string_view p) const override {
-        return std::filesystem::exists(std::filesystem::path(p));
-    }
-
-private:
-    std::filesystem::path root_;
-};
-
-} // namespace
-
 void test_ipc_session_pairing_auth_and_dev_scope() {
     using namespace ark::core;
     using namespace ark::runtime;
@@ -556,7 +538,7 @@ void test_ipc_session_pairing_auth_and_dev_scope() {
     cfg.image = std::make_unique<DummyBinaryImage>();
     cfg.hook_backend = std::make_unique<NullHookBackend>();
     cfg.logger = std::make_unique<ConsoleLogger>();
-    cfg.storage = std::make_unique<IpcTempStorage>(tmp);
+    cfg.storage = std::make_unique<TempDirectoryStorage>(tmp, true);
     cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
         return std::make_unique<MockNodeOps>();
     };

@@ -323,11 +323,19 @@ bool SceneLifecycleService::install_scene_vtable(std::string scene_name,
     state_->bridge.store(&bridge_, std::memory_order_release);
     state_->tweens.store(&tweens_, std::memory_order_release);
     // Pre-populate fallback function pointers BEFORE patching VTable slots to eliminate
-    // any concurrent call race window where a detour observes a missing vptr_map entry.
-    void* orig_init_ptr = vtable_base[cn.init_slot];
-    void* orig_enter_ptr = vtable_base[cn.on_enter_slot];
-    void* orig_exit_ptr = vtable_base[cn.on_exit_slot];
-    void* orig_cleanup_ptr = vtable_base[cn.cleanup_slot];
+    // any concurrent call race window where a detour observes a missing vptr_map entry
+    // (reading pristine targets via read_relro_pointer when backed by an AOT vtable bridge).
+    auto read_slot_fn = [&](size_t slot_idx) -> void* {
+        const uintptr_t va = reinterpret_cast<uintptr_t>(&vtable_base[slot_idx]);
+        if (auto pristine = resolver_.image().read_relro_pointer(va)) {
+            return reinterpret_cast<void*>(*pristine);
+        }
+        return vtable_base[slot_idx];
+    };
+    void* orig_init_ptr = read_slot_fn(cn.init_slot);
+    void* orig_enter_ptr = read_slot_fn(cn.on_enter_slot);
+    void* orig_exit_ptr = read_slot_fn(cn.on_exit_slot);
+    void* orig_cleanup_ptr = read_slot_fn(cn.cleanup_slot);
     {
         std::lock_guard lock(st.mutex);
         if (st.vptr_map.count(vtable_base) > 0) return true;

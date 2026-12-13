@@ -30,14 +30,29 @@ from typing import Any, Dict, List, Optional, Tuple
 
 if __package__:
     from . import aot_bridge_emitter as emitter
+    from .ios_branding import (
+        apply_ios_app_icon,
+        apply_ios_app_label,
+        build_ios_icon_files,
+        patch_infoplist_strings,
+    )
+    from .macho_vtable_scanner import discover_macho_vtable_targets
 else:
     import aot_bridge_emitter as emitter
+    from ios_branding import (
+        apply_ios_app_icon,
+        apply_ios_app_label,
+        build_ios_icon_files,
+        patch_infoplist_strings,
+    )
+    from macho_vtable_scanner import discover_macho_vtable_targets
 
 ARM64_PAGE_SIZE = emitter.ARM64_PAGE_SIZE
 StaticBridgePlan = emitter.StaticBridgePlan
 StaticGateSpec = emitter.StaticGateSpec
 StaticImmSpec = emitter.StaticImmSpec
 StaticInlineSpec = emitter.StaticInlineSpec
+StaticVTableSpec = emitter.StaticVTableSpec
 load_static_bridge_plan_from_profile = emitter.load_static_bridge_plan_from_profile
 load_static_bridge_plan_from_profile_dict = emitter.load_static_bridge_plan_from_profile_dict
 relocate_arm64_insn = emitter.relocate_arm64_insn
@@ -152,6 +167,7 @@ class StaticBridgeInfo:
     inline_count: int = 0
     gate_count: int = 0
     imm_count: int = 0
+    vtable_count: int = 0
     text_vmaddr: int = 0
     text_vmsize: int = 0
     data_vmaddr: int = 0
@@ -320,12 +336,14 @@ def inspect_macho(data: bytes) -> MachOInfo:
     if ARK_DATA_SEGNAME in info.segments and ARK_TEXT_SEGNAME in info.segments:
         t_vm, t_vmsz, _t_fo, _t_fsz = info.segments[ARK_TEXT_SEGNAME]
         d_vm, d_vmsz, d_fo, d_fsz = info.segments[ARK_DATA_SEGNAME]
-        header = emitter.read_bridge_header(data[d_fo : d_fo + d_fsz])
+        bridge_blob = data[d_fo : d_fo + d_fsz]
+        header = emitter.read_bridge_header(bridge_blob)
         if header is not None:
             version, in_cnt, g_cnt, im_cnt, identity = header
+            vt_cnt = emitter.read_bridge_vtable_count(bridge_blob)
             info.static_bridge = StaticBridgeInfo(
                 present=True, version=version, inline_count=in_cnt, gate_count=g_cnt,
-                imm_count=im_cnt, text_vmaddr=t_vm, text_vmsize=t_vmsz,
+                imm_count=im_cnt, vtable_count=vt_cnt, text_vmaddr=t_vm, text_vmsize=t_vmsz,
                 data_vmaddr=d_vm, data_vmsize=d_vmsz, target_uuid=identity.hex(),
             )
 
@@ -562,7 +580,7 @@ def inject_static_bridge_into_macho(
     if "__TEXT" not in info.segments or "__LINKEDIT" not in info.segments:
         raise ValueError("Mach-O missing required __TEXT or __LINKEDIT segment")
 
-    if not plan.inline_targets and not plan.gate_targets and not plan.imm_targets:
+    if not plan.inline_targets and not plan.gate_targets and not plan.imm_targets and not plan.vtable_targets:
         raise ValueError("StaticBridgePlan has no targets to instrument")
 
     text_vmaddr, _text_vmsize, text_fileoff, text_filesize = info.segments["__TEXT"]
@@ -635,6 +653,28 @@ def inject_static_bridge_into_macho(
     ark_data_fileoff = ark_text_fileoff + ark_text_seg_size
     for rva, branch in payload.branches.items():
         struct.pack_into("<I", buf, text_fileoff + rva, branch)
+
+    if payload.vtable_patches:
+        def _rva_to_fileoff(rva: int) -> int:
+            vm = text_vmaddr + rva
+            for segname, (s_vm, _s_vmsz, s_fo, s_fsz) in info.segments.items():
+                if segname in ("__PAGEZERO", "__LINKEDIT"):
+                    continue
+                if s_vm <= vm <= s_vm + s_fsz - 8:
+                    return s_fo + (vm - s_vm)
+            raise ValueError(f"VTable slot RVA 0x{rva:x} not mapped in any file-backed segment")
+
+        expected_orig_by_slot = {vp.slot_rva: text_vmaddr + vp.orig_fn_rva for vp in plan.vtable_targets}
+        for slot_rva, stub_vm in payload.vtable_patches.items():
+            fo = _rva_to_fileoff(slot_rva)
+            cur_val = struct.unpack_from("<Q", buf, fo)[0]
+            exp_val = expected_orig_by_slot[slot_rva]
+            if cur_val != exp_val:
+                raise ValueError(
+                    f"VTable slot mismatch at RVA 0x{slot_rva:x}: "
+                    f"expected 0x{exp_val:x}, found 0x{cur_val:x}"
+                )
+            struct.pack_into("<Q", buf, fo, stub_vm)
 
     # Shift __LINKEDIT and all load commands referencing file offsets inside __LINKEDIT
     delta = ark_text_seg_size + ark_data_seg_size
@@ -715,6 +755,7 @@ def inject_static_bridge_into_macho(
         verified.static_bridge.inline_count != len(plan.inline_targets)
         or verified.static_bridge.gate_count != len(plan.gate_targets)
         or verified.static_bridge.imm_count != len(plan.imm_targets)
+        or verified.static_bridge.vtable_count != len(plan.vtable_targets)
     ):
         raise RuntimeError("Internal verification failed: static bridge entry count mismatch")
     return out_bytes, verified.static_bridge
@@ -863,11 +904,27 @@ def inspect_ipa(ipa_path: Path) -> Dict[str, object]:
         has_sig_dir = any(name.startswith(f"{app_dir}/_CodeSignature/") for name in zf.namelist())
         has_sc_info = any(name.startswith(f"{app_dir}/SC_Info/") for name in zf.namelist())
 
+        icons_dict = plist.get("CFBundleIcons")
+        primary_icon = icons_dict.get("CFBundlePrimaryIcon") if isinstance(icons_dict, dict) else None
+        primary_icon_files = (
+            list(primary_icon.get("CFBundleIconFiles", []))
+            if isinstance(primary_icon, dict) and isinstance(primary_icon.get("CFBundleIconFiles"), list)
+            else []
+        )
+        primary_icon_name = (
+            str(primary_icon.get("CFBundleIconName", ""))
+            if isinstance(primary_icon, dict)
+            else str(plist.get("CFBundleIconName", ""))
+        )
+
         return {
             "ipa_path": str(ipa_path),
             "size_bytes": ipa_path.stat().st_size,
             "app_dir": app_dir,
             "bundle_id": str(plist.get("CFBundleIdentifier", "")),
+            "display_name": str(plist.get("CFBundleDisplayName") or plist.get("CFBundleName") or ""),
+            "primary_icon_name": primary_icon_name,
+            "primary_icon_files": primary_icon_files,
             "version": str(plist.get("CFBundleShortVersionString", "")),
             "build": str(plist.get("CFBundleVersion", "")),
             "executable": exec_name,
@@ -891,6 +948,7 @@ def inspect_ipa(ipa_path: Path) -> Dict[str, object]:
                 "inline_count": macho.static_bridge.inline_count,
                 "gate_count": macho.static_bridge.gate_count,
                 "imm_count": macho.static_bridge.imm_count,
+                "vtable_count": macho.static_bridge.vtable_count,
                 "text_vmaddr": macho.static_bridge.text_vmaddr,
                 "text_vmsize": macho.static_bridge.text_vmsize,
                 "data_vmaddr": macho.static_bridge.data_vmaddr,
@@ -908,6 +966,11 @@ def cmd_inspect_ipa(ipa_path: Path) -> int:
 
     print(f"IPA: {info['ipa_path']} ({info['size_bytes']:,} bytes)")
     print(f"  App Bundle         : {info['app_dir']} ({info['bundle_id']})")
+    if info.get("display_name"):
+        print(f"  Display Name       : {info['display_name']}")
+    icon_desc = info.get("primary_icon_name") or ", ".join(info.get("primary_icon_files") or [])
+    if icon_desc:
+        print(f"  Primary Icon       : {icon_desc}")
     print(f"  Version            : {info['version']} (build {info['build']})")
     print(f"  Main Executable    : {info['executable']} (UUID={info['uuid']})")
     print(f"  Encryption cryptid : {info['cryptid']} ({'DECRYPTED' if info['cryptid'] == 0 else 'ENCRYPTED - CANNOT PATCH'})")
@@ -925,6 +988,7 @@ def cmd_inspect_ipa(ipa_path: Path) -> int:
         print(
             f"  AOT Static Bridge  : v{sb['version']} ENABLED "
             f"(inline={sb['inline_count']}, gates={sb['gate_count']}, imm={sb['imm_count']}, "
+            f"vtable={sb.get('vtable_count', 0)}, "
             f"__ARK_TEXT={sb['text_vmsize']:,}B RX @ 0x{sb['text_vmaddr']:x}, "
             f"__ARK_DATA={sb['data_vmsize']:,}B RW @ 0x{sb['data_vmaddr']:x})"
         )
@@ -1048,6 +1112,8 @@ def cmd_patch_ipa(
     base_binary_path: Optional[Path] = None,
     profiles_dir: Optional[Path] = None,
     updater_config: Optional[bytes] = None,
+    app_label: str = "",
+    app_icon: Optional[Path] = None,
 ) -> int:
     if not ipa_path.is_file():
         print(f"[ERROR] Input IPA not found: {ipa_path}", file=sys.stderr)
@@ -1170,24 +1236,31 @@ def cmd_patch_ipa(
             # Optionally emit AOT Static Bridge (__ARK_TEXT RX + __ARK_DATA RW) for full W^X-safe feature parity
             if enable_static_bridge:
                 plan: Optional[StaticBridgePlan] = None
+                plan_profile_dict: Optional[Dict[str, Any]] = None
                 plan_label = ""
                 if resolved_profile is not None:
-                    plan = load_static_bridge_plan_from_profile(resolved_profile)
+                    plan_profile_dict = json.loads(resolved_profile.read_text(encoding="utf-8"))
+                    plan = load_static_bridge_plan_from_profile_dict(
+                        plan_profile_dict, label=resolved_profile.stem
+                    )
                     plan_label = resolved_profile.name
                 elif adapted_profile_dict is not None:
+                    plan_profile_dict = adapted_profile_dict
                     plan = load_static_bridge_plan_from_profile_dict(
                         adapted_profile_dict, label=adapted_profile_label
                     )
                     plan_label = f"{adapted_profile_label} (auto-adapted)"
 
                 if plan is not None:
-                    if plan.inline_targets or plan.gate_targets or plan.imm_targets:
+                    plan.vtable_targets = discover_macho_vtable_targets(patched_macho, plan_profile_dict)
+                    if plan.inline_targets or plan.gate_targets or plan.imm_targets or plan.vtable_targets:
                         before_len = len(patched_macho)
                         patched_macho, sb_info = inject_static_bridge_into_macho(patched_macho, plan)
                         print(
                             f"[BRIDGE] Emitted AOT static bridge from {plan_label} "
                             f"({before_len:,} -> {len(patched_macho):,} B): "
-                            f"inline={sb_info.inline_count}, gates={sb_info.gate_count}, imm={sb_info.imm_count}, "
+                            f"inline={sb_info.inline_count}, gates={sb_info.gate_count}, "
+                            f"imm={sb_info.imm_count}, vtable={sb_info.vtable_count}, "
                             f"__ARK_TEXT={sb_info.text_vmsize:,}B RX, __ARK_DATA={sb_info.data_vmsize:,}B RW"
                         )
                     else:
@@ -1224,9 +1297,42 @@ def cmd_patch_ipa(
                     plist_modified = True
             if ensure_ios_document_types(plist):
                 plist_modified = True
+            label_changed, orig_label = apply_ios_app_label(plist, app_label)
+            if label_changed:
+                plist_modified = True
+                print(f"[BRAND] Renamed iOS app display name: {orig_label or '<unset>'} -> {app_label.strip()}")
+            if app_icon is not None:
+                root_prefix = f"{app_dir}/"
+                existing_root_names = [
+                    name[len(root_prefix):]
+                    for name in zin.namelist()
+                    if name.startswith(root_prefix) and "/" not in name[len(root_prefix):]
+                ]
+                icon_entries = build_ios_icon_files(app_icon, existing_root_names)
+                for filename, png_bytes in icon_entries.items():
+                    inject_extra_bytes[f"{app_dir}/{filename}"] = png_bytes
+                if apply_ios_app_icon(plist):
+                    plist_modified = True
+                print(
+                    f"[BRAND] Replaced iOS primary AppIcon from {app_icon.name} "
+                    f"({len(icon_entries)} PNG files, detached Assets.car CFBundleIconName)"
+                )
             plist_bytes = plistlib.dumps(plist, fmt=plistlib.FMT_BINARY) if plist_modified else None
 
             nested_plist_overrides: Dict[str, bytes] = {}
+            if app_label.strip():
+                root_prefix = f"{app_dir}/"
+                for item in zin.infolist():
+                    fn = item.filename
+                    if not fn.startswith(root_prefix) or not fn.endswith(".lproj/InfoPlist.strings"):
+                        continue
+                    rel = fn[len(root_prefix):]
+                    if rel.count("/") != 1:
+                        continue
+                    patched_strings = patch_infoplist_strings(zin.read(fn), app_label)
+                    if patched_strings is not None:
+                        nested_plist_overrides[fn] = patched_strings
+                        print(f"[BRAND] Updated localized app label: {fn}")
             if renamed_bundle_id and orig_bundle_id and not strip_plugins:
                 orig_prefix = f"{orig_bundle_id}."
                 plugins_prefix = f"{app_dir}/PlugIns/"

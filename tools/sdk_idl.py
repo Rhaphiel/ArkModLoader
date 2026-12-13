@@ -1779,7 +1779,8 @@ def run_self_test() -> int:
             ["opt_i32", "ms", "ms"],
         ],
     }))
-    assert "out.owner_mod_id = owner_mod_id;" in k_dec and "std::in_range<int32_t>" in k_dec and "Color3u8" in k_dec
+    assert "out.owner_mod_id = owner_mod_id;" in k_dec and "Color3u8" in k_dec
+    assert "integer_field<int32_t>" in k_dec and "out.ms =" in k_dec
 
     w_cap = "\n".join(sdk_runtime_codegen.lua_wrapper("lua_demo_cap", {
         "service": "DemoService", "method": "run",

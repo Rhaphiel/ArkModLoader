@@ -9,8 +9,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <string>
 #include <new>
+#include <string>
 #include <vector>
 
 namespace ark::runtime {
@@ -25,159 +25,52 @@ using lua_bind::retain_lua_ref;
 inline void encode_platform_key_event(lua_State* L, const PlatformKeyEvent& value);
 inline SliderSpec decode_slider_spec_base(lua_State* L, int idx);
 
-static const char* key_action_name(int32_t action) noexcept {
+namespace {
+
+const char* key_action_name(int32_t action) noexcept {
     return (action == 1) ? "up" : ((action == 2) ? "repeat" : "down");
 }
 
-static void* resolve_touch_owner_scene(IUiBridgePort* ui, ArkNodeHandle h) {
+void* resolve_touch_owner_scene(IUiBridgePort* ui, ArkNodeHandle h) {
     return (ui && h != kInvalidNodeHandle && !ui->is_persistent_node(h)) ? ui->owner_scene_of(h) : nullptr;
 }
 
-int lua_ui_register_button(lua_State* L) {
-    auto* host = get_host(L);
-    const ArkNodeHandle h = check_handle(L, 1);
-    const bool modal_only = lua_toboolean(L, 2) != 0;
-    luaL_checktype(L, 3, LUA_TFUNCTION);
+template <typename ClickCb>
+uint64_t register_button_lua(ITouchRouterPort& tr, LuaScriptHost* host, const std::string& mod_id,
+                             ArkNodeHandle h, bool modal_only, ClickCb click_cb, ButtonPressCallback press_cb) {
     auto* ui = host ? host->service<IUiBridgePort>() : nullptr;
-    auto* tr = host ? host->service<ITouchRouterPort>() : nullptr;
-    if (!ui || !tr || h == kInvalidNodeHandle) { lua_pushinteger(L, 0); return 1; }
-    const std::string mod_id = caller_mod_id(L);
-    auto click_g = retain_lua_ref(L, host, 3);
-    ButtonPressCallback press_cb = nullptr;
-    if (lua_gettop(L) >= 4 && lua_isfunction(L, 4)) {
-        auto pg = retain_lua_ref(L, host, 4);
-        press_cb = [host, pg, mod_id](bool p) {
-            invoke_lua_callback(host, pg, mod_id, "Button press error", 1,
-                                [p](lua_State* st) { lua_pushboolean(st, p ? 1 : 0); });
-        };
-    }
+    if (!ui || h == kInvalidNodeHandle) return 0;
     DesignRect fb{};
     if (auto b = ui->get_design_bounds(h)) fb = {b->cx, b->cy, b->width, b->height};
-    const uint64_t bid = tr->register_button(
-        mod_id, resolve_touch_owner_scene(ui, h), h, fb, modal_only,
-        [host, click_g, mod_id]() { invoke_lua_callback(host, click_g, mod_id, "Button click error", 0, [](lua_State*) {}); },
-        std::move(press_cb));
-    lua_pushinteger(L, static_cast<lua_Integer>(bid));
-    return 1;
+    return tr.register_button(mod_id, resolve_touch_owner_scene(ui, h), h, fb, modal_only,
+                              std::move(click_cb), std::move(press_cb));
 }
 
-static uint64_t register_scroll_common(lua_State* L, ArkNodeHandle owner_h, ArkNodeHandle bounds_h,
-                                       DesignRect rect, bool modal_only, int fn_idx) {
-    auto* host = get_host(L);
+template <typename Cb>
+uint64_t register_scroll_area_lua(ITouchRouterPort& tr, LuaScriptHost* host, const std::string& mod_id,
+                                  ArkNodeHandle bh, bool modal_only, Cb cb) {
     auto* ui = host ? host->service<IUiBridgePort>() : nullptr;
-    auto* tr = host ? host->service<ITouchRouterPort>() : nullptr;
-    if (!ui || !tr) return 0;
-    const std::string mod_id = caller_mod_id(L);
-    auto g = retain_lua_ref(L, host, fn_idx);
-    return tr->register_scroll_area(mod_id, resolve_touch_owner_scene(ui, owner_h), bounds_h, rect, modal_only,
-        [host, g, mod_id](float dy) { invoke_lua_callback(host, g, mod_id, "Scroll callback error", 1, [dy](lua_State* st) { lua_pushnumber(st, dy); }); });
+    if (!ui || bh == kInvalidNodeHandle) return 0;
+    DesignRect fb{};
+    if (auto b = ui->get_design_bounds(bh)) fb = {b->cx, b->cy, b->width, b->height};
+    return tr.register_scroll_area(mod_id, resolve_touch_owner_scene(ui, bh), bh, fb, modal_only, std::move(cb));
 }
 
-int lua_ui_register_scroll_area(lua_State* L) {
-    auto* host = get_host(L);
-    const ArkNodeHandle bh = check_handle(L, 1);
-    const bool modal_only = lua_toboolean(L, 2) != 0;
-    luaL_checktype(L, 3, LUA_TFUNCTION);
+template <typename Cb>
+uint64_t register_scroll_rect_lua(ITouchRouterPort& tr, LuaScriptHost* host, const std::string& mod_id,
+                                  ArkNodeHandle oh, DesignRect rect, bool modal_only, Cb cb) {
     auto* ui = host ? host->service<IUiBridgePort>() : nullptr;
-    if (!ui || bh == kInvalidNodeHandle) { lua_pushinteger(L, 0); return 1; }
-    DesignRect fb{}; if (auto b = ui->get_design_bounds(bh)) fb = {b->cx, b->cy, b->width, b->height};
-    lua_pushinteger(L, static_cast<lua_Integer>(register_scroll_common(L, bh, bh, fb, modal_only, 3)));
-    return 1;
+    return ui ? tr.register_scroll_area(mod_id, resolve_touch_owner_scene(ui, oh), kInvalidNodeHandle, rect, modal_only, std::move(cb)) : 0;
 }
 
-int lua_ui_register_scroll_rect(lua_State* L) {
-    const ArkNodeHandle oh = check_handle(L, 1);
-    const DesignRect rect{static_cast<float>(luaL_checknumber(L, 2)), static_cast<float>(luaL_checknumber(L, 3)),
-                          static_cast<float>(luaL_checknumber(L, 4)), static_cast<float>(luaL_checknumber(L, 5))};
-    luaL_checktype(L, 7, LUA_TFUNCTION);
-    lua_pushinteger(L, static_cast<lua_Integer>(register_scroll_common(L, oh, kInvalidNodeHandle, rect, lua_toboolean(L, 6) != 0, 7)));
-    return 1;
-}
-
-int lua_ui_register_drag_rect(lua_State* L) {
-    auto* host = get_host(L);
-    const ArkNodeHandle oh = check_handle(L, 1);
-    const DesignRect rect{static_cast<float>(luaL_checknumber(L, 2)), static_cast<float>(luaL_checknumber(L, 3)),
-                          static_cast<float>(luaL_checknumber(L, 4)), static_cast<float>(luaL_checknumber(L, 5))};
-    luaL_checktype(L, 7, LUA_TFUNCTION);
+template <typename Cb>
+uint64_t register_drag_rect_lua(ITouchRouterPort& tr, LuaScriptHost* host, const std::string& mod_id,
+                                ArkNodeHandle oh, DesignRect rect, bool modal_only, Cb cb) {
     auto* ui = host ? host->service<IUiBridgePort>() : nullptr;
-    auto* tr = host ? host->service<ITouchRouterPort>() : nullptr;
-    if (!ui || !tr) { lua_pushinteger(L, 0); return 1; }
-    const std::string mod_id = caller_mod_id(L);
-    auto g = retain_lua_ref(L, host, 7);
-    const uint64_t sid = tr->register_drag_area_filter(mod_id, resolve_touch_owner_scene(ui, oh), kInvalidNodeHandle, rect, lua_toboolean(L, 6) != 0,
-        [host, g, mod_id](int ph, float x, float y, float dx, float dy) {
-            bool ok = true;
-            invoke_lua_callback_ret(host, g, mod_id, "Drag callback error", 5, 1,
-                [&](lua_State* st) { lua_pushinteger(st, ph); lua_pushnumber(st, x); lua_pushnumber(st, y); lua_pushnumber(st, dx); lua_pushnumber(st, dy); },
-                [&](lua_State* st) { if (lua_isboolean(st, -1) && lua_toboolean(st, -1) == 0) ok = false; });
-            return ok;
-        });
-    lua_pushinteger(L, static_cast<lua_Integer>(sid));
-    return 1;
+    return ui ? tr.register_drag_area_filter(mod_id, resolve_touch_owner_scene(ui, oh), kInvalidNodeHandle, rect, modal_only, std::move(cb)) : 0;
 }
 
-int lua_ui_create_button(lua_State* L) {
-    auto* host = get_host(L);
-    const ArkNodeHandle parent = check_handle(L, 1);
-    const char* bg_tex = luaL_checkstring(L, 2);
-    const char* label = luaL_checkstring(L, 3);
-    const float x = static_cast<float>(luaL_checknumber(L, 4)), y = static_cast<float>(luaL_checknumber(L, 5));
-    const float w = static_cast<float>(luaL_checknumber(L, 6)), h = static_cast<float>(luaL_checknumber(L, 7));
-    const int z = static_cast<int>(luaL_optinteger(L, 8, 20));
-    luaL_checktype(L, 9, LUA_TFUNCTION);
-    const bool modal_only = lua_toboolean(L, 10) != 0;
-    auto* ui = host ? host->service<IUiBridgePort>() : nullptr;
-    if (!ui) { lua_pushinteger(L, 0); return 1; }
-    const std::string mod_id = caller_mod_id(L);
-    const ArkNodeHandle btn = ui->create_labeled_button_visual(mod_id, parent, bg_tex, label ? label : "", x, y, w, h, z);
-    if (btn == kInvalidNodeHandle) { lua_pushinteger(L, 0); return 1; }
-    if (auto* tr = host->service<ITouchRouterPort>()) {
-        auto g = retain_lua_ref(L, host, 9);
-        const auto sc = ui->get_scale(btn);
-        const float bsx = sc ? sc->x : 1.0f, bsy = sc ? sc->y : 1.0f;
-        DesignRect hr{x, y, w, h};
-        if (auto b = ui->get_design_bounds(btn); b && b->width > 0.5f && b->height > 0.5f) hr = {b->cx, b->cy, b->width, b->height};
-        std::weak_ptr<bool> tok = host->vm_token();
-        tr->register_button(mod_id, resolve_touch_owner_scene(ui, btn), btn, hr, modal_only,
-            [host, g, mod_id]() {
-                invoke_lua_callback(host, g, mod_id, "Button click error", 0, [host](lua_State*) {
-                    if (auto* u = host->service<IUiBridgePort>()) u->play_ui_sfx(13);
-                });
-            },
-            [host, tok, btn, bsx, bsy](bool pressed) {
-                auto* u = (!tok.expired()) ? host->service<IUiBridgePort>() : nullptr;
-                if (!u || !u->is_valid(btn)) return;
-                const float k = pressed ? 0.94f : 1.0f;
-                if (auto* fx = host->service<ITweenPort>()) {
-                    fx->cancel_for_node(btn);
-                    fx->fx_scale(btn, bsx * k, bsy * k, 0.06f, EaseType::OutQuad);
-                } else { u->set_scale(btn, bsx * k, bsy * k); }
-            });
-    }
-    lua_pushinteger(L, static_cast<lua_Integer>(btn));
-    return 1;
-}
-
-int lua_ui_create_native_button(lua_State* L) {
-    auto* host = get_host(L);
-    const ArkNodeHandle parent = check_handle(L, 1);
-    const char* ntex = luaL_checkstring(L, 2);
-    const char* ptex = luaL_optstring(L, 3, ntex);
-    const int z = static_cast<int>(luaL_optinteger(L, 4, 0));
-    auto* ui = host ? host->service<IUiBridgePort>() : nullptr;
-    if (!ui || parent == kInvalidNodeHandle) { lua_pushinteger(L, 0); return 1; }
-    const std::string mod_id = caller_mod_id(L);
-    std::function<void()> cb;
-    if (lua_gettop(L) >= 5 && lua_isfunction(L, 5)) {
-        auto g = retain_lua_ref(L, host, 5);
-        cb = [host, g, mod_id]() { invoke_lua_callback(host, g, mod_id, "Native button click error", 0, [](lua_State*) {}); };
-    }
-    lua_pushinteger(L, static_cast<lua_Integer>(ui->create_native_button(mod_id, parent, ntex, ptex ? ptex : "", z, std::move(cb))));
-    return 1;
-}
-
-static void read_str_list_field(lua_State* L, int idx, const char* key, std::vector<std::string>& out) {
+void read_str_list_field(lua_State* L, int idx, const char* key, std::vector<std::string>& out) {
     lua_getfield(L, idx, key);
     if (lua_isstring(L, -1)) out.emplace_back(lua_tostring(L, -1));
     else if (lua_istable(L, -1)) {
@@ -190,7 +83,7 @@ static void read_str_list_field(lua_State* L, int idx, const char* key, std::vec
     lua_pop(L, 1);
 }
 
-static Color4u8 read_rgba_field(lua_State* L, int idx, const char* key, Color4u8 fb) {
+Color4u8 read_rgba_field(lua_State* L, int idx, const char* key, Color4u8 fb) {
     lua_getfield(L, idx, key);
     if (lua_istable(L, -1)) {
         auto ch = [&](int i, uint8_t d) {
@@ -204,12 +97,16 @@ static Color4u8 read_rgba_field(lua_State* L, int idx, const char* key, Color4u8
     return fb;
 }
 
-static bool push_modal_lua(ITouchRouterPort& tr, LuaScriptHost* host, const std::string& mod_id, const char* modal_id, lua_State* L) {
+bool read_opt_bool_field(lua_State* L, int idx, const char* key, bool fb) {
+    lua_getfield(L, idx, key); const bool out = lua_isnil(L, -1) ? fb : (lua_toboolean(L, -1) != 0); lua_pop(L, 1); return out;
+}
+
+bool push_modal_lua(ITouchRouterPort& tr, LuaScriptHost* host, const std::string& mod_id, const char* modal_id, lua_State* L) {
     auto* ui = host ? host->service<IUiBridgePort>() : nullptr;
     ModalOptions opts{}; opts.owner_mod_id = mod_id; opts.block_back_key = true;
     if (lua_istable(L, 2)) {
         if (const auto oh = static_cast<ArkNodeHandle>(lua_bind::int_field(L, 2, "owner", 0)); ui && oh != 0) opts.owner_scene = resolve_touch_owner_scene(ui, oh);
-        lua_getfield(L, 2, "block_back_key"); if (!lua_isnil(L, -1)) opts.block_back_key = lua_toboolean(L, -1) != 0; lua_pop(L, 1);
+        opts.block_back_key = read_opt_bool_field(L, 2, "block_back_key", true);
         lua_getfield(L, 2, "allow_nodes");
         if (lua_istable(L, -1)) {
             for (lua_Integer i = 1, n = std::min<lua_Integer>(luaL_len(L, -1), 128); i <= n; ++i) {
@@ -232,7 +129,7 @@ static bool push_modal_lua(ITouchRouterPort& tr, LuaScriptHost* host, const std:
     return true;
 }
 
-static uint64_t on_key_event_lua(ITouchRouterPort& tr, LuaScriptHost* host, const std::string& mod_id, lua_State* L) {
+uint64_t on_key_event_lua(ITouchRouterPort& tr, LuaScriptHost* host, const std::string& mod_id, lua_State* L) {
     luaL_checktype(L, 1, LUA_TFUNCTION);
     int32_t prio = lua_isinteger(L, 2) ? static_cast<int32_t>(lua_tointeger(L, 2)) : 0;
     std::vector<std::string> scenes;
@@ -252,7 +149,7 @@ static uint64_t on_key_event_lua(ITouchRouterPort& tr, LuaScriptHost* host, cons
         }, prio, std::move(scenes));
 }
 
-static bool show_toast_lua(IUiBridgePort& ui, LuaScriptHost* host, const std::string& mod_id, std::string_view msg, lua_State* L) {
+bool show_toast_lua(IUiBridgePort& ui, LuaScriptHost* host, const std::string& mod_id, std::string_view msg, lua_State* L) {
     float dur = lua_isnumber(L, 2) ? static_cast<float>(lua_tonumber(L, 2)) : 2.0f;
     bool bottom = false;
     ArkNodeHandle parent = kInvalidNodeHandle;
@@ -264,19 +161,21 @@ static bool show_toast_lua(IUiBridgePort& ui, LuaScriptHost* host, const std::st
     const ArkNodeHandle root = ui.create_toast_banner(mod_id, msg, bottom, parent);
     if (root == kInvalidNodeHandle) return false;
     if (auto* fx = host ? host->service<ITweenPort>() : nullptr) {
-        TweenSpec fade{}; fade.target = root; fade.property = TweenProperty::Opacity; fade.ease = EaseType::OutQuad; fade.from_a = 240.0f; fade.to_a = 0.0f; fade.duration_sec = 0.25f; fade.delay_sec = std::clamp(std::isfinite(dur) ? dur : 2.0f, 0.4f, 10.0f); fade.owner_mod_id = mod_id;
-        std::weak_ptr<bool> tok = host->vm_token();
+        TweenSpec fade{}; fade.target = root; fade.property = TweenProperty::Opacity; fade.ease = EaseType::OutQuad;
+        fade.from_a = 240.0f; fade.to_a = 0.0f; fade.duration_sec = 0.25f;
+        fade.delay_sec = std::clamp(std::isfinite(dur) ? dur : 2.0f, 0.4f, 10.0f); fade.owner_mod_id = mod_id;
+        std::weak_ptr<LuaVmToken> tok = host->vm_token();
         fade.on_complete = [host, tok, root]() { if (!tok.expired() && host->service<IUiBridgePort>()) (void)host->service<IUiBridgePort>()->remove_node(root); };
         (void)fx->start(std::move(fade));
     }
     return true;
 }
 
-static std::optional<ArkNodeHandle> create_persistent_overlay_lua(IUiBridgePort& ui, const std::string& mod_id, const char* oid, lua_State* L, std::string* err) {
+std::optional<ArkNodeHandle> create_persistent_overlay_lua(IUiBridgePort& ui, const std::string& mod_id, const char* oid, lua_State* L, std::string* err) {
     IUiBridgePort::PersistentOverlaySpec spec{};
     if (lua_istable(L, 2)) {
         spec.z_order = lua_bind::int_field(L, 2, "z_order", 9000);
-        lua_getfield(L, 2, "visible"); if (!lua_isnil(L, -1)) spec.visible = lua_toboolean(L, -1) != 0; lua_pop(L, 1);
+        spec.visible = read_opt_bool_field(L, 2, "visible", spec.visible);
         read_str_list_field(L, 2, "scenes", spec.scenes);
     }
     const ArkNodeHandle h = ui.create_persistent_overlay_spec(mod_id, oid ? oid : "", std::move(spec));
@@ -284,13 +183,13 @@ static std::optional<ArkNodeHandle> create_persistent_overlay_lua(IUiBridgePort&
     return h;
 }
 
-static std::optional<ArkNodeHandle> create_slider_lua(IUiBridgePort& ui, LuaScriptHost* host, const std::string& mod_id, ArkNodeHandle parent, SliderSpec spec, lua_State* L) {
+std::optional<ArkNodeHandle> create_slider_lua(IUiBridgePort& ui, LuaScriptHost* host, const std::string& mod_id, ArkNodeHandle parent, SliderSpec spec, lua_State* L) {
     if (parent == kInvalidNodeHandle) return std::nullopt;
     lua_getfield(L, 2, "value"); if (lua_isnil(L, -1)) spec.initial_value = spec.min_value; lua_pop(L, 1);
     spec.track_color = read_rgba_field(L, 2, "track_color", spec.track_color);
     spec.fill_color = read_rgba_field(L, 2, "fill_color", spec.fill_color);
     spec.thumb_color = read_rgba_field(L, 2, "thumb_color", spec.thumb_color);
-    lua_getfield(L, 2, "modal_only"); const bool modal_only = !lua_isnil(L, -1) && lua_toboolean(L, -1) != 0; lua_pop(L, 1);
+    const bool modal_only = read_opt_bool_field(L, 2, "modal_only", false);
     const ArkNodeHandle h = ui.create_slider(mod_id, parent, spec);
     if (h == kInvalidNodeHandle) return std::nullopt;
     if (auto* tr = host ? host->service<ITouchRouterPort>() : nullptr) {
@@ -298,9 +197,9 @@ static std::optional<ArkNodeHandle> create_slider_lua(IUiBridgePort& ui, LuaScri
         if (lua_gettop(L) >= 3 && lua_isfunction(L, 3)) {
             auto g = retain_lua_ref(L, host, 3);
             cb = [host, g, mod_id](float val, int phase) {
-                constexpr const char* phases[] = {"begin", "move", "end", "cancel"};
-                const char* pn = phases[phase];
-                invoke_lua_callback(host, g, mod_id, "Slider on_change error", 2, [val, pn](lua_State* vm) { lua_pushnumber(vm, val); lua_pushstring(vm, pn); });
+                static constexpr const char* kPhases[] = {"begin", "move", "end", "cancel"};
+                invoke_lua_callback(host, g, mod_id, "Slider on_change error", 2,
+                    [val, pn = kPhases[phase]](lua_State* vm) { lua_pushnumber(vm, val); lua_pushstring(vm, pn); });
             };
         }
         (void)tr->bind_slider(mod_id, h, {spec.x, spec.y, spec.width, spec.height}, modal_only, std::move(cb));
@@ -308,7 +207,7 @@ static std::optional<ArkNodeHandle> create_slider_lua(IUiBridgePort& ui, LuaScri
     return h;
 }
 
-static std::vector<Vec2f> read_point_list(lua_State* L, int idx) {
+std::vector<Vec2f> read_point_list(lua_State* L, int idx) {
     std::vector<Vec2f> pts;
     luaL_checktype(L, idx, LUA_TTABLE);
     const lua_Integer n = luaL_len(L, idx);
@@ -332,21 +231,14 @@ static std::vector<Vec2f> read_point_list(lua_State* L, int idx) {
     return pts;
 }
 
-static ArkTweenHandle tag_lua_tween(ITweenPort* fx, const std::string& owner, ArkTweenHandle id) {
-    if (fx && id != kInvalidTweenHandle && !owner.empty()) fx->tag_owner(id, owner);
+template <typename Method, typename... Args>
+ArkTweenHandle start_owned_tween(ITweenPort& engine, Method method, const std::string& owner, Args... args) {
+    const ArkTweenHandle id = (engine.*method)(args...);
+    if (id != kInvalidTweenHandle && !owner.empty()) engine.tag_owner(id, owner);
     return id;
 }
 
-template <typename Method, typename... Args>
-static ArkTweenHandle start_owned_tween(ITweenPort& engine, Method method, const std::string& owner, Args... args) {
-    return tag_lua_tween(&engine, owner, (engine.*method)(args...));
-}
-
-static bool read_opt_bool_field(lua_State* L, int idx, const char* key, bool fb) {
-    lua_getfield(L, idx, key); const bool out = lua_isnil(L, -1) ? fb : (lua_toboolean(L, -1) != 0); lua_pop(L, 1); return out;
-}
-
-static bool set_axis_layout_lua(LayoutEngine& layout, ArkNodeHandle container, lua_State* L) {
+bool set_axis_layout_lua(LayoutEngine& layout, ArkNodeHandle container, lua_State* L) {
     if (container == kInvalidNodeHandle) return false;
     AxisLayoutSpec s{};
     if (lua_istable(L, 2)) {
@@ -370,7 +262,7 @@ static bool set_axis_layout_lua(LayoutEngine& layout, ArkNodeHandle container, l
     return layout.set_axis_layout(container, s, true);
 }
 
-static bool set_anchor_layout_lua(LayoutEngine& layout, ArkNodeHandle container, lua_State* L) {
+bool set_anchor_layout_lua(LayoutEngine& layout, ArkNodeHandle container, lua_State* L) {
     if (container == kInvalidNodeHandle) return false;
     AnchorLayoutSpec s{};
     if (lua_istable(L, 2)) {
@@ -385,9 +277,53 @@ static bool set_anchor_layout_lua(LayoutEngine& layout, ArkNodeHandle container,
     return layout.set_anchor_layout(container, s, true);
 }
 
-static bool set_anchor_layout_child_lua(LayoutEngine& layout, ArkNodeHandle container, ArkNodeHandle child, const char* anchor_s, float ox, float oy) {
+bool set_anchor_layout_child_lua(LayoutEngine& layout, ArkNodeHandle container, ArkNodeHandle child, const char* anchor_s, float ox, float oy) {
     return (container != kInvalidNodeHandle && child != kInvalidNodeHandle) &&
            layout.set_anchor_child_constraint(container, child, {LayoutEngine::parse_anchor(anchor_s ? anchor_s : "center", LayoutAnchor::Center), ox, oy}, true);
+}
+
+} // namespace
+
+int lua_ui_create_button(lua_State* L) {
+    auto* host = get_host(L);
+    const ArkNodeHandle parent = check_handle(L, 1);
+    const char* bg_tex = luaL_checkstring(L, 2);
+    const char* label = luaL_checkstring(L, 3);
+    const float x = static_cast<float>(luaL_checknumber(L, 4)), y = static_cast<float>(luaL_checknumber(L, 5));
+    const float w = static_cast<float>(luaL_checknumber(L, 6)), h = static_cast<float>(luaL_checknumber(L, 7));
+    const int z = static_cast<int>(luaL_optinteger(L, 8, 20));
+    luaL_checktype(L, 9, LUA_TFUNCTION);
+    const bool modal_only = lua_toboolean(L, 10) != 0;
+    auto* ui = host ? host->service<IUiBridgePort>() : nullptr;
+    if (!ui) { lua_pushinteger(L, 0); return 1; }
+    const std::string mod_id = caller_mod_id(L);
+    const ArkNodeHandle btn = ui->create_labeled_button_visual(mod_id, parent, bg_tex, label ? label : "", x, y, w, h, z);
+    if (btn == kInvalidNodeHandle) { lua_pushinteger(L, 0); return 1; }
+    if (auto* tr = host->service<ITouchRouterPort>()) {
+        auto g = retain_lua_ref(L, host, 9);
+        const auto sc = ui->get_scale(btn);
+        const float bsx = sc ? sc->x : 1.0f, bsy = sc ? sc->y : 1.0f;
+        DesignRect hr{x, y, w, h};
+        if (auto b = ui->get_design_bounds(btn); b && b->width > 0.5f && b->height > 0.5f) hr = {b->cx, b->cy, b->width, b->height};
+        std::weak_ptr<LuaVmToken> tok = host->vm_token();
+        tr->register_button(mod_id, resolve_touch_owner_scene(ui, btn), btn, hr, modal_only,
+            [host, g, mod_id]() {
+                invoke_lua_callback(host, g, mod_id, "Button click error", 0, [host](lua_State*) {
+                    if (auto* u = host->service<IUiBridgePort>()) u->play_ui_sfx(13);
+                });
+            },
+            [host, tok, btn, bsx, bsy](bool pressed) {
+                auto* u = (!tok.expired()) ? host->service<IUiBridgePort>() : nullptr;
+                if (!u || !u->is_valid(btn)) return;
+                const float k = pressed ? 0.94f : 1.0f;
+                if (auto* fx = host->service<ITweenPort>()) {
+                    fx->cancel_for_node(btn);
+                    fx->fx_scale(btn, bsx * k, bsy * k, 0.06f, EaseType::OutQuad);
+                } else { u->set_scale(btn, bsx * k, bsy * k); }
+            });
+    }
+    lua_pushinteger(L, static_cast<lua_Integer>(btn));
+    return 1;
 }
 
 int lua_ui_fields(lua_State* L) {
@@ -395,67 +331,24 @@ int lua_ui_fields(lua_State* L) {
     auto* host = get_host(L);
     auto* ui = host ? host->service<UiTreeService>() : nullptr;
     if (!ui) { lua_pushnil(L); return 1; }
-
-    struct LuaFieldContext {
-        lua_State* vm;
-        LuaScriptHost* host;
-    } context{L, host};
+    struct Ctx { lua_State* vm; LuaScriptHost* host; } ctx{L, host};
     using Field = lua_bind::LuaRefGuard;
-    const auto construct = [](void* storage, void* raw) {
-        auto& ctx = *static_cast<LuaFieldContext*>(raw);
-        lua_newtable(ctx.vm);
-        new (storage) Field(ctx.host, ctx.host->vm_token(), luaL_ref(ctx.vm, LUA_REGISTRYINDEX));
-        return true;
-    };
-    const auto destroy = [](void* storage) { static_cast<Field*>(storage)->~Field(); };
     auto* field = static_cast<Field*>(ui->get_or_create_field(
-        handle, caller_mod_id(L), "fields", sizeof(Field), alignof(Field), construct, destroy, &context, true));
+        handle, caller_mod_id(L), "fields", sizeof(Field), alignof(Field),
+        [](void* s, void* r) {
+            auto& c = *static_cast<Ctx*>(r);
+            lua_newtable(c.vm);
+            new (s) Field(c.host->vm_token(), luaL_ref(c.vm, LUA_REGISTRYINDEX));
+            return true;
+        },
+        [](void* s) { static_cast<Field*>(s)->~Field(); }, &ctx, true));
     if (!field) { lua_pushnil(L); return 1; }
     if (field->vm_token.lock() != host->vm_token()) {
         lua_newtable(L);
         field->ref = luaL_ref(L, LUA_REGISTRYINDEX);
-        field->host = host;
         field->vm_token = host->vm_token();
     }
     lua_rawgeti(L, LUA_REGISTRYINDEX, field->ref);
-    return 1;
-}
-
-int lua_ui_get_texture_stats(lua_State* L) {
-    auto* host = get_host(L);
-    auto* ui = host ? host->service<IUiBridgePort>() : nullptr;
-    const char* filter = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
-    const auto st = ui ? ui->get_texture_memory_stats(filter ? std::string_view(filter) : std::string_view{})
-                       : TextureMemorySummary{};
-    lua_createtable(L, 0, 8);
-    lua_pushinteger(L, static_cast<lua_Integer>(st.total_bytes));         lua_setfield(L, -2, "total_bytes");
-    lua_pushinteger(L, static_cast<lua_Integer>(st.budget_bytes));        lua_setfield(L, -2, "budget_bytes");
-    lua_pushinteger(L, static_cast<lua_Integer>(st.texture_count));       lua_setfield(L, -2, "texture_count");
-    lua_pushinteger(L, static_cast<lua_Integer>(st.atlas_count));         lua_setfield(L, -2, "atlas_count");
-    lua_pushinteger(L, static_cast<lua_Integer>(st.active_ref_textures)); lua_setfield(L, -2, "active_ref_textures");
-    lua_pushinteger(L, static_cast<lua_Integer>(st.evictions));           lua_setfield(L, -2, "evictions");
-    lua_pushinteger(L, static_cast<lua_Integer>(st.gc_runs));             lua_setfield(L, -2, "gc_runs");
-    lua_createtable(L, static_cast<int>(st.per_mod.size()), 0);
-    for (size_t i = 0; i < st.per_mod.size(); ++i) {
-        const auto& m = st.per_mod[i];
-        lua_createtable(L, 0, 5);
-        lua_bind::set_string_field(L, "mod_id", m.mod_id);
-        lua_pushinteger(L, static_cast<lua_Integer>(m.estimated_bytes));     lua_setfield(L, -2, "estimated_bytes");
-        lua_pushinteger(L, static_cast<lua_Integer>(m.texture_count));       lua_setfield(L, -2, "texture_count");
-        lua_pushinteger(L, static_cast<lua_Integer>(m.atlas_count));         lua_setfield(L, -2, "atlas_count");
-        lua_pushinteger(L, static_cast<lua_Integer>(m.active_ref_textures)); lua_setfield(L, -2, "active_ref_textures");
-        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
-    }
-    lua_setfield(L, -2, "per_mod");
-    return 1;
-}
-
-int lua_ui_set_texture_memory_budget(lua_State* L) {
-    auto* host = get_host(L);
-    auto* ui = host ? host->service<IUiBridgePort>() : nullptr;
-    const lua_Integer raw = luaL_checkinteger(L, 1);
-    const bool ok = ui && raw > 0 && ui->set_texture_memory_budget_bytes(static_cast<uint64_t>(raw));
-    lua_pushboolean(L, ok ? 1 : 0);
     return 1;
 }
 

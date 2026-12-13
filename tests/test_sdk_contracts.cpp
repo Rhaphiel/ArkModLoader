@@ -97,9 +97,11 @@
 #include "support/test_assert.hpp"
 #include "support/test_dso.hpp"
 #include "support/test_elf.hpp"
+#include "support/test_files.hpp"
 #include "support/test_host_fixtures.hpp"
 #include "support/test_lua_host.hpp"
 #include "support/test_nodes.hpp"
+#include "support/test_runtime_config.hpp"
 #include "ui_service/cocos_bridge.hpp"
 #include "ui_service/native_menu_service.hpp"
 #include "ui_service/scene_lifecycle_port.hpp"
@@ -256,18 +258,7 @@ void test_lean_core_and_modbus_c_abi() {
     fs::create_directories(tmp / "logs", ec);
 
     {
-        RuntimeHostConfig cfg;
-        ark::runtime::configure_first_party_extensions(cfg);
-        cfg.platform = "host-test";
-        cfg.base_files_dir = tmp.generic_string();
-        cfg.auto_provision_builtin_manager = false;
-        cfg.image = std::make_unique<DummyBinaryImage>();
-        cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
-        cfg.logger = std::make_unique<ConsoleLogger>();
-        cfg.storage = std::make_unique<TempDirectoryStorage>(tmp);
-        cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-            return std::make_unique<MockNodeOps>();
-        };
+        auto cfg = make_test_runtime_config(tmp, {.with_extensions = true});
 
         RuntimeHost host;
         (void)host.start(std::move(cfg));
@@ -532,35 +523,14 @@ void test_declarative_bindings_and_module_self_registration() {
     fs::create_directories(tmp_root / "mods", ec);
 
     {
-        class TempStorage final : public IStorageProvider {
-        public:
-            explicit TempStorage(fs::path root) : root_(std::move(root)) {}
-            std::string mods_root_dir() const override { return (root_ / "mods").generic_string(); }
-            std::string cache_dir() const override { return (root_ / "cache").generic_string(); }
-            std::string logs_dir() const override { return (root_ / "logs").generic_string(); }
-            bool file_exists(std::string_view p) const override {
-                std::error_code e;
-                return fs::exists(fs::path(p), e);
-            }
-        private:
-            fs::path root_;
-        };
-
-        RuntimeHostConfig cfg;
-        ark::runtime::configure_first_party_extensions(cfg);
+        auto cfg = make_test_runtime_config(tmp_root, {
+            .with_extensions = true,
 #ifdef ARK_EXT_REPLAY_PLUGIN_PATH
-        cfg.open_first_party_extension = make_test_first_party_dso_opener();
+            .open_extension_dsos = true,
 #endif
-        cfg.platform = "host-m78";
-        cfg.base_files_dir = tmp_root.generic_string();
-        cfg.auto_provision_builtin_manager = false;
-        cfg.image = std::make_unique<DummyBinaryImage>();
-        cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
-        cfg.logger = std::make_unique<ConsoleLogger>();
-        cfg.storage = std::make_unique<TempStorage>(tmp_root);
-        cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-            return std::make_unique<MockNodeOps>();
-        };
+            .allow_storage_directories = true,
+            .platform = "host-m78",
+        });
 
         RuntimeHost host;
         (void)host.start(std::move(cfg));
@@ -631,19 +601,11 @@ void test_c_abi_v1_freeze_and_layout_locks() {
     fs::create_directories(tmp / "cache", ec);
     fs::create_directories(tmp / "logs", ec);
 
-    RuntimeHostConfig cfg;
-    ark::runtime::configure_first_party_extensions(cfg);
-    cfg.open_first_party_extension = make_test_first_party_dso_opener();
-    cfg.platform = "host-test";
-    cfg.base_files_dir = tmp.generic_string();
-    cfg.auto_provision_builtin_manager = true;
-    cfg.image = std::make_unique<DummyBinaryImage>();
-    cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
-    cfg.logger = std::make_unique<ConsoleLogger>();
-    cfg.storage = std::make_unique<TempDirectoryStorage>(tmp);
-    cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-        return std::make_unique<MockNodeOps>();
-    };
+    auto cfg = make_test_runtime_config(tmp, {
+        .with_extensions = true,
+        .open_extension_dsos = true,
+        .auto_provision_builtin_manager = true,
+    });
 
     RuntimeHost host;
     const auto summary = host.start(std::move(cfg));
@@ -731,50 +693,138 @@ void test_c_abi_v1_freeze_and_layout_locks() {
     fs::remove_all(tmp, ec);
 }
 
-void test_c_abi_dogfooding_and_contract_upgrades() {
+namespace {
+
+runtime::RuntimeHostConfig make_modes_only_dogfood_config(const fs::path& tmp, MockNodeOps** out_ops) {
+    auto cfg = make_test_runtime_config(tmp, {.out_ops = out_ops});
+    core::ModManifest modes_mf;
+    modes_mf.manifest_version = 3;
+    modes_mf.id = "ark.modes";
+    modes_mf.name = "Ark Modes & Modifiers Extension";
+    modes_mf.version = {1, 0, 0};
+    modes_mf.loader_api = "^1.2.0";
+    modes_mf.loader_api_range = core::SemVerRange::parse("^1.2.0");
+    modes_mf.abi_min = "2.0";
+    modes_mf.abi_min_packed = ARK_API_MAKE_VERSION(2u, 0u);
+    modes_mf.entry_script = "libark_modes_ext.so";
+    modes_mf.capabilities = static_cast<uint32_t>(ARK_CAP_HUD_OVERLAY | ARK_CAP_CUSTOM_CHART | ARK_CAP_SONG_SELECT);
+    modes_mf.provided_capabilities = {"composable_modifiers", "custom_courses"};
+    cfg.first_party_extensions.push_back(std::move(modes_mf));
+    cfg.open_first_party_extension = make_test_first_party_dso_opener();
+    return cfg;
+}
+
+#ifdef ARK_EXT_REPLAY_PLUGIN_PATH
+void load_standalone_replay_dso(core::ArkLoader& loader, ScopedDynamicLibrary& replay_dso,
+                                const ArkReplayAPI** out_api) {
+    *out_api = nullptr;
+    std::string dso_err;
+    ARK_CHECK(replay_dso.open(ARK_EXT_REPLAY_PLUGIN_PATH, &dso_err));
+    auto min_ver_fn = replay_dso.symbol<ArkModApiVersionFn>("ark_mod_min_api_version");
+    auto init_fn = replay_dso.symbol<ArkModInitFn>("ark_mod_init");
+    auto shutdown_fn = replay_dso.symbol<ArkModShutdownFn>("ark_mod_shutdown");
+    ARK_CHECK(min_ver_fn != nullptr && init_fn != nullptr && shutdown_fn != nullptr);
+    ARK_CHECK(min_ver_fn() == ARK_API_MAKE_VERSION(2u, 0u));
+
+    const ArkHostAPI& api = loader.host_api();
+    ArkModApiExport replay_exp{};
+    ARK_CHECK(!api.import_mod_api(ARK_REPLAY_API_MOD_ID, ARK_REPLAY_API_NAME,
+                                  ARK_REPLAY_API_VERSION, &replay_exp));
+
+    core::ModManifest replay_mf;
+    replay_mf.id = "ark.replay";
+    replay_mf.name = "Ark Replay & Ghost Extension";
+    replay_mf.version = {1, 0, 0};
+    replay_mf.capabilities =
+        static_cast<uint32_t>(ARK_CAP_HUD_OVERLAY | ARK_CAP_TIMELINE_CONTROL | ARK_CAP_SONG_SELECT);
+    std::string ext_err;
+    ARK_CHECK(loader.initialize_first_party_extension(replay_mf, init_fn, shutdown_fn, ext_err));
+    ARK_CHECK(api.import_mod_api(ARK_REPLAY_API_MOD_ID, ARK_REPLAY_API_NAME,
+                                 ARK_REPLAY_API_VERSION, &replay_exp));
+    ARK_CHECK(replay_exp.api_table != nullptr && replay_exp.struct_size == sizeof(ArkReplayAPI));
+    const auto* replay_api = static_cast<const ArkReplayAPI*>(replay_exp.api_table);
+    ARK_CHECK(replay_api->is_ready && replay_api->is_ready());
+    *out_api = replay_api;
+}
+
+void record_dogfood_pb_replay(runtime::RuntimeHost& host,
+                              const ArkReplayAPI* replay_api,
+                              void* mock_game_scene,
+                              runtime::ArkNodeHandle game_root,
+                              std::string* out_pb_id) {
+    using namespace ark::runtime;
+    out_pb_id->clear();
+    auto& loader = *host.loader();
+    replay_api->set_auto_record(true);
+    replay_api->set_auto_pb_ghost(true);
+    replay_api->set_ghost_hud_enabled(true);
+    ARK_CHECK(replay_api->is_auto_record_enabled());
+
+    host.module_registry().events().publish(ChartReadyEvent{
+        RuntimeChartEvent{mock_game_scene, game_root, "dogfood_song", 2, 99}});
+    ARK_CHECK(replay_api->is_recording());
+    host.module_registry().events().publish(TouchSampleEvent{ARK_TRACK_TOUCH_BEGIN, 1, 320.0f, 180.0f});
+    host.module_registry().events().publish(TouchSampleEvent{ARK_TRACK_TOUCH_END, 1, 320.0f, 180.0f});
+
+    auto publish_judged = [&](int32_t t_ms, int32_t score, int32_t combo, int32_t mp, int32_t p) {
+        ArkGameplayNoteJudgedEvent nev{};
+        nev.note.judge_type = 0;
+        nev.note.note_kind = 1;
+        nev.note.note_time_ms = t_ms;
+        nev.note.hit_time_ms = t_ms;
+        nev.note.delta_ms = -2;
+        nev.note.lane = 2.0f;
+        nev.note.mean_delta_ms = -2.0;
+        nev.note.unstable_rate = 18.5;
+        nev.snapshot.active = 1;
+        nev.snapshot.time_ms = t_ms;
+        nev.snapshot.score = score;
+        nev.snapshot.combo = combo;
+        nev.snapshot.hp = 92.0f;
+        nev.snapshot.max_pure = mp;
+        nev.snapshot.pure = p;
+        (void)loader.mod_bus().publish_binary("ark", ARK_GAMEPLAY_TOPIC_NOTE_JUDGED,
+                                              ARK_GAMEPLAY_TAG_NOTE_JUDGED, &nev, sizeof(nev));
+    };
+    publish_judged(1000, 4950000, 100, 95, 5);
+    publish_judged(2000, 9920000, 200, 192, 8);
+
+    LiveGameplayState final_st{};
+    final_st.active = true;
+    final_st.finished = true;
+    final_st.time_ms = 2500;
+    final_st.score = 9920000;
+    final_st.combo = 200;
+    final_st.hp = 92.0f;
+    final_st.max_pure = 192;
+    final_st.pure = 8;
+    GameplayTelemetry final_tel{};
+    final_tel.mean_delta_ms = -2.0;
+    final_tel.unstable_rate = 18.5;
+    const RuntimeSceneEvent sc{"GameScene", mock_game_scene, game_root, true};
+    const RuntimeGameExitEvent ge{sc, &final_st, &final_tel, nullptr, {}, 2};
+    host.module_registry().events().publish(GameplayExitEvent{&ge});
+    ARK_CHECK(!replay_api->is_recording());
+
+    char pb_id[128]{};
+    ARK_CHECK(replay_api->get_pb_replay_id("dogfood_song", 2, pb_id, sizeof(pb_id)));
+    ARK_CHECK(pb_id[0] != '\0');
+    *out_pb_id = std::string(pb_id);
+}
+#endif
+
+} // namespace
+
+void test_c_abi_mod_context_and_scene_handle_security() {
     using namespace ark::core;
     using namespace ark::runtime;
 
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const fs::path tmp = fs::temp_directory_path() / ("ark_m8_4_c_abi_dogfood_" + std::to_string(stamp));
+    files::ScopedTempDir tmp("ark_m8_4_ctx_sec");
     std::error_code ec;
-    fs::remove_all(tmp, ec);
     fs::create_directories(tmp / "mods", ec);
 
-    MockNodeOps* raw_mock_ops = nullptr;
-    RuntimeHostConfig cfg;
-    cfg.platform = "host-test";
-    cfg.base_files_dir = tmp.generic_string();
-    cfg.auto_provision_builtin_manager = false;
-    cfg.image = std::make_unique<DummyBinaryImage>();
-    cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
-    cfg.logger = std::make_unique<ConsoleLogger>();
-    cfg.storage = std::make_unique<TempDirectoryStorage>(tmp);
-    cfg.create_node_ops = [&](const IBinaryImage&, ILogger*, const RttiResolver*) {
-        auto ops = std::make_unique<MockNodeOps>();
-        raw_mock_ops = ops.get();
-        return ops;
-    };
-    // Load ONLY standalone `ark.modes` (explicitly NO `ark.replay` yet, so the test below loads `ark_replay_ext` manually!).
-    {
-        core::ModManifest modes_mf;
-        modes_mf.manifest_version = 3;
-        modes_mf.id = "ark.modes";
-        modes_mf.name = "Ark Modes & Modifiers Extension";
-        modes_mf.version = {1, 0, 0};
-        modes_mf.loader_api = "^1.2.0";
-        modes_mf.loader_api_range = core::SemVerRange::parse("^1.2.0");
-        modes_mf.abi_min = "2.0";
-        modes_mf.abi_min_packed = ARK_API_MAKE_VERSION(2u, 0u);
-        modes_mf.entry_script = "libark_modes_ext.so";
-        modes_mf.capabilities = static_cast<uint32_t>(ARK_CAP_HUD_OVERLAY | ARK_CAP_CUSTOM_CHART | ARK_CAP_SONG_SELECT);
-        modes_mf.provided_capabilities = {"composable_modifiers", "custom_courses"};
-        cfg.first_party_extensions.push_back(std::move(modes_mf));
-    }
-    cfg.open_first_party_extension = make_test_first_party_dso_opener();
-
     RuntimeHost host;
-    const auto summary = host.start(std::move(cfg));
+    const auto summary = host.start(make_modes_only_dogfood_config(tmp, nullptr));
     ARK_CHECK(summary.error.empty() && host.is_started());
     ARK_CHECK(host.module_registry().find("replay") == nullptr);
     ARK_CHECK(host.module_registry().find("modes") == nullptr);
@@ -790,9 +840,7 @@ void test_c_abi_dogfooding_and_contract_upgrades() {
     const auto* lc_api = ark::sdk::import_api<ArkHostLifecycleAPI>(&api);
     ARK_CHECK(caps_api && vfs_api && hook_api && lc_api);
 
-    // =========================================================================
     // 1. Unforgeable ArkModContext* security & anti-spoofing negative checks
-    // =========================================================================
     struct FakeModContext {
         uint64_t forged_magic = 0x41524B4354583037ull;
         char padding[128]{};
@@ -914,42 +962,34 @@ void test_c_abi_dogfooding_and_contract_upgrades() {
     bus.publish(SceneExitEvent{RuntimeSceneEvent{"GameScene", fake_scene_ptr, 778u, false}});
     ARK_CHECK(!lc_api->is_scene_handle_valid(h2));
 
-    // =========================================================================
-    // 3. Dynamic load & full end-to-end dogfooding of standalone `ark_ext_replay`
-    // =========================================================================
+    loader.revoke_mod_context(peer_ctx);
+    host.shutdown();
+}
+
+void test_c_abi_standalone_replay_dogfooding() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+
 #ifdef ARK_EXT_REPLAY_PLUGIN_PATH
+    files::ScopedTempDir tmp("ark_m8_4_replay_dogfood");
+    std::error_code ec;
+    fs::create_directories(tmp / "mods", ec);
+
+    MockNodeOps* raw_mock_ops = nullptr;
+    RuntimeHost host;
+    const auto summary = host.start(make_modes_only_dogfood_config(tmp, &raw_mock_ops));
+    ARK_CHECK(summary.error.empty() && host.is_started());
+
+    ArkLoader& loader = *host.loader();
+    const ArkHostAPI& api = loader.host_api();
+    const ArkModContext* peer_ctx = loader.issue_test_mod_context("good.peer", ARK_CAP_VFS_OVERLAY);
+    ARK_CHECK(peer_ctx != nullptr);
+
     ScopedDynamicLibrary replay_dso;
-    std::string dso_err;
-    ARK_CHECK(replay_dso.open(ARK_EXT_REPLAY_PLUGIN_PATH, &dso_err));
+    const ArkReplayAPI* replay_api = nullptr;
+    load_standalone_replay_dso(loader, replay_dso, &replay_api);
+    ARK_CHECK(replay_api != nullptr);
 
-    auto min_ver_fn = replay_dso.symbol<ArkModApiVersionFn>("ark_mod_min_api_version");
-    auto init_fn = replay_dso.symbol<ArkModInitFn>("ark_mod_init");
-    auto shutdown_fn = replay_dso.symbol<ArkModShutdownFn>("ark_mod_shutdown");
-    ARK_CHECK(min_ver_fn != nullptr && init_fn != nullptr && shutdown_fn != nullptr);
-    ARK_CHECK(min_ver_fn() == ARK_API_MAKE_VERSION(2u, 0u));
-
-    // Before loading standalone plugin, ("ark", "replay") does NOT exist on ModBus.
-    ArkModApiExport replay_exp{};
-    ARK_CHECK(!api.import_mod_api(ARK_REPLAY_API_MOD_ID, ARK_REPLAY_API_NAME,
-                                  ARK_REPLAY_API_VERSION, &replay_exp));
-
-    ModManifest replay_mf;
-    replay_mf.id = "ark.replay";
-    replay_mf.name = "Ark Replay & Ghost Extension";
-    replay_mf.version = {1, 0, 0};
-    replay_mf.capabilities =
-        static_cast<uint32_t>(ARK_CAP_HUD_OVERLAY | ARK_CAP_TIMELINE_CONTROL | ARK_CAP_SONG_SELECT);
-    std::string ext_err;
-    ARK_CHECK(loader.initialize_first_party_extension(replay_mf, init_fn, shutdown_fn, ext_err));
-
-    // Standalone plugin exported ("ark", "replay") onto ModBus!
-    ARK_CHECK(api.import_mod_api(ARK_REPLAY_API_MOD_ID, ARK_REPLAY_API_NAME,
-                                 ARK_REPLAY_API_VERSION, &replay_exp));
-    ARK_CHECK(replay_exp.api_table != nullptr && replay_exp.struct_size == sizeof(ArkReplayAPI));
-    const auto* replay_api = static_cast<const ArkReplayAPI*>(replay_exp.api_table);
-    ARK_CHECK(replay_api->is_ready && replay_api->is_ready());
-
-    // Offline mode permits playback while the clean recording remains eligible for PB.
     host.module_registry().notify_sandbox_changed(ARK_SANDBOX_OFFLINE);
     loader.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
 
@@ -959,7 +999,6 @@ void test_c_abi_dogfooding_and_contract_upgrades() {
     const auto* modes_api = static_cast<const ArkModesAPI*>(modes_exp.api_table);
     ARK_CHECK(modes_api && !modes_api->is_modifier_enabled("ark:mirror"));
 
-    // Attach a mock GameScene root handle on CocosBridge for Ghost HUD overlay verification
     auto* cocos = host.module_registry().service<CocosBridge>();
     auto* isolator = host.module_registry().service<OnlineSyncIsolator>();
     auto* input_pipe = host.module_registry().service<AdvancedInputService>();
@@ -969,102 +1008,35 @@ void test_c_abi_dogfooding_and_contract_upgrades() {
     const ArkNodeHandle game_root = cocos->register_scene_root(mock_game_scene, "GameScene");
     ARK_CHECK(game_root != kInvalidNodeHandle && cocos->is_valid(game_root));
 
-    // Run #1: Auto-record via zero-JSON binary hot-path events
-    replay_api->set_auto_record(true);
-    replay_api->set_auto_pb_ghost(true);
-    replay_api->set_ghost_hud_enabled(true);
-    ARK_CHECK(replay_api->is_auto_record_enabled());
-
-    host.module_registry().events().publish(ChartReadyEvent{
-        RuntimeChartEvent{mock_game_scene, game_root, "dogfood_song", 2, 99}});
-    ARK_CHECK(replay_api->is_recording());
-
-    // Touch samples + judgements + frame ticks flow purely through binary ModBus events
-    host.module_registry().events().publish(TouchSampleEvent{ARK_TRACK_TOUCH_BEGIN, 1, 320.0f, 180.0f});
-    host.module_registry().events().publish(TouchSampleEvent{ARK_TRACK_TOUCH_END, 1, 320.0f, 180.0f});
-
-    // Publish binary note_judged + frame events with concrete live snapshots
-    auto publish_judged = [&](int32_t t_ms, int32_t score, int32_t combo, int32_t mp, int32_t p) {
-        ArkGameplayNoteJudgedEvent nev{};
-        nev.note.judge_type = 0;
-        nev.note.note_kind = 1;
-        nev.note.note_time_ms = t_ms;
-        nev.note.hit_time_ms = t_ms;
-        nev.note.delta_ms = -2;
-        nev.note.lane = 2.0f;
-        nev.note.mean_delta_ms = -2.0;
-        nev.note.unstable_rate = 18.5;
-        nev.snapshot.active = 1;
-        nev.snapshot.time_ms = t_ms;
-        nev.snapshot.score = score;
-        nev.snapshot.combo = combo;
-        nev.snapshot.hp = 92.0f;
-        nev.snapshot.max_pure = mp;
-        nev.snapshot.pure = p;
-        (void)loader.mod_bus().publish_binary("ark", ARK_GAMEPLAY_TOPIC_NOTE_JUDGED,
-                                              ARK_GAMEPLAY_TAG_NOTE_JUDGED, &nev, sizeof(nev));
-    };
-    publish_judged(1000, 4950000, 100, 95, 5);
-    publish_judged(2000, 9920000, 200, 192, 8);
-
-    LiveGameplayState final_st{};
-    final_st.active = true;
-    final_st.finished = true;
-    final_st.time_ms = 2500;
-    final_st.score = 9920000;
-    final_st.combo = 200;
-    final_st.hp = 92.0f;
-    final_st.max_pure = 192;
-    final_st.pure = 8;
-    GameplayTelemetry final_tel{};
-    final_tel.mean_delta_ms = -2.0;
-    final_tel.unstable_rate = 18.5;
-    {
-        const RuntimeSceneEvent sc{"GameScene", mock_game_scene, game_root, true};
-        const RuntimeGameExitEvent ge{sc, &final_st, &final_tel, nullptr, {}, 2};
-        host.module_registry().events().publish(GameplayExitEvent{&ge});
-    }
-    ARK_CHECK(!replay_api->is_recording());
-
-    // PB index updated and persisted to disk under mod_data/ark.replay/!
-    char pb_id[128]{};
-    ARK_CHECK(replay_api->get_pb_replay_id("dogfood_song", 2, pb_id, sizeof(pb_id)));
-    ARK_CHECK(pb_id[0] != '\0');
-
-    // Verify ARKREP01 v1 binary archive magic + IEEE 802.3 CRC32 + Lua `ark.replay.get` roundtrip!
-    const fs::path rep_file = tmp / "mod_data" / "ark.replay" / (std::string(pb_id) + ".arkrep");
+    // Run #1: Auto-record, ARKREP01 v1 binary archive + CRC32 + Lua `ark.replay.get` roundtrip
+    std::string pb_id;
+    record_dogfood_pb_replay(host, replay_api, mock_game_scene, game_root, &pb_id);
+    ARK_CHECK(!pb_id.empty());
+    const fs::path rep_file = tmp / "mod_data" / "ark.replay" / (pb_id + ".arkrep");
     ARK_CHECK(fs::is_regular_file(rep_file));
     {
         std::ifstream in(rep_file, std::ios::binary);
         std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        ARK_CHECK(bytes.size() > 16);
-        ARK_CHECK(std::memcmp(bytes.data(), "ARKREP01", 8) == 0);
+        ARK_CHECK(bytes.size() > 16 && std::memcmp(bytes.data(), "ARKREP01", 8) == 0);
         const uint32_t stored_crc =
-            static_cast<uint32_t>(bytes[8]) |
-            (static_cast<uint32_t>(bytes[9]) << 8) |
-            (static_cast<uint32_t>(bytes[10]) << 16) |
-            (static_cast<uint32_t>(bytes[11]) << 24);
+            static_cast<uint32_t>(bytes[8]) | (static_cast<uint32_t>(bytes[9]) << 8) |
+            (static_cast<uint32_t>(bytes[10]) << 16) | (static_cast<uint32_t>(bytes[11]) << 24);
         ARK_CHECK(core::crc32_compute(bytes.data() + 12, bytes.size() - 12) == stored_crc);
 
         std::string lua_err;
         const std::string lua_check =
             std::string("local d = assert(ark.replay.get('") + pb_id + "'))\n"
-            "assert(d.summary.song_id == 'dogfood_song')\n"
-            "assert(d.summary.difficulty == 2)\n"
-            "assert(d.summary.total_score == 9920000)\n"
-            "assert(d.summary.chart_revision == 99)\n"
+            "assert(d.summary.song_id == 'dogfood_song' and d.summary.difficulty == 2)\n"
+            "assert(d.summary.total_score == 9920000 and d.summary.chart_revision == 99)\n"
             "assert(#d.summary.active_modifiers == 0 and not d.summary.not_saved)\n"
             "assert(d.touch_count == 2 and d.judge_count == 2 and d.checkpoint_count == 2)\n";
         ARK_CHECK(host.lua_host()->execute_script("mod.m84_verify", 0, lua_check, &lua_err));
     }
 
-    // Run #2: Auto-PB Ghost pace comparison + ArkUiTreeAPI v1.1 HUD overlay + binary ghost_pace event!
+    // Run #2: Auto-PB Ghost pace comparison + ArkUiTreeAPI v1.1 HUD overlay + binary ghost_pace event
     int ghost_bin_events = 0;
     int32_t last_bin_score_delta = 0;
-    struct GhostCap {
-        int* count;
-        int32_t* delta;
-    } gcap{&ghost_bin_events, &last_bin_score_delta};
+    struct GhostCap { int* count; int32_t* delta; } gcap{&ghost_bin_events, &last_bin_score_delta};
     const uint64_t gp_bin_sub = api.subscribe_binary_event(
         peer_ctx, ARK_REPLAY_TOPIC_GHOST_PACE,
         [](const ArkModBinaryEvent* ev, void* ud) {
@@ -1082,7 +1054,6 @@ void test_c_abi_dogfooding_and_contract_upgrades() {
     host.module_registry().events().publish(ChartReadyEvent{
         RuntimeChartEvent{mock_game_scene, game_root, "dogfood_song", 2, 99}});
 
-    // Emit frame at t=2000ms with live score 9800000 (120000 behind PB 9920000)
     LiveGameplayState behind_st{};
     behind_st.active = true;
     behind_st.time_ms = 2000;
@@ -1098,7 +1069,6 @@ void test_c_abi_dogfooding_and_contract_upgrades() {
     ARK_CHECK(pace.active && pace.ghost_score == 9920000 && pace.live_score == 9800000);
     ARK_CHECK(pace.score_delta == -120000 && pace.pace_sign == -1);
     ARK_CHECK(ghost_bin_events >= 1 && last_bin_score_delta == -120000);
-    // Ghost HUD created via ArkUiTreeAPI v1.1 handle-based overlay API!
     ARK_CHECK(raw_mock_ops->owned_nodes.size() >= nodes_before + 2);
     bool found_ghost_label = false;
     for (size_t i = nodes_before; i < raw_mock_ops->owned_nodes.size(); ++i) {
@@ -1109,7 +1079,6 @@ void test_c_abi_dogfooding_and_contract_upgrades() {
     }
     ARK_CHECK(found_ghost_label);
 
-    // Exit gameplay cleanly tears down Ghost HUD and auto-PB ghost
     LiveGameplayState abort_st{};
     abort_st.finished = false;
     {
@@ -1118,21 +1087,17 @@ void test_c_abi_dogfooding_and_contract_upgrades() {
         host.module_registry().events().publish(GameplayExitEvent{&ge});
     }
 
-    // Offline Playback: fail-closed in STANDARD sandbox, succeeds in OFFLINE sandbox,
-    // latches NOT SAVED via ArkGameplayAPI v1.1, activates faithful recorded playback via ArkInputPipelineAPI, and seeks!
+    // Run #3: Offline playback sandbox gate, NOT SAVED latch, seek & clean DSO unload
     loader.set_sandbox_mode(ARK_SANDBOX_STANDARD);
-    ARK_CHECK(!replay_api->start_playback("mod.viewer", pb_id, false, true));
+    ARK_CHECK(!replay_api->start_playback("mod.viewer", pb_id.c_str(), false, true));
 
     loader.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
     isolator->begin_gameplay_session("dogfood_song", mock_game_scene);
-    ARK_CHECK(!isolator->is_session_modified());
-    ARK_CHECK(!input_pipe->status().autoplay_active);
-    ARK_CHECK(!input_pipe->status().replay_playback_active);
-    ARK_CHECK(replay_api->start_playback("mod.viewer", pb_id, false, true));
-    ARK_CHECK(isolator->is_session_modified());
-    ARK_CHECK(isolator->should_force_result_not_saved("dogfood_song"));
-    ARK_CHECK(input_pipe->status().replay_playback_active);
-    ARK_CHECK(!input_pipe->status().autoplay_active);
+    ARK_CHECK(!isolator->is_session_modified() && !input_pipe->status().autoplay_active &&
+              !input_pipe->status().replay_playback_active);
+    ARK_CHECK(replay_api->start_playback("mod.viewer", pb_id.c_str(), false, true));
+    ARK_CHECK(isolator->is_session_modified() && isolator->should_force_result_not_saved("dogfood_song"));
+    ARK_CHECK(input_pipe->status().replay_playback_active && !input_pipe->status().autoplay_active);
 
     ARK_CHECK(replay_api->seek_playback(1500));
     ArkReplayPlaybackSnapshot pb_snap{};
@@ -1141,26 +1106,21 @@ void test_c_abi_dogfooding_and_contract_upgrades() {
     ARK_CHECK(pb_snap.expected_score == 4950000 && pb_snap.judge_cursor == 1);
 
     replay_api->stop_playback();
-    ARK_CHECK(!input_pipe->status().replay_playback_active);
-    ARK_CHECK(!input_pipe->status().autoplay_active);
+    ARK_CHECK(!input_pipe->status().replay_playback_active && !input_pipe->status().autoplay_active);
 
-    // Unloading standalone native extensions cleanly removes ("ark", "replay") & ("ark", "modes")
-    // while preserving all kernel ("ark", "gameplay"/"ui_tree") APIs!
+    ArkModApiExport replay_exp{};
     loader.shutdown_native_mods();
     ARK_CHECK(!api.import_mod_api(ARK_REPLAY_API_MOD_ID, ARK_REPLAY_API_NAME, 0, &replay_exp));
     ARK_CHECK(!api.import_mod_api(ARK_MODES_API_MOD_ID, ARK_MODES_API_NAME, 0, &modes_exp));
-    ArkModApiExport gp_still{};
+    ArkModApiExport gp_still{}, ui_still{};
     ARK_CHECK(api.import_mod_api(ARK_GAMEPLAY_API_MOD_ID, ARK_GAMEPLAY_API_NAME,
                                  ARK_GAMEPLAY_API_VERSION, &gp_still));
-    ArkModApiExport ui_still{};
     ARK_CHECK(api.import_mod_api(ARK_UI_TREE_API_MOD_ID, ARK_UI_TREE_API_NAME,
                                  ARK_UI_TREE_API_VERSION, &ui_still));
     replay_dso.close();
-#endif
-
     loader.revoke_mod_context(peer_ctx);
     host.shutdown();
-    fs::remove_all(tmp, ec);
+#endif
 }
 
 void test_lua_api_stability_tiers_and_manifest_gating() {
@@ -1229,33 +1189,10 @@ void test_lua_api_stability_tiers_and_manifest_gating() {
     fs::create_directories(tmp / "cache", ec);
     fs::create_directories(tmp / "logs", ec);
 
-    class TempStorage final : public IStorageProvider {
-    public:
-        explicit TempStorage(fs::path root) : root_(std::move(root)) {}
-        std::string mods_root_dir() const override { return (root_ / "mods").generic_string(); }
-        std::string logs_dir() const override { return (root_ / "logs").generic_string(); }
-        std::string cache_dir() const override { return (root_ / "cache").generic_string(); }
-        bool file_exists(std::string_view p) const override {
-            std::error_code e;
-            return fs::is_regular_file(fs::path(p), e);
-        }
-    private:
-        fs::path root_;
-    };
-
-    RuntimeHostConfig cfg;
-    configure_first_party_extensions(cfg);
-    cfg.open_first_party_extension = make_test_first_party_dso_opener();
-    cfg.platform = "host-test";
-    cfg.base_files_dir = tmp.generic_string();
-    cfg.auto_provision_builtin_manager = false;
-    cfg.image = std::make_unique<DummyBinaryImage>();
-    cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
-    cfg.logger = std::make_unique<ConsoleLogger>();
-    cfg.storage = std::make_unique<TempStorage>(tmp);
-    cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-        return std::make_unique<MockNodeOps>();
-    };
+    auto cfg = make_test_runtime_config(tmp, {
+        .with_extensions = true,
+        .open_extension_dsos = true,
+    });
 
     RuntimeHost host;
     const auto summary = host.start(std::move(cfg));
@@ -1351,21 +1288,12 @@ void test_native_lua_bridge_and_standalone_replay_isolation() {
     fs::remove_all(tmp, ec);
     fs::create_directories(tmp, ec);
 
-    RuntimeHostConfig cfg;
-    configure_first_party_extensions(cfg);
+    auto cfg = make_test_runtime_config(tmp, {
+        .with_extensions = true,
 #ifdef ARK_EXT_REPLAY_PLUGIN_PATH
-    cfg.open_first_party_extension = make_test_first_party_dso_opener();
+        .open_extension_dsos = true,
 #endif
-    cfg.platform = "host-test";
-    cfg.base_files_dir = tmp.generic_string();
-    cfg.auto_provision_builtin_manager = false;
-    cfg.image = std::make_unique<DummyBinaryImage>();
-    cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
-    cfg.logger = std::make_unique<ConsoleLogger>();
-    cfg.storage = std::make_unique<TempDirectoryStorage>(tmp);
-    cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-        return std::make_unique<MockNodeOps>();
-    };
+    });
 
     RuntimeHost host;
     const auto summary = host.start(std::move(cfg));
@@ -1579,21 +1507,11 @@ void test_all_first_party_extensions_externalized() {
     fs::create_directories(tmp, ec);
 
     MockNodeOps* raw_ops = nullptr;
-    RuntimeHostConfig cfg;
-    configure_first_party_extensions(cfg);
-    cfg.open_first_party_extension = make_test_first_party_dso_opener();
-    cfg.platform = "host-test";
-    cfg.base_files_dir = tmp.generic_string();
-    cfg.auto_provision_builtin_manager = false;
-    cfg.image = std::make_unique<DummyBinaryImage>();
-    cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
-    cfg.logger = std::make_unique<ConsoleLogger>();
-    cfg.storage = std::make_unique<TempDirectoryStorage>(tmp);
-    cfg.create_node_ops = [&](const IBinaryImage&, ILogger*, const RttiResolver*) {
-        auto ops = std::make_unique<MockNodeOps>();
-        raw_ops = ops.get();
-        return ops;
-    };
+    auto cfg = make_test_runtime_config(tmp, {
+        .with_extensions = true,
+        .open_extension_dsos = true,
+        .out_ops = &raw_ops,
+    });
 
     RuntimeHost host;
     const auto summary = host.start(std::move(cfg));
@@ -1815,15 +1733,8 @@ void test_layered_host_api_and_extensible_capabilities() {
     fs::create_directories(tmp, ec);
 
     RuntimeHost host;
-    RuntimeHostConfig cfg;
-    cfg.platform = "host-test";
-    cfg.base_files_dir = tmp.generic_string();
-    cfg.auto_provision_builtin_manager = false;
-    cfg.image = std::make_unique<DummyBinaryImage>();
+    auto cfg = make_test_runtime_config(tmp, {.with_mock_node_ops = false});
     auto* metadata_image = cfg.image.get();
-    cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
-    cfg.logger = std::make_unique<ConsoleLogger>();
-    cfg.storage = std::make_unique<TempDirectoryStorage>(tmp);
     (void)host.start(std::move(cfg));
 
     ArkLoader* loader = host.loader();
@@ -1974,14 +1885,7 @@ void test_c_abi_v2_convergence_and_cpp_sdk() {
         ofs << "ark_sdk_cpp_vfs_ok";
     }
 
-    RuntimeHostConfig cfg;
-    cfg.platform = "host-test";
-    cfg.base_files_dir = tmp.generic_string();
-    cfg.auto_provision_builtin_manager = false;
-    cfg.image = std::make_unique<DummyBinaryImage>();
-    cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
-    cfg.logger = std::make_unique<ConsoleLogger>();
-    cfg.storage = std::make_unique<TempDirectoryStorage>(tmp);
+    auto cfg = make_test_runtime_config(tmp, {.with_mock_node_ops = false});
 
     RuntimeHost host;
     const auto summary = host.start(std::move(cfg));
@@ -2240,7 +2144,8 @@ void test_c_abi_v2_convergence_and_cpp_sdk() {
 ARK_REGISTER_TEST(sdk_contracts, test_lean_core_and_modbus_c_abi);
 ARK_REGISTER_TEST(sdk_contracts, test_declarative_bindings_and_module_self_registration);
 ARK_REGISTER_TEST(sdk_contracts, test_c_abi_v1_freeze_and_layout_locks);
-ARK_REGISTER_TEST(sdk_contracts, test_c_abi_dogfooding_and_contract_upgrades);
+ARK_REGISTER_TEST(sdk_contracts, test_c_abi_mod_context_and_scene_handle_security);
+ARK_REGISTER_TEST(sdk_contracts, test_c_abi_standalone_replay_dogfooding);
 ARK_REGISTER_TEST(sdk_contracts, test_lua_api_stability_tiers_and_manifest_gating);
 ARK_REGISTER_TEST(sdk_contracts, test_native_lua_bridge_and_standalone_replay_isolation);
 ARK_REGISTER_TEST(sdk_contracts, test_all_first_party_extensions_externalized);

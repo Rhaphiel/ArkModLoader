@@ -3,9 +3,6 @@
 
 int lua_input_pipeline_register_gesture_rule(lua_State* L);
 int lua_input_pipeline_register_dynamic_area(lua_State* L);
-int lua_input_pipeline_set_arctap_horizontal_span(lua_State* L);
-int lua_input_pipeline_on_touch_move(lua_State* L);
-int lua_input_pipeline_on_continuous_tick(lua_State* L);
 
 [[maybe_unused]] inline void encode_active_finger(lua_State* L, const ArkActiveFingerSample& value) {
     lua_createtable(L, 0, 9);
@@ -28,15 +25,9 @@ int lua_input_pipeline_on_continuous_tick(lua_State* L);
 [[maybe_unused]] inline ArkGestureRuleSpec decode_gesture_rule_spec(lua_State* L, int idx) {
     const int abs_idx = lua_absindex(L, idx);
     ArkGestureRuleSpec out{};
-    lua_getfield(L, abs_idx, "timing_ms");
-    out.timing_ms = (lua_isinteger(L, -1) || lua_isnumber(L, -1)) ? static_cast<int32_t>(lua_tointeger(L, -1)) : static_cast<int32_t>(0);
-    lua_pop(L, 1);
-    lua_getfield(L, abs_idx, "early_ms");
-    out.early_ms = (lua_isinteger(L, -1) || lua_isnumber(L, -1)) ? static_cast<int32_t>(lua_tointeger(L, -1)) : static_cast<int32_t>(100);
-    lua_pop(L, 1);
-    lua_getfield(L, abs_idx, "late_ms");
-    out.late_ms = (lua_isinteger(L, -1) || lua_isnumber(L, -1)) ? static_cast<int32_t>(lua_tointeger(L, -1)) : static_cast<int32_t>(100);
-    lua_pop(L, 1);
+    out.timing_ms = lua_bind::integer_field<int32_t>(L, abs_idx, "timing_ms").value_or(0);
+    out.early_ms = lua_bind::integer_field<int32_t>(L, abs_idx, "early_ms").value_or(100);
+    out.late_ms = lua_bind::integer_field<int32_t>(L, abs_idx, "late_ms").value_or(100);
     lua_getfield(L, abs_idx, "min_x");
     out.min_x = lua_isnumber(L, -1) ? static_cast<float>(lua_tonumber(L, -1)) : static_cast<float>(-850.0);
     lua_pop(L, 1);
@@ -111,6 +102,40 @@ static int lua_input_pipeline_status(lua_State* L) {
     return 1;
 }
 
+static int lua_input_pipeline_set_arctap_horizontal_span(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    const auto arg3 = static_cast<uint64_t>(luaL_checkinteger(L, 1));
+    const auto arg4 = static_cast<float>(luaL_checknumber(L, 2));
+    const auto arg5 = static_cast<float>(luaL_checknumber(L, 3));
+    auto* service = host ? host->service<AdvancedInputService>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    const auto arg1 = host;
+    const auto arg2 = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
+    lua_pushboolean(L, static_cast<bool>(set_arctap_horizontal_span_lua(*service, arg1, arg2, arg3, arg4, arg5)));
+    return 1;
+}
+
+static int lua_input_pipeline_on_touch_move(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    auto* service = host ? host->service<AdvancedInputService>() : nullptr;
+    if (!service) {
+        lua_pushinteger(L, static_cast<lua_Integer>(0));
+        return 1;
+    }
+    const auto arg1 = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
+    auto arg2_ref = lua_bind::retain_lua_ref(L, host, 1);
+    const std::string arg2_owner = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
+    auto arg2 = [host, arg2_ref, arg2_owner](int32_t clock_ms, const std::vector<ArkActiveFingerSample>& fingers) {
+        lua_bind::invoke_lua_callback(host, arg2_ref, arg2_owner, "input_pipeline.on_touch_move error", 2, [&](lua_State* vm_) { lua_pushinteger(vm_, static_cast<lua_Integer>(clock_ms)); lua_createtable(vm_, static_cast<int>(fingers.size()), 0); for (size_t ci_ = 0; ci_ < fingers.size(); ++ci_) {     encode_active_finger(vm_, fingers[ci_]);     lua_rawseti(vm_, -2, static_cast<lua_Integer>(ci_ + 1)); } }, false);
+    };
+    lua_pushinteger(L, static_cast<lua_Integer>(service->register_lua_touch_move_hook(arg1, std::move(arg2))));
+    return 1;
+}
+
 static int lua_input_pipeline_get_active_fingers(lua_State* L) {
     auto* host = lua_bind::get_host(L);
     auto* service = host ? host->service<AdvancedInputService>() : nullptr;
@@ -124,6 +149,24 @@ static int lua_input_pipeline_get_active_fingers(lua_State* L) {
         encode_active_finger(L, value[i]);
         lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
     }
+    return 1;
+}
+
+static int lua_input_pipeline_on_continuous_tick(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    auto* service = host ? host->service<AdvancedInputService>() : nullptr;
+    if (!service) {
+        lua_pushinteger(L, static_cast<lua_Integer>(0));
+        return 1;
+    }
+    const auto arg1 = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
+    auto arg2_ref = lua_bind::retain_lua_ref(L, host, 1);
+    const std::string arg2_owner = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
+    auto arg2 = [host, arg2_ref, arg2_owner](int32_t clock_ms) {
+        lua_bind::invoke_lua_callback(host, arg2_ref, arg2_owner, "input_pipeline.on_continuous_tick error", 1, [&](lua_State* vm_) { lua_pushinteger(vm_, static_cast<lua_Integer>(clock_ms)); }, false);
+    };
+    lua_pushinteger(L, static_cast<lua_Integer>(service->register_lua_continuous_hook(arg1, std::move(arg2))));
     return 1;
 }
 
@@ -144,18 +187,10 @@ static int lua_input_pipeline_set_autoplay(lua_State* L) {
 static int lua_input_pipeline_set_timing_windows(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
     ArkTimingWindowOverride arg2{};
-    lua_getfield(L, 1, "max_pure_ms");
-    arg2.max_pure_ms = (lua_isinteger(L, -1) || lua_isnumber(L, -1)) ? static_cast<int32_t>(lua_tointeger(L, -1)) : static_cast<int32_t>(25);
-    lua_pop(L, 1);
-    lua_getfield(L, 1, "pure_ms");
-    arg2.pure_ms = (lua_isinteger(L, -1) || lua_isnumber(L, -1)) ? static_cast<int32_t>(lua_tointeger(L, -1)) : static_cast<int32_t>(50);
-    lua_pop(L, 1);
-    lua_getfield(L, 1, "far_ms");
-    arg2.far_ms = (lua_isinteger(L, -1) || lua_isnumber(L, -1)) ? static_cast<int32_t>(lua_tointeger(L, -1)) : static_cast<int32_t>(100);
-    lua_pop(L, 1);
-    lua_getfield(L, 1, "lost_ms");
-    arg2.lost_ms = (lua_isinteger(L, -1) || lua_isnumber(L, -1)) ? static_cast<int32_t>(lua_tointeger(L, -1)) : static_cast<int32_t>(120);
-    lua_pop(L, 1);
+    arg2.max_pure_ms = lua_bind::integer_field<int32_t>(L, 1, "max_pure_ms").value_or(25);
+    arg2.pure_ms = lua_bind::integer_field<int32_t>(L, 1, "pure_ms").value_or(50);
+    arg2.far_ms = lua_bind::integer_field<int32_t>(L, 1, "far_ms").value_or(100);
+    arg2.lost_ms = lua_bind::integer_field<int32_t>(L, 1, "lost_ms").value_or(120);
     auto* host = lua_bind::get_host(L);
     auto* service = host ? host->service<AdvancedInputService>() : nullptr;
     if (!service) {

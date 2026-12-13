@@ -2,7 +2,7 @@
 
 ArkModLoader 支持 **Lua 5.4.7 脚本 Mod**、**纯解释态 WebAssembly（WAMR 2.4.6）Mod**、**C11 / C++20 原生 Mod** 以及 **混合（Lua + Wasm / Native + Lua）Mod**，统一通过 Mod 根目录下的 `mod.json` 声明元数据。
 
-> 提示：项目当前对应 `2.9.0-beta` 版本，部分实验性接口和边缘行为仍可能微调，编写 Mod 时建议对返回值与能力可用性做好判空处理。Lua Mod 可直接通过 `require("ark_stdlib.*")` 复用内置只读标准库（`event_helpers` / `layout_presets` / `ui_components` / `theme_kit` / `practice_kit`）。
+> 提示：项目当前对应 `3.0.0-beta` 版本，部分实验性接口和边缘行为仍可能微调，编写 Mod 时建议对返回值与能力可用性做好判空处理。Lua Mod 可直接通过 `require("ark_stdlib.*")` 复用内置只读标准库（`event_helpers` / `layout_presets` / `ui_components` / `theme_kit` / `practice_kit`）。
 
 ---
 

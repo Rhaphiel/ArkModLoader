@@ -92,7 +92,7 @@ std::shared_ptr<LuaVmCore> LuaScriptHost::find_vm_locked(std::string_view mod_id
     return core;
 }
 
-std::shared_ptr<LuaVmCore> LuaScriptHost::find_vm_locked(const std::shared_ptr<bool>& token) {
+std::shared_ptr<LuaVmCore> LuaScriptHost::find_vm_locked(const std::shared_ptr<LuaVmToken>& token) {
     if (!token) return {};
     if (system_vm_->token() == token) return system_vm_;
     for (const auto& [_, vm] : user_vms_) {
@@ -102,13 +102,16 @@ std::shared_ptr<LuaVmCore> LuaScriptHost::find_vm_locked(const std::shared_ptr<b
 }
 
 LuaScriptHost::ScopedVm::ScopedVm(LuaScriptHost& host, std::string_view mod_id, bool create)
-    : host_(host), previous_(host.selected_vm_), current_(host.find_vm_locked(mod_id, create)) {
-    if (current_) host_.selected_vm_ = current_.get();
-}
+    : ScopedVm(host, host.find_vm_locked(mod_id, create)) {}
 
-LuaScriptHost::ScopedVm::ScopedVm(LuaScriptHost& host, const std::shared_ptr<bool>& token)
-    : host_(host), previous_(host.selected_vm_), current_(host.find_vm_locked(token)) {
-    if (current_) host_.selected_vm_ = current_.get();
+LuaScriptHost::ScopedVm::ScopedVm(LuaScriptHost& host, const std::shared_ptr<LuaVmToken>& token)
+    : ScopedVm(host, host.find_vm_locked(token)) {}
+
+LuaScriptHost::ScopedVm::ScopedVm(LuaScriptHost& host, std::shared_ptr<LuaVmCore> vm)
+    : host_(host), previous_(host.selected_vm_), current_(std::move(vm)) {
+    if (!current_) return;
+    host_.selected_vm_ = current_.get();
+    if (auto* L = current_->state()) current_->token()->drain_locked(L);
 }
 
 LuaScriptHost::ScopedVm::~ScopedVm() {
@@ -120,11 +123,6 @@ void LuaScriptHost::for_each_vm_state_locked(const std::function<void(lua_State*
     for (const auto& [_, vm] : user_vms_) {
         if (auto* L = vm->state()) visit(L);
     }
-}
-
-void LuaScriptHost::release_registry_ref(const std::shared_ptr<bool>& token, int ref) {
-    std::lock_guard lock(vm_mutex());
-    if (auto core = find_vm_locked(token)) core->release_registry_ref_locked(ref);
 }
 
 void LuaScriptHost::log(ArkLogLevel level, std::string_view msg) const {

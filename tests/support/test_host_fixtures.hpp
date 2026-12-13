@@ -1,8 +1,9 @@
 #pragma once
 
 #include <filesystem>
-
+#include <iostream>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -13,17 +14,27 @@ namespace ark::tests {
 
 class TempDirectoryStorage final : public core::IStorageProvider {
 public:
-    explicit TempDirectoryStorage(std::filesystem::path root) : root_(std::move(root)) {}
-    std::string mods_root_dir() const override { return (root_ / "mods").generic_string(); }
-    std::string cache_dir() const override { return (root_ / "cache").generic_string(); }
-    std::string logs_dir() const override { return (root_ / "logs").generic_string(); }
+    explicit TempDirectoryStorage(std::filesystem::path root = {}, bool allow_directories = false)
+        : root_(std::move(root)), allow_directories_(allow_directories) {}
+    std::string mods_root_dir() const override {
+        return root_.empty() ? std::string{} : (root_ / "mods").generic_string();
+    }
+    std::string cache_dir() const override {
+        return root_.empty() ? std::string{} : (root_ / "cache").generic_string();
+    }
+    std::string logs_dir() const override {
+        return root_.empty() ? std::string{} : (root_ / "logs").generic_string();
+    }
     bool file_exists(std::string_view p) const override {
         std::error_code ec;
-        return std::filesystem::is_regular_file(std::filesystem::path(p), ec);
+        return allow_directories_
+                   ? std::filesystem::exists(std::filesystem::path(p), ec)
+                   : std::filesystem::is_regular_file(std::filesystem::path(p), ec);
     }
 
 private:
     std::filesystem::path root_;
+    bool allow_directories_ = false;
 };
 
 class MockStorage final : public ark::core::IStorageProvider {
@@ -89,14 +100,26 @@ private:
 
 class DummyBinaryImage final : public ark::core::IBinaryImage {
 public:
-    std::string image_name() const override { return "dummy"; }
-    std::string build_id() const override { return "dummy"; }
-    uintptr_t base_address() const override { return 0; }
+    explicit DummyBinaryImage(std::string build_id = "dummy",
+                              std::string image_name = "dummy",
+                              uintptr_t base_address = 0)
+        : build_id_(std::move(build_id)),
+          image_name_(std::move(image_name)),
+          base_address_(base_address) {}
+
+    std::string image_name() const override { return image_name_; }
+    std::string build_id() const override { return build_id_; }
+    uintptr_t base_address() const override { return base_address_; }
     std::optional<ark::core::SectionView> text_section() const override { return std::nullopt; }
     std::optional<ark::core::SectionView> rodata_section() const override { return std::nullopt; }
     std::optional<ark::core::SectionView> relro_section() const override { return std::nullopt; }
     void* find_exported_symbol(std::string_view) const override { return nullptr; }
     std::optional<uintptr_t> read_relro_pointer(uintptr_t) const override { return std::nullopt; }
+
+private:
+    std::string build_id_;
+    std::string image_name_;
+    uintptr_t base_address_ = 0;
 };
 
 } // namespace ark::tests

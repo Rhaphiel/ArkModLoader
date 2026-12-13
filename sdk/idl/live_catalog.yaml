@@ -738,6 +738,25 @@ lua:
           stability: experimental
           auto_gate: false
         - name: on_custom_favorite
+          bind:
+            service: LiveCatalogService
+            method: on_custom_favorite_click
+            args:
+              - [owner]
+              - - lua_cb
+                - 1
+                - error_label: "catalog.on_custom_favorite"
+                  params:
+                    - ["const std::string&", sid, string]
+                    - ["const std::string&", pid, string]
+                    - ["void*", _cell, null]
+                    - [bool, act, bool]
+                  ret:
+                    kind: bool_default_false
+              - [i32, 2, 0]
+            read_order: [3, 1, 2]
+            before_service: 1
+            result: integer
           c_fn: lua_catalog_on_custom_favorite
           capability: ARK_CAP_NONE
           tier: standard
@@ -761,6 +780,22 @@ lua:
           stability: experimental
           auto_gate: false
         - name: on_custom_cell_update
+          bind:
+            service: LiveCatalogService
+            method: on_custom_cell_update
+            args:
+              - [owner]
+              - - lua_cb
+                - 1
+                - error_label: "catalog.on_custom_cell_update"
+                  params:
+                    - ["const std::string&", sid, string]
+                    - [int32_t, rc, integer]
+                    - ["void*", cell, [wrap_node, IUiBridgePort]]
+              - [i32, 2, 0]
+            read_order: [3, 1, 2]
+            before_service: 1
+            result: integer
           c_fn: lua_catalog_on_custom_cell_update
           capability: ARK_CAP_NONE
           tier: standard
@@ -785,6 +820,17 @@ lua:
           stability: experimental
           auto_gate: false
         - name: on_collision_notice
+          bind:
+            service: LiveCatalogService
+            method: on_collision_notice
+            args:
+              - [owner]
+              - - lua_cb
+                - 1
+                - error_label: "catalog.on_collision_notice"
+                  params:
+                    - ["const CollisionReport&", rep, [encoder, encode_collision_report]]
+            result: integer
           c_fn: lua_catalog_on_collision_notice
           capability: ARK_CAP_NONE
           tier: standard
@@ -810,6 +856,14 @@ lua:
           auto_gate: false
           c_equiv: ArkLiveCatalogAPI.unregister_collision_notice
         - name: live_status
+          bind:
+            service: LiveCatalogService
+            method: status
+            result: record
+            fields:
+              - [extend_encoder, encode_live_catalog_status, self]
+              - [service_string_array, custom_songs, list_live_custom_song_ids]
+              - [service_string_array, custom_packs, list_live_custom_pack_ids]
           c_fn: lua_catalog_live_status
           capability: ARK_CAP_NONE
           tier: standard

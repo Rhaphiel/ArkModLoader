@@ -221,8 +221,14 @@ bool NativeHookRegistry::hook_vtable_slot(std::string_view owner_mod_id,
 
     auto it = vtable_chains_.find(key);
     if (it == vtable_chains_.end()) {
-        // Pre-seed next_slot with the current slot value before patching to prevent concurrent null call.
+        // Pre-seed next_slot with the pristine slot target before patching to prevent concurrent
+        // null calls or recursive re-entry through an AOT-bridged vtable stub.
         void* current_fn = *vtable_slot_addr;
+        if (image_) {
+            if (auto pristine = image_->read_relro_pointer(reinterpret_cast<uintptr_t>(vtable_slot_addr))) {
+                current_fn = reinterpret_cast<void*>(*pristine);
+            }
+        }
         entry->next_slot->store(current_fn, std::memory_order_release);
         if (publish_next_slot) publish_next_slot->store(next_ptr, std::memory_order_release);
 

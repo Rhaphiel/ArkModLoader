@@ -450,8 +450,9 @@ void clear_restored_attestations(const HotReloadConfig& cfg, const std::vector<s
 
 BackupArchiveResult HotReloadManager::export_full_backup(std::string_view dest_zip_path,
                                                          uint32_t schema_version) const {
-    std::lock_guard install_lock(install_mutex_);
     BackupArchiveResult out;
+    LifecycleGate gate(*this, LifecycleOp::Export, &out.error);
+    if (!gate) return out;
     if (schema_version != 1u && schema_version != 2u) {
         out.error = "Unsupported backup schema version: " + std::to_string(schema_version);
         return out;
@@ -670,17 +671,17 @@ bool HotReloadManager::recover_interrupted_restore(const HotReloadConfig& cfg, s
 
 RestoreBackupResult HotReloadManager::restore_full_backup(std::string_view src_zip_path) {
     RestoreBackupResult result;
-    std::unique_lock install_lock(install_mutex_);
+    LifecycleGate gate(*this, LifecycleOp::Restore, &result.error);
+    if (!gate) return result;
     if (b_.base_files_dir.empty() || b_.mods_root_dir.empty() || src_zip_path.empty()) {
         result.error = "Missing backup path or restore directory";
         return result;
     }
-    if (!recover_interrupted_installs_locked()) {
+    if (!recover_interrupted_installs_gated()) {
         result.error = "Unresolved file transaction, restart before restoring a backup";
         return result;
     }
     fs::path work;
-    std::unique_lock state_lock(mutex_, std::defer_lock);
     ScopedWritePause write_pause(b_.set_backup_writes_paused);
     try {
         const auto base = core::path_from_utf8(b_.base_files_dir);
@@ -706,10 +707,14 @@ RestoreBackupResult HotReloadManager::restore_full_backup(std::string_view src_z
         if (!zip.ok) throw std::runtime_error("Cannot extract backup: " + zip.error);
 
         const auto plan = prepare_restore(stage, b_, result);
-        state_lock.lock();
-        if (!active_native_mods_.empty()) throw std::runtime_error("Disable active native mods and restart first");
+        bool allow_native_dcl = false;
+        {
+            std::lock_guard lock(mutex_);
+            if (!active_native_mods_.empty()) throw std::runtime_error("Disable active native mods and restart first");
+            allow_native_dcl = allow_unbundled_native_extensions_;
+        }
         for (const auto& item : plan) {
-            if (!item.directory) prepare_document(item, stage / "ready" / item.key, allow_unbundled_native_extensions_);
+            if (!item.directory) prepare_document(item, stage / "ready" / item.key, allow_native_dcl);
         }
         write_pause.pause();
         publish_restore(work, plan, b_);
@@ -727,10 +732,14 @@ RestoreBackupResult HotReloadManager::restore_full_backup(std::string_view src_z
 
     // The directory rename above is the commit point. No live VM, VFS mount
     // or settings cache has been touched yet. Reload disk caches while writes
-    // remain paused, then resume writes and release locks before running user scripts.
-    load_toggle_overrides_locked();
-    state_write_errors_.clear();
-    state_lock.unlock();
+    // remain paused, then resume writes before running user scripts — never
+    // holding mutex_ across user callbacks while LifecycleGate keeps the
+    // restore serialized until reload completes.
+    {
+        std::lock_guard lock(mutex_);
+        load_toggle_overrides_locked();
+        state_write_errors_.clear();
+    }
     clear_restored_attestations(b_, result.restored_mod_ids);
     std::error_code ec;
     fs::rename(work / "committed", work / "stage", ec);
@@ -738,8 +747,7 @@ RestoreBackupResult HotReloadManager::restore_full_backup(std::string_view src_z
     if (ec && b_.logger) b_.logger->log(ARK_LOG_WARN, "HotReload", "Restore cleanup deferred: " + ec.message());
     if (b_.on_backup_restored) b_.on_backup_restored();
     write_pause.resume();
-    install_lock.unlock();
-    (void)reload_all_mods();
+    (void)reload_after_mutation();
     result.ok = true;
     return result;
 }

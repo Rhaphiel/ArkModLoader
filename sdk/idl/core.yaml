@@ -792,6 +792,7 @@ lua:
           - [bool, safe_mode, safe_mode]
           - [bool, requires_restart, requires_restart]
           - [bool, safe_mode_exit_scheduled, safe_mode_exit_scheduled]
+          - [bool, busy, busy]
           - [integer, discovered, discovered]
           - [integer, loaded, loaded]
           - [integer, quarantined, quarantined]
@@ -1565,6 +1566,20 @@ lua:
           stability: stable
           auto_gate: false
         - name: import_archive
+          bind:
+            service: HotReloadManager
+            method: import_mod_archive
+            args:
+              - [cstr, 1]
+              - [cstr, 2, ""]
+            before_service: 2
+            result: tuple
+            fields:
+              - [integer, imported_count]
+              - [c_string, error]
+              - [string_array, imported_ids]
+              - [string, target_subdir]
+            missing: [0, "Manager unavailable", [], ""]
           c_fn: lua_manager_import_archive
           capability: ARK_CAP_NONE
           tier: standard
@@ -1573,6 +1588,11 @@ lua:
           stability: stable
           auto_gate: false
         - name: import_pending
+          bind:
+            service: HotReloadManager
+            method: import_pending_mods
+            result: int_error
+            missing: "Manager unavailable"
           c_fn: lua_manager_import_pending
           capability: ARK_CAP_NONE
           tier: standard
@@ -1758,6 +1778,21 @@ lua:
           signature: "(mod_id?: string) -> boolean"
           doc: "Reset accumulated per-mod resource accounting metrics for one mod or all mods"
         - name: crash_status
+          bind:
+            service: CrashGuard
+            method: status
+            missing: default
+            result: record
+            fields:
+              - [bool, safe_mode, safe_mode]
+              - [bool, safe_mode_exit_scheduled, safe_mode_exit_scheduled]
+              - [integer, consecutive_crashes, consecutive_crashes]
+              - [string, last_culprit_mod, last_culprit_mod]
+              - [string, last_crash_phase, last_crash_phase]
+              - [integer, last_crash_signal, last_crash_signal]
+              - [bool, targeted_quarantine_applied, targeted_quarantine_applied]
+              - [string, safe_mode_reason, safe_mode_reason]
+              - [service_size, quarantined_count, quarantined_mods]
           c_fn: lua_manager_crash_status
           capability: ARK_CAP_NONE
           tier: standard

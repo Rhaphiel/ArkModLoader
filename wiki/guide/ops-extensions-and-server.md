@@ -8,7 +8,7 @@ ArkModLoader 在 **`ops`（网络运维）扩展组** 中提供两个**完全可
 | **`ark.updater`** | `libark_updater_ext.{so,dylib}` | `ark.updater.*` / `ArkUpdaterAPI` | **Ed25519 验签**社区发布清单、L1 `.amod`/Profile 零重打包热更新、L2 本机重打包（Android APK v2 重签安装 / iOS 未签名 IPA 导出与侧载交接） |
 
 ::: tip 完全可选、零耦合设计
-- 两个扩展均仅依赖公开 C-ABI v2.0（`sdk/c_api/`），**不安装它们不会对主程序、内核服务或任何其他第一方扩展/用户 Mod 产生任何影响**。
+- 两个扩展均仅依赖公开 C-ABI（`sdk/c_api/`，`v2.0+`，当前宿主 `v2.2`），**不安装它们不会对主程序、内核服务或任何其他第一方扩展/用户 Mod 产生任何影响**。
 - 编译期可通过 `-DARK_EXT_OPS=OFF` 完全裁剪（所有 `*-kernel` 预设已默认关闭）；即使编译期启用，打包 APK/IPA 时省略对应的 `.so`/`.dylib`，运行时也会静默降级该扩展，其余模块照常启动。
 - **CrashGuard 安全模式（Safe Mode）存活**：当其他业务 Mod 触发连续启动崩溃进入安全模式时，内核会自动跳过游戏玩法/展示扩展，但**保留已安装的 `ark.diagnostics` 与 `ark.updater`**（且网络层在安全模式下不安装任何游戏 Hook），以便用户导出崩溃日志或拉取修复版更新。若 `ops` 扩展自身发生崩溃被 CrashGuard 单独隔离，同样会被跳过以防死循环。
 :::
@@ -200,22 +200,22 @@ python tools/patcher/ark_patcher.py build-bridge-dex --with-updater --out build/
 
 # 2. 打包发布清单与 Ed25519 签名（--copy-artifacts 会把全部可发布文件复制到 dist/artifacts/）
 python tools/release_packager.py build `
-  --version 2.9.0-beta `
+  --version 3.0.0-beta `
   --channel beta `
-  --notes "C-ABI v2.1、三层领域治理、VFS 非阻塞 I/O 与 UTF-8 路径" `
-  --base-url https://releases.example.org/v2.9.0-beta `
+  --notes "初步的 iOS 可用性（静态 FMOD、AOT 静态虚表桥与全仓二进制审计修复）、ArkRuntimeServicesAPI v1.8 与 Hidden+/校准沙盒修复" `
+  --base-url https://releases.example.org/v3.0.0-beta `
   --android-build-dir build/release-android `
   --ios-build-dir build/ios-arm64-cross `
   --bridge-dex build/ark_platform_bridge.dex `
-  --out-dir ./dist/v2.9.0-beta `
+  --out-dir ./dist/v3.0.0-beta `
   --key ./release_keys/community-release-v1.priv.json `
   --copy-artifacts
 
 # 3. 本地自检清单签名与所有产物 SHA-256
 python tools/release_packager.py verify `
-  ./dist/v2.9.0-beta/release-manifest.json `
+  ./dist/v3.0.0-beta/release-manifest.json `
   --pubkey ./release_keys/community-release-v1.pub.json `
-  --artifacts-dir ./dist/v2.9.0-beta/artifacts
+  --artifacts-dir ./dist/v3.0.0-beta/artifacts
 ```
 
 仅更新加载器内核时，将本次发布的加载器文件单独放进传给 `--android-build-dir` 或 `--ios-build-dir` 的目录。已有社区自更新能力的 Android 母包继续使用现有 Bridge DEX，生成清单时省略 `--bridge-dex`。
@@ -231,15 +231,15 @@ python tools/release_packager.py verify `
 
 #### 方案 A：GitHub Releases（零成本推荐）
 
-1. 将 `--base-url` 设为 `https://github.com/<owner>/<repo>/releases/download/v2.9.0-beta` 重新执行 `build`。
-2. 创建 Tag `v2.9.0-beta` 的 GitHub Release，上传 `release-manifest.json`、`release-manifest.json.sig` 以及 `dist/v2.9.0-beta/artifacts/` 下的全部 `.so` / `.dylib` / `.dex` / `.amod`。
+1. 将 `--base-url` 设为 `https://github.com/<owner>/<repo>/releases/download/v3.0.0-beta` 重新执行 `build`。
+2. 创建 Tag `v3.0.0-beta` 的 GitHub Release，上传 `release-manifest.json`、`release-manifest.json.sig` 以及 `dist/v3.0.0-beta/artifacts/` 下的全部 `.so` / `.dylib` / `.dex` / `.amod`。
 3. 将测试版标为预发布。客户端 `manifest_url` 使用该 Tag 下的清单地址。
-   `https://github.com/<owner>/<repo>/releases/download/v2.9.0-beta/release-manifest.json`
+   `https://github.com/<owner>/<repo>/releases/download/v3.0.0-beta/release-manifest.json`
    GitHub 的 `latest` 路径只选择正式发布。
 
 #### 方案 B：自托管 Nginx / Caddy / 对象存储（R2 / S3 / OSS）
 
-将 `release-manifest.json`、`release-manifest.json.sig` 与 `artifacts/*` 上传至静态站点目录 `/var/www/ark-releases/v2.9.0-beta/`，同时保留软链 `/var/www/ark-releases/latest/` 指向最新版本。
+将 `release-manifest.json`、`release-manifest.json.sig` 与 `artifacts/*` 上传至静态站点目录 `/var/www/ark-releases/v3.0.0-beta/`，同时保留软链 `/var/www/ark-releases/latest/` 指向最新版本。
 
 Nginx 参考配置：
 

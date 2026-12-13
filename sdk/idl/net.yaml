@@ -225,7 +225,37 @@ lua:
           - [bool, allow_custom_song_scores, allow_custom_song_scores]
           - [bool, allow_modified_gameplay_scores, allow_modified_gameplay_scores]
           - [bool, allow_cloud_sync_custom_songs, allow_cloud_sync_custom_songs]
-    decoders: []
+      - name: encode_net_response
+        source: runtime/lua_projection/net_lua_bind.cpp
+        cpp_type: NetResponse
+        fields:
+          - [integer, status, status]
+          - [string, body, body]
+          - [nonempty_string, error, error]
+          - [nonempty_string, final_url, final_url]
+          - [nonempty_string, downloaded_path, downloaded_path]
+          - [nonempty_string, sha256, sha256]
+          - [integer, bytes_received, bytes_received]
+          - [nonempty_string_pair_map, headers, headers]
+    decoders:
+      - name: decode_net_request
+        source: runtime/lua_projection/net_lua_bind.cpp
+        cpp_type: NetRequest
+        fields:
+          - [lstring, endpoint, endpoint]
+          - [lstring, url, url]
+          - [nonempty_lstring, method, method]
+          - [lstring, path, path]
+          - [lstring, body, body]
+          - [lstring_alias, [download_path, dest_path], download_path]
+          - [lstring, expected_sha256, expected_sha256]
+          - [string_pair_vec, headers, headers]
+          - [bool, follow_redirects, follow_redirects]
+          - [pos_u32, max_redirects, max_redirects]
+          - [pos_u32, connect_timeout_ms, connect_timeout_ms]
+          - [pos_u32, read_timeout_ms, read_timeout_ms]
+          - [pos_u32, total_timeout_ms, total_timeout_ms]
+          - [pos_size, max_body_bytes, max_body_bytes]
   namespaces:
     - path: net
       since: "0.3"
@@ -263,6 +293,40 @@ lua:
           stability: stable
           auto_gate: false
         - name: request
+          bind:
+            service: NetService
+            method: submit
+            args:
+              - [mod_id]
+              - [move, [decoder, 1, decode_net_request]]
+              - - lua_cb
+                - 2
+                - optional: true
+                  cpp_type: NetService::ResponseCallback
+                  error_label: "net callback"
+                  params:
+                    - [uint64_t, req_id, null]
+                    - ["const NetResponse&", resp, [encoder, encode_net_response]]
+                  extra_pushes:
+                    - [param, req_id, integer]
+              - - lua_cb
+                - 3
+                - optional: true
+                  cpp_type: NetService::ProgressCallback
+                  error_label: "net progress"
+                  params:
+                    - [uint64_t, req_id, null]
+                    - [uint64_t, rx, integer]
+                    - [int64_t, total, integer]
+                  extra_pushes:
+                    - [param, req_id, integer]
+            read_order: [2, 1, 3, 4]
+            before_service: 1
+            error_at: 2
+            capability_guard: [ARK_CAP_NET_ROUTE, "net_route capability required"]
+            missing: "NetService unavailable"
+            result: nil_error_ref
+            nil_error_kind: nonzero_u64
           c_fn: lua_net_request
           capability: ARK_CAP_NET_ROUTE
           tier: privileged
@@ -274,6 +338,40 @@ lua:
           signature: "(spec: table, on_complete?: fun(resp: table, req_id: integer), on_progress?: fun(received: integer, total: integer, req_id: integer)) -> integer?, string?"
           doc: "Submit an async HTTP request (named endpoint, 'community', or dynamic non-official CDN url) with optional headers, redirects, timeouts, or disk streaming"
         - name: download
+          bind:
+            service: NetService
+            function: submit_lua_net_download
+            args:
+              - [mod_id]
+              - [move, [decoder, 1, decode_net_request]]
+              - - lua_cb
+                - 2
+                - optional: true
+                  cpp_type: NetService::ResponseCallback
+                  error_label: "net callback"
+                  params:
+                    - [uint64_t, req_id, null]
+                    - ["const NetResponse&", resp, [encoder, encode_net_response]]
+                  extra_pushes:
+                    - [param, req_id, integer]
+              - - lua_cb
+                - 3
+                - optional: true
+                  cpp_type: NetService::ProgressCallback
+                  error_label: "net progress"
+                  params:
+                    - [uint64_t, req_id, null]
+                    - [uint64_t, rx, integer]
+                    - [int64_t, total, integer]
+                  extra_pushes:
+                    - [param, req_id, integer]
+            read_order: [2, 1, 3, 4]
+            before_service: 1
+            error_at: 3
+            capability_guard: [ARK_CAP_NET_ROUTE, "net_route capability required"]
+            missing: "NetService unavailable"
+            result: nil_error_ref
+            nil_error_kind: nonzero_u64
           c_fn: lua_net_download
           capability: ARK_CAP_NET_ROUTE
           tier: privileged
@@ -306,6 +404,19 @@ lua:
           signature: "(request_id: integer) -> boolean"
           doc: "Cancel an in-flight or queued HTTP request or download"
         - name: poll
+          bind:
+            service: NetService
+            method: take_response
+            args:
+              - [mod_id]
+              - [u64, 1]
+            read_order: [2, 1]
+            before_service: 1
+            capability_guard: [ARK_CAP_NET_ROUTE, "net_route capability and NetService required"]
+            missing: "net_route capability and NetService required"
+            result: nil_error_ref
+            nil_error_kind: encoder
+            encoder: encode_net_response
           c_fn: lua_net_poll
           capability: ARK_CAP_NET_ROUTE
           tier: privileged

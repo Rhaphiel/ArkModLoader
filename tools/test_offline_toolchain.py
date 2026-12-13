@@ -1084,6 +1084,243 @@ class OfflineToolchainTests(unittest.TestCase):
             )
             self.assertNotEqual(rc_fail, 0)
 
+    def test_ios_patch_ipa_app_name_and_icon_branding(self) -> None:
+        from patcher import ios_branding
+
+        with tempfile.TemporaryDirectory(prefix="ark_ios_brand_") as td:
+            tmp = pathlib.Path(td)
+            macho_bytes, _ = _build_synthetic_ios_macho_exe(
+                "fedcba9876543210fedcba9876543210", add_code_sig=True
+            )
+            in_ipa = tmp / "base.ipa"
+            with zipfile.ZipFile(in_ipa, "w") as zf:
+                zf.writestr(
+                    "Payload/Arc-mobile.app/Info.plist",
+                    plistlib.dumps(
+                        {
+                            "CFBundleIdentifier": "moe.low.arc",
+                            "CFBundleExecutable": "Arc-mobile",
+                            "CFBundleDisplayName": "Arcaea",
+                            "CFBundleName": "Arc-mobile",
+                            "CFBundleShortVersionString": "7.3.1",
+                            "CFBundleVersion": "1",
+                            "CFBundleIconName": "AppIcon",
+                            "CFBundleIcons": {
+                                "CFBundlePrimaryIcon": {
+                                    "CFBundleIconFiles": ["AppIcon60x60"],
+                                    "CFBundleIconName": "AppIcon",
+                                },
+                                "CFBundleAlternateIcons": {"Alt": {"CFBundleIconName": "Alt"}},
+                            },
+                            "CFBundleIcons~ipad": {
+                                "CFBundlePrimaryIcon": {
+                                    "CFBundleIconFiles": ["AppIcon60x60", "AppIcon76x76"],
+                                    "CFBundleIconName": "AppIcon",
+                                }
+                            },
+                        }
+                    ),
+                )
+                zf.writestr("Payload/Arc-mobile.app/Arc-mobile", macho_bytes)
+                zf.writestr("Payload/Arc-mobile.app/AppIcon60x60@2x.png", b"old-icon-bytes")
+                zf.writestr("Payload/Arc-mobile.app/AppIcon76x76@2x~ipad.png", b"old-ipad-bytes")
+                zf.writestr(
+                    "Payload/Arc-mobile.app/en.lproj/InfoPlist.strings",
+                    '"CFBundleDisplayName" = "Arcaea";\n"CFBundleName" = "Arc-mobile";\n'.encode("utf-8"),
+                )
+                zf.writestr(
+                    "Payload/Arc-mobile.app/zh_CN.lproj/InfoPlist.strings",
+                    plistlib.dumps({"CFBundleDisplayName": "Arcaea"}, fmt=plistlib.FMT_BINARY),
+                )
+
+            # Build a 256x256 RGB PNG via the pure-Python encoder to validate both paths.
+            src_rgb = bytes([200, 60, 120] * (256 * 256))
+            icon_png = tmp / "custom_icon.png"
+            icon_png.write_bytes(ios_branding._encode_rgb_png(256, 256, src_rgb))
+
+            # Verify pure-Python decode + downscale directly (for PyInstaller bundles without PIL).
+            dec = ios_branding._decode_png_rgb_pure(icon_png.read_bytes())
+            self.assertIsNotNone(dec)
+            assert dec is not None
+            resized = ios_branding._resize_rgb_pure(dec[0], dec[1], dec[2], 120)
+            self.assertEqual(len(resized), 120 * 120 * 3)
+            self.assertEqual(resized[:3], bytes([200, 60, 120]))
+
+            loader_dylib = tmp / "libarkloader.dylib"
+            loader_dylib.write_bytes(_build_synthetic_ios_loader_dylib())
+            out_ipa = tmp / "branded.ipa"
+            rc = macho_ipa.cmd_patch_ipa(
+                in_ipa,
+                loader_dylib,
+                [],
+                out_ipa,
+                enable_static_bridge=False,
+                app_label="AMLoader",
+                app_icon=icon_png,
+            )
+            self.assertEqual(rc, 0)
+
+            info = macho_ipa.inspect_ipa(out_ipa)
+            self.assertEqual(info["display_name"], "AMLoader")
+            self.assertEqual(info["primary_icon_name"], "")
+            self.assertEqual(info["primary_icon_files"], ["ArkAppIcon60x60"])
+
+            with zipfile.ZipFile(out_ipa, "r") as zout:
+                plist = plistlib.loads(zout.read("Payload/Arc-mobile.app/Info.plist"))
+                self.assertEqual(plist["CFBundleDisplayName"], "AMLoader")
+                self.assertEqual(plist["CFBundleName"], "AMLoader")
+                self.assertEqual(plist["CFBundleExecutable"], "Arc-mobile")
+                self.assertNotIn("CFBundleIconName", plist)
+                self.assertNotIn("CFBundleIconName", plist["CFBundleIcons"]["CFBundlePrimaryIcon"])
+                self.assertNotIn("CFBundleIconName", plist["CFBundleIcons~ipad"]["CFBundlePrimaryIcon"])
+                self.assertIn("Alt", plist["CFBundleIcons"]["CFBundleAlternateIcons"])
+
+                en_str = zout.read("Payload/Arc-mobile.app/en.lproj/InfoPlist.strings").decode("utf-8")
+                self.assertIn('"CFBundleDisplayName" = "AMLoader";', en_str)
+                zh_plist = plistlib.loads(zout.read("Payload/Arc-mobile.app/zh_CN.lproj/InfoPlist.strings"))
+                self.assertEqual(zh_plist["CFBundleDisplayName"], "AMLoader")
+
+                for name, expected_px in (
+                    ("ArkAppIcon60x60@2x.png", 120),
+                    ("ArkAppIcon60x60@3x.png", 180),
+                    ("ArkAppIcon76x76@2x~ipad.png", 152),
+                    ("ArkAppIcon83.5x83.5@2x~ipad.png", 167),
+                    ("AppIcon60x60@2x.png", 120),
+                    ("AppIcon76x76@2x~ipad.png", 152),
+                ):
+                    raw = zout.read(f"Payload/Arc-mobile.app/{name}")
+                    self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"), name)
+                    w, h, bd, ct = struct.unpack_from(">IIBB", raw, 16)
+                    self.assertEqual((w, h, bd, ct), (expected_px, expected_px, 8, 2), name)
+
+    def test_ios_aot_vtable_bridge_emission_and_scanner(self) -> None:
+        from patcher import aot_bridge_emitter as emitter
+        from patcher import macho_vtable_scanner as mvs
+
+        uuid_hex = "aabbccddeeff00112233445566778899"
+        base_vm = 0x100000000
+        text_rva = 0x4000
+        cstr_rva = 0x5000
+        data_const_rva = 0x8000
+        linkedit_off = 0xC000
+
+        # Build __TEXT,__cstring with _ZTS name for AppDelegate
+        cstr = bytearray(b"\x00")
+        zts_rva = cstr_rva + len(cstr)
+        cstr += b"11AppDelegate\x00"
+
+        # Build __TEXT,__text with 4 simple functions (slots 0..3)
+        text = bytearray()
+        fn_rvas = []
+        for idx in range(4):
+            fn_rvas.append(text_rva + len(text))
+            text += struct.pack("<II", 0x52800000 | (idx << 5), 0xD65F03C0)  # mov w0, #idx; ret
+
+        # Build __DATA_CONST,__const with typeinfo + AppDelegate primary vtable (4 slots)
+        dc = bytearray(0x100)
+        ti_off = 0x10
+        vt_hdr_off = 0x40
+        vt_off = vt_hdr_off + 16
+        struct.pack_into("<Q", dc, ti_off + 8, base_vm + zts_rva)
+        struct.pack_into("<qQ", dc, vt_hdr_off, 0, base_vm + data_const_rva + ti_off)
+        for idx, fn_rva in enumerate(fn_rvas):
+            struct.pack_into("<Q", dc, vt_off + idx * 8, base_vm + fn_rva)
+
+        # Build LC_DYLD_INFO_ONLY rebase stream for __DATA_CONST (segment index 1)
+        def _uleb(val: int) -> bytes:
+            out = bytearray()
+            while True:
+                b = val & 0x7F
+                val >>= 7
+                if val:
+                    out.append(b | 0x80)
+                else:
+                    out.append(b)
+                    return bytes(out)
+
+        rebase = bytearray()
+        rebase.append(0x10 | 1)  # REBASE_OPCODE_SET_TYPE_IMM(POINTER)
+        rebase.append(0x20 | 1)  # SET_SEGMENT_AND_OFFSET_ULEB(seg=1)
+        rebase.extend(_uleb(ti_off + 8))
+        rebase.append(0x50 | 1)  # DO_REBASE_IMM_TIMES(1) -> typeinfo.__type_name
+        rebase.append(0x20 | 1)
+        rebase.extend(_uleb(vt_hdr_off + 8))
+        rebase.append(0x50 | 5)  # DO_REBASE_IMM_TIMES(5) -> typeinfo* + 4 vfuncs
+        rebase.append(0x00)      # DONE
+
+        cmds: list[bytes] = []
+        # Segment 0: __TEXT
+        seg_text = bytearray(72 + 80 * 2)
+        struct.pack_into("<II", seg_text, 0, macho_ipa.LC_SEGMENT_64, len(seg_text))
+        seg_text[8:14] = b"__TEXT"
+        struct.pack_into("<QQQQIIII", seg_text, 24, base_vm, data_const_rva, 0, data_const_rva, 5, 5, 2, 0)
+        seg_text[72:78] = b"__text"
+        seg_text[88:94] = b"__TEXT"
+        struct.pack_into("<QQI", seg_text, 104, base_vm + text_rva, 0x1000, text_rva)
+        s2 = 72 + 80
+        seg_text[s2 : s2 + 9] = b"__cstring"
+        seg_text[s2 + 16 : s2 + 22] = b"__TEXT"
+        struct.pack_into("<QQI", seg_text, s2 + 32, base_vm + cstr_rva, 0x1000, cstr_rva)
+        cmds.append(bytes(seg_text))
+
+        # Segment 1: __DATA_CONST (SG_READ_ONLY = 0x10)
+        seg_dc = bytearray(72 + 80)
+        struct.pack_into("<II", seg_dc, 0, macho_ipa.LC_SEGMENT_64, len(seg_dc))
+        seg_dc[8:20] = b"__DATA_CONST"
+        struct.pack_into("<QQQQIIII", seg_dc, 24, base_vm + data_const_rva, 0x4000, data_const_rva, 0x4000, 3, 3, 1, 0x10)
+        seg_dc[72:79] = b"__const"
+        seg_dc[88:100] = b"__DATA_CONST"
+        struct.pack_into("<QQI", seg_dc, 104, base_vm + data_const_rva, len(dc), data_const_rva)
+        cmds.append(bytes(seg_dc))
+
+        # Segment 2: __LINKEDIT
+        le_size = len(rebase)
+        seg_le = bytearray(72)
+        struct.pack_into("<II", seg_le, 0, macho_ipa.LC_SEGMENT_64, 72)
+        seg_le[8:18] = b"__LINKEDIT"
+        struct.pack_into("<QQQQIIII", seg_le, 24, base_vm + linkedit_off, 0x4000, linkedit_off, le_size, 1, 1, 0, 0)
+        cmds.append(bytes(seg_le))
+
+        cmds.append(struct.pack("<II", macho_ipa.LC_UUID, 24) + bytes.fromhex(uuid_hex))
+        cmds.append(struct.pack("<II10I", macho_ipa.LC_DYLD_INFO_ONLY, 48, linkedit_off, len(rebase), 0, 0, 0, 0, 0, 0, 0, 0))
+
+        table = b"".join(cmds)
+        buf = bytearray(linkedit_off + le_size)
+        struct.pack_into("<IIIIIIII", buf, 0, macho_ipa.MH_MAGIC_64, macho_ipa.CPU_TYPE_ARM64, 0, macho_ipa.MH_EXECUTE, len(cmds), len(table), 0, 0)
+        buf[32 : 32 + len(table)] = table
+        buf[text_rva : text_rva + len(text)] = text
+        buf[cstr_rva : cstr_rva + len(cstr)] = cstr
+        buf[data_const_rva : data_const_rva + len(dc)] = dc
+        buf[linkedit_off : linkedit_off + len(rebase)] = rebase
+        macho_bytes = bytes(buf)
+
+        # Scanner discovers AppDelegate slots [2] and [3] (slot 4 out of range)
+        targets = mvs.discover_macho_vtable_targets(macho_bytes, {"rtti_aliases": {"app_delegate": "AppDelegate"}})
+        self.assertEqual([t.name for t in targets], ["AppDelegate[2]", "AppDelegate[3]"])
+        self.assertEqual([t.slot_rva for t in targets], [data_const_rva + vt_off + 16, data_const_rva + vt_off + 24])
+        self.assertEqual([t.orig_fn_rva for t in targets], [fn_rvas[2], fn_rvas[3]])
+
+        # Emit static bridge with vtable targets and verify round-trip + patched __DATA_CONST slot pointers
+        plan = macho_ipa.StaticBridgePlan(profile_id="synthetic-vt", expected_uuid=uuid_hex, vtable_targets=targets)
+        patched, sb = macho_ipa.inject_static_bridge_into_macho(macho_bytes, plan)
+        self.assertTrue(sb.present)
+        self.assertEqual(sb.version, 2)
+        self.assertEqual(sb.vtable_count, 2)
+        self.assertEqual(sb.inline_count, 0)
+
+        # Slot 2 & 3 in __DATA_CONST,__const now point into __ARK_TEXT stubs; slot 0 & 1 remain pristine
+        slot0_val, slot1_val, slot2_val, slot3_val = struct.unpack_from("<4Q", patched, data_const_rva + vt_off)
+        self.assertEqual(slot0_val, base_vm + fn_rvas[0])
+        self.assertEqual(slot1_val, base_vm + fn_rvas[1])
+        self.assertEqual(slot2_val, sb.text_vmaddr)
+        self.assertEqual(slot3_val, sb.text_vmaddr + 24)
+
+        # Verify __ARK_DATA header_size == 88 and entries match
+        _d_vm, _d_vmsz, d_fo, d_fsz = macho_ipa.inspect_macho(patched).segments["__ARK_DATA"]
+        bridge_data = patched[d_fo : d_fo + d_fsz]
+        self.assertEqual(emitter.read_bridge_header(bridge_data), (2, 0, 0, 0, bytes.fromhex(uuid_hex)))
+        self.assertEqual(emitter.read_bridge_vtable_count(bridge_data), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

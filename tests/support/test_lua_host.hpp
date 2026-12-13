@@ -79,6 +79,8 @@ struct TestLuaBindings {
     ark::runtime::SettingsUiInjector* settings_ui = nullptr;
     ark::runtime::GameplayContext* gameplay = nullptr;
     ark::runtime::IGameplayPort* gameplay_port = nullptr;
+    ark::runtime::ILiveChartPort* live_chart_port = nullptr;
+    ark::runtime::IGameplaySandboxPort* gameplay_sandbox_port = nullptr;
     bool gameplay_camera_available = true;
     bool track_lanes_available = false;
     std::optional<bool> track_mesh_3d_available;
@@ -177,11 +179,14 @@ public:
         }
         if (b.settings_ui) provide_service(b.settings_ui);
         if (b.gameplay) {
-            provide_service(b.gameplay);
+            provide_service<ark::runtime::ILiveChartPort>(b.gameplay);
+            provide_service<ark::runtime::IGameplaySandboxPort>(b.gameplay);
             provide_service<ark::runtime::IGameplayPort>(b.gameplay);
             provide_service(static_cast<ark::runtime::IGameplayActiveProbe*>(b.gameplay));
-        } else if (b.gameplay_port) {
-            provide_service<ark::runtime::IGameplayPort>(b.gameplay_port);
+        } else {
+            if (b.gameplay_port) provide_service<ark::runtime::IGameplayPort>(b.gameplay_port);
+            if (b.live_chart_port) provide_service<ark::runtime::ILiveChartPort>(b.live_chart_port);
+            if (b.gameplay_sandbox_port) provide_service<ark::runtime::IGameplaySandboxPort>(b.gameplay_sandbox_port);
         }
         if (b.audio) {
             provide_service(b.audio);

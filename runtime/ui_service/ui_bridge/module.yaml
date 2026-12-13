@@ -11,9 +11,13 @@ includes:
   - runtime/ui_service/ui_bridge/include
 sources:
   - runtime/ui_service/cocos_bridge.cpp
+  - runtime/ui_service/cocos_bridge_nodes.cpp
+  - runtime/ui_service/cocos_bridge_widgets.cpp
   - runtime/ui_service/cocos_node_ops.cpp
   - runtime/ui_service/layout_engine.cpp
   - runtime/ui_service/ui_tree_service.cpp
+  - runtime/ui_service/ui_tree_query.cpp
+  - runtime/ui_service/ui_tree_inspector.cpp
   - runtime/ui_service/node_fields_store.cpp
   - runtime/ui_service/tween_engine.cpp
   - runtime/ui_service/ui_bridge_module.cpp

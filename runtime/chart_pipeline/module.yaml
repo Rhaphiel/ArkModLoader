@@ -11,6 +11,8 @@ includes:
   - runtime/chart_pipeline/include
 sources:
   - runtime/chart_pipeline/chart_compilation_service.cpp
+  - runtime/chart_pipeline/chart_compilation_hooks.cpp
+  - runtime/chart_pipeline/chart_compilation_stages.cpp
   - runtime/chart_pipeline/chart_sky_geometry.cpp
   - runtime/chart_pipeline/chart_pipeline_module.cpp
 public_depends:

@@ -98,9 +98,11 @@
 #include "support/test_assert.hpp"
 #include "support/test_dso.hpp"
 #include "support/test_elf.hpp"
+#include "support/test_files.hpp"
 #include "support/test_host_fixtures.hpp"
 #include "support/test_lua_host.hpp"
 #include "support/test_nodes.hpp"
+#include "support/test_runtime_config.hpp"
 #include "ui_service/cocos_bridge.hpp"
 #include "ui_service/native_menu_service.hpp"
 #include "ui_service/scene_lifecycle_port.hpp"
@@ -176,6 +178,228 @@ bool write_stored_zip_archive(const fs::path& out_path,
     ofs.write(body.data(), static_cast<std::streamsize>(body.size()));
     return ofs.good();
 }
+
+struct Ed25519TestVec {
+    const char* seed_hex;
+    const char* pub_hex;
+    const char* msg_hex;
+    const char* sig_hex;
+};
+
+constexpr Ed25519TestVec kRfc8032Vectors[3] = {
+    {
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "",
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+        "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    },
+    {
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        "72",
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+        "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+    },
+    {
+        "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+        "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+        "af82",
+        "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
+        "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
+    },
+};
+
+bool build_signed_mod_amod(const fs::path& out_path,
+                           const std::string& id,
+                           const std::string& version,
+                           const std::string& loader_api,
+                           const std::string& key_id,
+                           const std::string& publisher,
+                           const uint8_t seed[32],
+                           const std::vector<std::pair<std::string, std::string>>& payload_files,
+                           const std::vector<std::string>& perms,
+                           const std::string& tamper_file = {}) {
+    using namespace ark::core;
+    using namespace ark::core::crypto;
+    using namespace ark::runtime::data;
+    uint8_t pk[32]{};
+    ed25519_public_key(pk, seed);
+    const std::string pub_hex = hex_encode(pk, sizeof(pk));
+
+    json::JsonObject files_obj;
+    for (const auto& [rel, content] : payload_files) {
+        json::JsonObject fi;
+        fi.emplace_back("size", json::JsonVal{static_cast<double>(content.size())});
+        fi.emplace_back("sha256", json::JsonVal{sha256_hex(content.data(), content.size())});
+        files_obj.emplace_back(rel, json::JsonVal{std::move(fi)});
+    }
+    json::JsonArray perms_arr;
+    for (const auto& p : perms) perms_arr.emplace_back(json::JsonVal{p});
+
+    json::JsonObject pkg_obj;
+    pkg_obj.emplace_back("amod_schema", json::JsonVal{1.0});
+    pkg_obj.emplace_back("id", json::JsonVal{id});
+    pkg_obj.emplace_back("name", json::JsonVal{id});
+    pkg_obj.emplace_back("version", json::JsonVal{version});
+    pkg_obj.emplace_back("loader_api", json::JsonVal{loader_api});
+    pkg_obj.emplace_back("publisher", json::JsonVal{publisher});
+    pkg_obj.emplace_back("key_id", json::JsonVal{key_id});
+    pkg_obj.emplace_back("permissions", json::JsonVal{std::move(perms_arr)});
+    pkg_obj.emplace_back("files", json::JsonVal{std::move(files_obj)});
+    const std::string pkg_raw = json::serialize(json::JsonVal{std::move(pkg_obj)});
+
+    std::string sign_msg;
+    sign_msg.append(AmodPackageVerifier::kSignatureDomainPrefix);
+    sign_msg.append(pkg_raw);
+    uint8_t sig[64]{};
+    ed25519_sign(sig, reinterpret_cast<const uint8_t*>(sign_msg.data()), sign_msg.size(), seed);
+
+    json::JsonObject sig_obj;
+    sig_obj.emplace_back("algorithm", json::JsonVal{std::string("ed25519")});
+    sig_obj.emplace_back("key_id", json::JsonVal{key_id});
+    sig_obj.emplace_back("public_key", json::JsonVal{pub_hex});
+    sig_obj.emplace_back("package_sha256", json::JsonVal{sha256_hex(pkg_raw.data(), pkg_raw.size())});
+    sig_obj.emplace_back("signature", json::JsonVal{hex_encode(sig, sizeof(sig))});
+    const std::string sig_raw = json::serialize(json::JsonVal{std::move(sig_obj)});
+
+    auto all_entries = payload_files;
+    if (!tamper_file.empty()) {
+        for (auto& [rel, content] : all_entries) {
+            if (rel == tamper_file) content += "/*tamper*/";
+        }
+    }
+    all_entries.emplace_back("AMOD-META/package.json", pkg_raw);
+    all_entries.emplace_back("AMOD-META/signature.json", sig_raw);
+    return write_stored_zip_archive(out_path, all_entries);
+}
+
+bool build_signed_profile_amod(const fs::path& out_path,
+                               const std::string& pkg_id,
+                               const std::string& version,
+                               const std::string& loader_api,
+                               const std::string& key_id,
+                               const std::string& publisher,
+                               const uint8_t seed[32],
+                               const ark::runtime::data::AmodProfileTarget& target,
+                               const std::vector<std::pair<std::string, std::string>>& payload_files,
+                               const std::string& tamper_file = {}) {
+    using namespace ark::core;
+    using namespace ark::core::crypto;
+    using namespace ark::runtime::data;
+    uint8_t pk[32]{};
+    ed25519_public_key(pk, seed);
+    const std::string pub_hex = hex_encode(pk, sizeof(pk));
+
+    json::JsonObject files_obj;
+    for (const auto& [rel, content] : payload_files) {
+        json::JsonObject fi;
+        fi.emplace_back("size", json::JsonVal{static_cast<double>(content.size())});
+        fi.emplace_back("sha256", json::JsonVal{sha256_hex(content.data(), content.size())});
+        files_obj.emplace_back(rel, json::JsonVal{std::move(fi)});
+    }
+    json::JsonObject pt_obj;
+    pt_obj.emplace_back("platform", json::JsonVal{target.platform});
+    pt_obj.emplace_back("arch", json::JsonVal{target.arch});
+    pt_obj.emplace_back("build_id", json::JsonVal{target.build_id});
+    pt_obj.emplace_back("profile_id", json::JsonVal{target.profile_id});
+    pt_obj.emplace_back("game_version", json::JsonVal{target.game_version});
+    pt_obj.emplace_back("profile_file", json::JsonVal{target.profile_file});
+
+    json::JsonObject pkg_obj;
+    pkg_obj.emplace_back("amod_schema", json::JsonVal{1.0});
+    pkg_obj.emplace_back("package_type", json::JsonVal{std::string("profile")});
+    pkg_obj.emplace_back("id", json::JsonVal{pkg_id});
+    pkg_obj.emplace_back("name", json::JsonVal{std::string("Profile ") + target.profile_id});
+    pkg_obj.emplace_back("version", json::JsonVal{version});
+    pkg_obj.emplace_back("loader_api", json::JsonVal{loader_api});
+    pkg_obj.emplace_back("publisher", json::JsonVal{publisher});
+    pkg_obj.emplace_back("key_id", json::JsonVal{key_id});
+    pkg_obj.emplace_back("native_abi", json::JsonVal{target.arch});
+    pkg_obj.emplace_back("permissions", json::JsonVal{json::JsonArray{}});
+    pkg_obj.emplace_back("dependencies", json::JsonVal{json::JsonArray{}});
+    pkg_obj.emplace_back("profile_target", json::JsonVal{std::move(pt_obj)});
+    pkg_obj.emplace_back("files", json::JsonVal{std::move(files_obj)});
+    const std::string pkg_raw = json::serialize(json::JsonVal{std::move(pkg_obj)});
+
+    std::string sign_msg;
+    sign_msg.append(AmodPackageVerifier::kSignatureDomainPrefix);
+    sign_msg.append(pkg_raw);
+    uint8_t sig[64]{};
+    ed25519_sign(sig, reinterpret_cast<const uint8_t*>(sign_msg.data()), sign_msg.size(), seed);
+
+    json::JsonObject sig_obj;
+    sig_obj.emplace_back("algorithm", json::JsonVal{std::string("ed25519")});
+    sig_obj.emplace_back("key_id", json::JsonVal{key_id});
+    sig_obj.emplace_back("public_key", json::JsonVal{pub_hex});
+    sig_obj.emplace_back("package_sha256", json::JsonVal{sha256_hex(pkg_raw.data(), pkg_raw.size())});
+    sig_obj.emplace_back("signature", json::JsonVal{hex_encode(sig, sizeof(sig))});
+    const std::string sig_raw = json::serialize(json::JsonVal{std::move(sig_obj)});
+
+    auto all_entries = payload_files;
+    if (!tamper_file.empty()) {
+        for (auto& [rel, content] : all_entries) {
+            if (rel == tamper_file) content[0] ^= 0x01;
+        }
+    }
+    all_entries.emplace_back("AMOD-META/package.json", pkg_raw);
+    all_entries.emplace_back("AMOD-META/signature.json", sig_raw);
+    return write_stored_zip_archive(out_path, all_entries);
+}
+
+struct SignedProfileTestFixture {
+    static constexpr std::string_view kFutureBuildId = "fedcba9876543210fedcba9876543210fedcba98";
+    files::ScopedTempDir tmp;
+    uint8_t profile_seed[32]{};
+    uint8_t native_only_seed[32]{};
+    uint8_t untrusted_seed[32]{};
+    std::string profile_pub_hex;
+    ark::runtime::data::AmodTrustStore trust;
+    std::string future_prof_json;
+    ark::runtime::data::AmodProfileTarget target;
+    fs::path valid_amod;
+
+    explicit SignedProfileTestFixture(const char* prefix) : tmp(prefix) {
+        using namespace ark::core;
+        using namespace ark::core::crypto;
+        using namespace ark::runtime::data;
+        for (size_t i = 0; i < 32; ++i) {
+            profile_seed[i] = static_cast<uint8_t>(0x31u + i);
+            native_only_seed[i] = static_cast<uint8_t>(0x61u + i);
+            untrusted_seed[i] = static_cast<uint8_t>(0x91u + i);
+        }
+        uint8_t profile_pk[32]{}, native_only_pk[32]{};
+        ed25519_public_key(profile_pk, profile_seed);
+        ed25519_public_key(native_only_pk, native_only_seed);
+        profile_pub_hex = hex_encode(profile_pk, sizeof(profile_pk));
+        const std::string native_only_pub_hex = hex_encode(native_only_pk, sizeof(native_only_pk));
+        trust.add_key(AmodTrustedKey{"ark-profile-v1", "ark.official", profile_pub_hex, false, true});
+        trust.add_key(AmodTrustedKey{"ark-native-only-v1", "ark.official", native_only_pub_hex, true, false});
+
+        const BindingProfile* base_prof = BindingProfileLoader::baseline_profile();
+        ARK_CHECK(base_prof != nullptr);
+        BindingProfile future_prof = *base_prof;
+        future_prof.profile_id = "android-arm64-fedcba98";
+        future_prof.build_id = std::string(kFutureBuildId);
+        future_prof.game_version = "7.4.0";
+        future_prof_json = future_prof.to_json();
+
+        target = AmodProfileTarget{
+            "android-arm64",
+            "arm64-v8a",
+            std::string(kFutureBuildId),
+            "android-arm64-fedcba98",
+            "7.4.0",
+            "profiles/android-arm64-fedcba98.profile.json",
+        };
+        valid_amod = tmp / "ark.profile.android-arm64-fedcba98-1.0.0.amod";
+        ARK_CHECK(build_signed_profile_amod(
+            valid_amod, "ark.profile.android-arm64-fedcba98", "1.0.0", "^1.0.0",
+            "ark-profile-v1", "ark.official", profile_seed, target,
+            {{target.profile_file, future_prof_json},
+             {"profiles/android-arm64-fedcba98.facts.json", "{\"facts_schema\":1}"}}));
+    }
+};
 
 } // namespace
 
@@ -302,44 +526,13 @@ void test_unified_json_and_hardened_zip() {
     fs::remove_all(tmp, ec);
 }
 
-void test_signed_amod_package_and_repository_index() {
+void test_ed25519_vectors_and_signed_amod_verification() {
     using namespace ark::core;
     using namespace ark::core::crypto;
-    using namespace ark::runtime;
     using namespace ark::runtime::data;
-    namespace fs = std::filesystem;
 
     // 1. Official RFC 8032 §7.1 Ed25519 Test Vectors 1, 2, 3 (keygen + sign + verify + malleability)
-    struct EdVec {
-        const char* seed_hex;
-        const char* pub_hex;
-        const char* msg_hex;
-        const char* sig_hex;
-    };
-    static constexpr EdVec kVectors[3] = {
-        {
-            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
-            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-            "",
-            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
-            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
-        },
-        {
-            "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
-            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
-            "72",
-            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
-            "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
-        },
-        {
-            "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
-            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
-            "af82",
-            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
-            "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
-        },
-    };
-    for (const auto& v : kVectors) {
+    for (const auto& v : kRfc8032Vectors) {
         uint8_t seed[32]{};
         uint8_t pk[32]{};
         uint8_t sig[64]{};
@@ -353,177 +546,30 @@ void test_signed_amod_package_and_repository_index() {
         ARK_CHECK(hex_encode(sig, sizeof(sig)) == v.sig_hex);
         ARK_CHECK(ed25519_verify(sig, msg.data(), msg.size(), pk));
 
-        // Flip 1 bit -> MUST fail verification
         sig[0] ^= 0x01u;
         ARK_CHECK(!ed25519_verify(sig, msg.data(), msg.size(), pk));
         sig[0] ^= 0x01u;
 
-        // Non-canonical S >= L -> MUST fail verification
         std::memset(sig + 32, 0xFF, 32);
         ARK_CHECK(!ed25519_verify(sig, msg.data(), msg.size(), pk));
     }
 
-    // Helper: write a minimal STORED ZIP archive in-process
-    auto write_stored_zip = [](const fs::path& out_path,
-                               const std::vector<std::pair<std::string, std::string>>& entries) -> bool {
-        auto push_u16 = [](std::string& b, uint16_t v) {
-            b.push_back(static_cast<char>(v & 0xFFu));
-            b.push_back(static_cast<char>((v >> 8) & 0xFFu));
-        };
-        auto push_u32 = [](std::string& b, uint32_t v) {
-            b.push_back(static_cast<char>(v & 0xFFu));
-            b.push_back(static_cast<char>((v >> 8) & 0xFFu));
-            b.push_back(static_cast<char>((v >> 16) & 0xFFu));
-            b.push_back(static_cast<char>((v >> 24) & 0xFFu));
-        };
-
-        std::string body;
-        std::string cd;
-        for (const auto& [name, data] : entries) {
-            const uint32_t offset = static_cast<uint32_t>(body.size());
-            const uint32_t crc = crc32_compute(reinterpret_cast<const uint8_t*>(data.data()), data.size());
-            const uint32_t sz = static_cast<uint32_t>(data.size());
-            const uint16_t nlen = static_cast<uint16_t>(name.size());
-
-            // Local File Header
-            push_u32(body, 0x04034b50u);
-            push_u16(body, 20u);
-            push_u16(body, 0u);
-            push_u16(body, 0u); // STORED
-            push_u16(body, 0u);
-            push_u16(body, 0u);
-            push_u32(body, crc);
-            push_u32(body, sz);
-            push_u32(body, sz);
-            push_u16(body, nlen);
-            push_u16(body, 0u);
-            body.append(name);
-            body.append(data);
-
-            // Central Directory Header
-            push_u32(cd, 0x02014b50u);
-            push_u16(cd, 20u);
-            push_u16(cd, 20u);
-            push_u16(cd, 0u);
-            push_u16(cd, 0u);
-            push_u16(cd, 0u);
-            push_u16(cd, 0u);
-            push_u32(cd, crc);
-            push_u32(cd, sz);
-            push_u32(cd, sz);
-            push_u16(cd, nlen);
-            push_u16(cd, 0u);
-            push_u16(cd, 0u);
-            push_u16(cd, 0u);
-            push_u16(cd, 0u);
-            push_u32(cd, 0u);
-            push_u32(cd, offset);
-            cd.append(name);
-        }
-        const uint32_t cd_off = static_cast<uint32_t>(body.size());
-        const uint32_t cd_sz = static_cast<uint32_t>(cd.size());
-        body.append(cd);
-        // End of Central Directory
-        push_u32(body, 0x06054b50u);
-        push_u16(body, 0u);
-        push_u16(body, 0u);
-        push_u16(body, static_cast<uint16_t>(entries.size()));
-        push_u16(body, static_cast<uint16_t>(entries.size()));
-        push_u32(body, cd_sz);
-        push_u32(body, cd_off);
-        push_u16(body, 0u);
-
-        std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
-        if (!ofs) return false;
-        ofs.write(body.data(), static_cast<std::streamsize>(body.size()));
-        return ofs.good();
-    };
-
-    auto build_signed_amod = [&](const fs::path& out_path,
-                                 const std::string& id,
-                                 const std::string& version,
-                                 const std::string& loader_api,
-                                 const std::string& key_id,
-                                 const std::string& publisher,
-                                 const uint8_t seed[32],
-                                 const std::vector<std::pair<std::string, std::string>>& payload_files,
-                                 const std::vector<std::string>& perms,
-                                 const std::string& tamper_file = {}) -> bool {
-        uint8_t pk[32]{};
-        ed25519_public_key(pk, seed);
-        const std::string pub_hex = hex_encode(pk, sizeof(pk));
-
-        json::JsonObject files_obj;
-        for (const auto& [rel, content] : payload_files) {
-            json::JsonObject fi;
-            fi.emplace_back("size", json::JsonVal{static_cast<double>(content.size())});
-            fi.emplace_back("sha256", json::JsonVal{sha256_hex(content.data(), content.size())});
-            files_obj.emplace_back(rel, json::JsonVal{std::move(fi)});
-        }
-        json::JsonArray perms_arr;
-        for (const auto& p : perms) perms_arr.emplace_back(json::JsonVal{p});
-
-        json::JsonObject pkg_obj;
-        pkg_obj.emplace_back("amod_schema", json::JsonVal{1.0});
-        pkg_obj.emplace_back("id", json::JsonVal{id});
-        pkg_obj.emplace_back("name", json::JsonVal{id});
-        pkg_obj.emplace_back("version", json::JsonVal{version});
-        pkg_obj.emplace_back("loader_api", json::JsonVal{loader_api});
-        pkg_obj.emplace_back("publisher", json::JsonVal{publisher});
-        pkg_obj.emplace_back("key_id", json::JsonVal{key_id});
-        pkg_obj.emplace_back("permissions", json::JsonVal{std::move(perms_arr)});
-        pkg_obj.emplace_back("files", json::JsonVal{std::move(files_obj)});
-        const std::string pkg_raw = json::serialize(json::JsonVal{std::move(pkg_obj)});
-
-        std::string sign_msg;
-        sign_msg.append(AmodPackageVerifier::kSignatureDomainPrefix);
-        sign_msg.append(pkg_raw);
-        uint8_t sig[64]{};
-        ed25519_sign(sig, reinterpret_cast<const uint8_t*>(sign_msg.data()), sign_msg.size(), seed);
-
-        json::JsonObject sig_obj;
-        sig_obj.emplace_back("algorithm", json::JsonVal{std::string("ed25519")});
-        sig_obj.emplace_back("key_id", json::JsonVal{key_id});
-        sig_obj.emplace_back("public_key", json::JsonVal{pub_hex});
-        sig_obj.emplace_back("package_sha256", json::JsonVal{sha256_hex(pkg_raw.data(), pkg_raw.size())});
-        sig_obj.emplace_back("signature", json::JsonVal{hex_encode(sig, sizeof(sig))});
-        const std::string sig_raw = json::serialize(json::JsonVal{std::move(sig_obj)});
-
-        auto all_entries = payload_files;
-        if (!tamper_file.empty()) {
-            for (auto& [rel, content] : all_entries) {
-                if (rel == tamper_file) content += "/*tamper*/";
-            }
-        }
-        all_entries.emplace_back("AMOD-META/package.json", pkg_raw);
-        all_entries.emplace_back("AMOD-META/signature.json", sig_raw);
-        return write_stored_zip(out_path, all_entries);
-    };
-
-    const fs::path tmp = fs::temp_directory_path() / "ark_test_m8_11_amod";
-    std::error_code ec;
-    fs::remove_all(tmp, ec);
-    fs::create_directories(tmp / "mods", ec);
-    fs::create_directories(tmp / "import", ec);
-
-    uint8_t official_seed[32]{};
-    uint8_t official_pk[32]{};
-    ARK_CHECK(hex_decode(kVectors[0].seed_hex, official_seed, sizeof(official_seed)));
+    files::ScopedTempDir tmp("ark_test_amod_verify");
+    uint8_t official_seed[32]{}, official_pk[32]{}, untrusted_seed[32]{};
+    ARK_CHECK(hex_decode(kRfc8032Vectors[0].seed_hex, official_seed, sizeof(official_seed)));
     ed25519_public_key(official_pk, official_seed);
     const std::string official_pk_hex = hex_encode(official_pk, sizeof(official_pk));
-
-    uint8_t untrusted_seed[32]{};
-    ARK_CHECK(hex_decode(kVectors[1].seed_hex, untrusted_seed, sizeof(untrusted_seed)));
+    ARK_CHECK(hex_decode(kRfc8032Vectors[1].seed_hex, untrusted_seed, sizeof(untrusted_seed)));
 
     AmodTrustStore trust;
     trust.add_key(AmodTrustedKey{"ark-official-v1", "ark.official", official_pk_hex, /*allow_native_code=*/true});
 
-    // 2. Signed Lua .amod -> verify, tamper detection, loader_api mismatch & HotReloadManager install
+    // 2. Signed Lua .amod -> verify, tamper detection, loader_api mismatch
     const std::string lua_manifest =
         R"({"manifest_version":2,"id":"demo.signed_lua","name":"Signed Lua","version":"1.0.0",)"
         R"("loader_api":"^1.0.0","entry_script":"main.lua","permissions":["hud_overlay"]})";
     const fs::path lua_amod = tmp / "demo.signed_lua-1.0.0.amod";
-    ARK_CHECK(build_signed_amod(
+    ARK_CHECK(build_signed_mod_amod(
         lua_amod, "demo.signed_lua", "1.0.0", "^1.0.0", "ark-official-v1", "ark.official", official_seed,
         {{"mod.json", lua_manifest}, {"main.lua", "local x = 42\n"}}, {"hud_overlay"}));
 
@@ -531,34 +577,29 @@ void test_signed_amod_package_and_repository_index() {
     ARK_CHECK(lua_ver.ok && lua_ver.signature_valid && lua_ver.signed_by_trusted_key &&
               !lua_ver.contains_native_binary && lua_ver.loader_api_compatible);
 
-    // Tampered .amod MUST fail verification
     const fs::path tampered_amod = tmp / "demo.tampered.amod";
-    ARK_CHECK(build_signed_amod(
+    ARK_CHECK(build_signed_mod_amod(
         tampered_amod, "demo.signed_lua", "1.0.0", "^1.0.0", "ark-official-v1", "ark.official", official_seed,
         {{"mod.json", lua_manifest}, {"main.lua", "local x = 42\n"}}, {"hud_overlay"}, "main.lua"));
-    const auto tam_ver = AmodPackageVerifier::verify_package(tampered_amod, tmp / "stg_tam", &trust);
-    ARK_CHECK(!tam_ver.ok);
+    ARK_CHECK(!AmodPackageVerifier::verify_package(tampered_amod, tmp / "stg_tam", &trust).ok);
 
-    // Incompatible loader_api (^2.0.0 on 1.0.0 host) MUST fail verification
     const std::string v2_manifest =
         R"({"manifest_version":2,"id":"demo.future","name":"Future","version":"1.0.0",)"
         R"("loader_api":"^2.0.0","entry_script":"main.lua","permissions":["hud_overlay"]})";
     const fs::path v2_amod = tmp / "demo.future.amod";
-    ARK_CHECK(build_signed_amod(
+    ARK_CHECK(build_signed_mod_amod(
         v2_amod, "demo.future", "1.0.0", "^2.0.0", "ark-official-v1", "ark.official", official_seed,
         {{"mod.json", v2_manifest}, {"main.lua", "return true\n"}}, {"hud_overlay"}));
     ARK_CHECK(!AmodPackageVerifier::verify_package(v2_amod, tmp / "stg_v2", &trust).ok);
 
-    // 3. First-party native shared library .amod (ELF magic .so):
-    //    - Untrusted signature MUST be rejected (even if signature itself is cryptographically valid!)
-    //    - Trusted key with allow_native_code == true MUST succeed!
+    // 3. First-party native shared library .amod (ELF magic .so): untrusted rejected, trusted allowed
     const std::string native_manifest =
         R"({"manifest_version":2,"id":"ark.replay_pkg","name":"Ark Replay Package","version":"1.0.0",)"
         R"("loader_api":"^1.0.0","entry_script":"libark_replay_ext.so","permissions":["hud_overlay","timeline_control"]})";
     const std::string fake_elf_so = std::string("\x7f""ELF\x02\x01\x01\x00", 8) + "ark_replay_payload";
 
     const fs::path untrusted_native = tmp / "untrusted_native.amod";
-    ARK_CHECK(build_signed_amod(
+    ARK_CHECK(build_signed_mod_amod(
         untrusted_native, "ark.replay_pkg", "1.0.0", "^1.0.0", "random-untrusted", "stranger", untrusted_seed,
         {{"mod.json", native_manifest}, {"libark_replay_ext.so", fake_elf_so}},
         {"hud_overlay", "timeline_control"}));
@@ -566,18 +607,57 @@ void test_signed_amod_package_and_repository_index() {
     ARK_CHECK(!un_res.ok && un_res.signature_valid && !un_res.signed_by_trusted_key && un_res.contains_native_binary);
 
     const fs::path trusted_native = tmp / "ark.replay_pkg-1.0.0.amod";
-    ARK_CHECK(build_signed_amod(
+    ARK_CHECK(build_signed_mod_amod(
         trusted_native, "ark.replay_pkg", "1.0.0", "^1.0.0", "ark-official-v1", "ark.official", official_seed,
         {{"mod.json", native_manifest}, {"libark_replay_ext.so", fake_elf_so}},
         {"hud_overlay", "timeline_control"}));
     const auto tn_res = AmodPackageVerifier::verify_package(trusted_native, tmp / "stg_tn", &trust);
     ARK_CHECK(tn_res.ok && tn_res.signature_valid && tn_res.signed_by_trusted_key && tn_res.contains_native_binary);
     ARK_CHECK(tn_res.high_risk_permissions.size() == 1 && tn_res.high_risk_permissions[0] == "timeline_control");
+}
 
-    // 4. HotReloadManager `.amod` import + Lua `ark.manager.verify_amod`
+void test_amod_hot_reload_revocation_and_repository_index() {
+    using namespace ark::core;
+    using namespace ark::core::crypto;
+    using namespace ark::runtime;
+    using namespace ark::runtime::data;
+
+    files::ScopedTempDir tmp("ark_test_amod_repo");
+    std::error_code ec;
+    fs::create_directories(tmp / "mods", ec);
+    fs::create_directories(tmp / "import", ec);
+
+    uint8_t official_seed[32]{}, official_pk[32]{}, untrusted_seed[32]{};
+    ARK_CHECK(hex_decode(kRfc8032Vectors[0].seed_hex, official_seed, sizeof(official_seed)));
+    ed25519_public_key(official_pk, official_seed);
+    const std::string official_pk_hex = hex_encode(official_pk, sizeof(official_pk));
+    ARK_CHECK(hex_decode(kRfc8032Vectors[1].seed_hex, untrusted_seed, sizeof(untrusted_seed)));
+
+    AmodTrustStore trust;
+    trust.add_key(AmodTrustedKey{"ark-official-v1", "ark.official", official_pk_hex, /*allow_native_code=*/true});
+
+    const std::string lua_manifest =
+        R"({"manifest_version":2,"id":"demo.signed_lua","name":"Signed Lua","version":"1.0.0",)"
+        R"("loader_api":"^1.0.0","entry_script":"main.lua","permissions":["hud_overlay"]})";
+    const fs::path lua_amod = tmp / "demo.signed_lua-1.0.0.amod";
+    ARK_CHECK(build_signed_mod_amod(
+        lua_amod, "demo.signed_lua", "1.0.0", "^1.0.0", "ark-official-v1", "ark.official", official_seed,
+        {{"mod.json", lua_manifest}, {"main.lua", "local x = 42\n"}}, {"hud_overlay"}));
+
+    const std::string native_manifest =
+        R"({"manifest_version":2,"id":"ark.replay_pkg","name":"Ark Replay Package","version":"1.0.0",)"
+        R"("loader_api":"^1.0.0","entry_script":"libark_replay_ext.so","permissions":["hud_overlay","timeline_control"]})";
+    const std::string fake_elf_so = std::string("\x7f""ELF\x02\x01\x01\x00", 8) + "ark_replay_payload";
+    const fs::path untrusted_native = tmp / "untrusted_native.amod";
+    ARK_CHECK(build_signed_mod_amod(
+        untrusted_native, "ark.replay_pkg", "1.0.0", "^1.0.0", "random-untrusted", "stranger", untrusted_seed,
+        {{"mod.json", native_manifest}, {"libark_replay_ext.so", fake_elf_so}},
+        {"hud_overlay", "timeline_control"}));
+
+    // 1. HotReloadManager `.amod` import, Lua `ark.manager.verify_amod`, key rotation & revocation
     {
         HotReloadConfig hrc;
-        hrc.base_files_dir = tmp.generic_string();
+        hrc.base_files_dir = tmp.path().generic_string();
         hrc.mods_root_dir = (tmp / "mods").generic_string();
         hrc.import_dir = (tmp / "import").generic_string();
         hrc.state_file_path = (tmp / "mods_state.dat").generic_string();
@@ -606,11 +686,11 @@ void test_signed_amod_package_and_repository_index() {
             &lerr));
 
         const fs::path rotated = tmp / "rotated.amod";
-        ARK_CHECK(build_signed_amod(rotated, "demo.signed_lua", "1.0.0", "^1.0.0", "ark-official-v2",
+        ARK_CHECK(build_signed_mod_amod(rotated, "demo.signed_lua", "1.0.0", "^1.0.0", "ark-official-v2",
             "ark.official", untrusted_seed, {{"mod.json", lua_manifest}, {"main.lua", "return 2\n"}}, {"hud_overlay"}));
         ARK_CHECK(data::atomic_write_file(tmp / "amod_trust.json",
             std::string(R"({"schema_version":1,"keys":[{"key_id":"ark-official-v2","publisher":"ark.official","public_key":")") +
-            kVectors[1].pub_hex + R"("}]})"));
+            kRfc8032Vectors[1].pub_hex + R"("}]})"));
         ARK_CHECK(mgr.verify_amod_package(lua_amod.generic_string(), true).ok);
         ARK_CHECK(mgr.verify_amod_package(rotated.generic_string(), true).ok);
         const auto revoked = tmp / "amod_revocations.json";
@@ -619,14 +699,14 @@ void test_signed_amod_package_and_repository_index() {
         ARK_CHECK(!rejected.ok && rejected.error.find("revoked") != std::string::npos);
         ARK_CHECK(mgr.verify_amod_package(rotated.generic_string(), true).ok);
         const fs::path relabeled = tmp / "relabeled.amod";
-        ARK_CHECK(build_signed_amod(relabeled, "demo.signed_lua", "1.0.0", "^1.0.0", "different-id",
+        ARK_CHECK(build_signed_mod_amod(relabeled, "demo.signed_lua", "1.0.0", "^1.0.0", "different-id",
             "ark.official", official_seed, {{"mod.json", lua_manifest}, {"main.lua", "return 1\n"}}, {"hud_overlay"}));
         ARK_CHECK(!mgr.verify_amod_package(relabeled.generic_string()).ok);
         ARK_CHECK(data::atomic_write_file(revoked, R"({"schema_version":99})"));
         ARK_CHECK(!mgr.verify_amod_package(rotated.generic_string()).ok);
     }
 
-    // 5. Signed Repository Index v1: Ed25519 verification, dependency install plan & *.lowiro.com red line
+    // 2. Signed Repository Index v1: Ed25519 verification, dependency install plan & *.lowiro.com red line
     {
         ARK_CHECK(AmodRepositoryIndex::is_allowed_repository_url("https://mods.example.org/ark/index.json"));
         ARK_CHECK(!AmodRepositoryIndex::is_allowed_repository_url("https://arcapi.lowiro.com/mods/index.json"));
@@ -686,243 +766,65 @@ void test_signed_amod_package_and_repository_index() {
         ARK_CHECK(plan.packages_to_install[0].id == "demo.lib");
         ARK_CHECK(plan.packages_to_install[1].id == "demo.app");
 
-        // Official-server *.lowiro.com URL inside index MUST be hard-rejected
         const std::string evil_index =
             R"({"repo_schema":1,"repository_id":"bad","base_url":"https://arcapi.lowiro.com/repo","packages":[]})";
         ARK_CHECK(!AmodRepositoryIndex::parse_and_verify(evil_index, &trust, false).ok);
     }
-
-    fs::remove_all(tmp, ec);
 }
 
-void test_signed_profile_distribution_via_amod() {
+void test_signed_profile_amod_verification_and_repo_index() {
     using namespace ark::core;
     using namespace ark::core::crypto;
-    using namespace ark::bindings;
-    using namespace ark::runtime;
     using namespace ark::runtime::data;
-    namespace fs = std::filesystem;
 
-    auto write_stored_zip = [](const fs::path& out_path,
-                               const std::vector<std::pair<std::string, std::string>>& entries) -> bool {
-        auto push_u16 = [](std::string& b, uint16_t v) {
-            b.push_back(static_cast<char>(v & 0xFFu));
-            b.push_back(static_cast<char>((v >> 8) & 0xFFu));
-        };
-        auto push_u32 = [](std::string& b, uint32_t v) {
-            b.push_back(static_cast<char>(v & 0xFFu));
-            b.push_back(static_cast<char>((v >> 8) & 0xFFu));
-            b.push_back(static_cast<char>((v >> 16) & 0xFFu));
-            b.push_back(static_cast<char>((v >> 24) & 0xFFu));
-        };
-        std::string body;
-        std::string cd;
-        for (const auto& [name, content] : entries) {
-            const uint32_t off = static_cast<uint32_t>(body.size());
-            const uint32_t crc = crc32_compute(reinterpret_cast<const uint8_t*>(content.data()), content.size());
-            const uint32_t sz = static_cast<uint32_t>(content.size());
-            const uint16_t nlen = static_cast<uint16_t>(name.size());
-            push_u32(body, 0x04034b50u); push_u16(body, 20u); push_u16(body, 0u); push_u16(body, 0u);
-            push_u16(body, 0u); push_u16(body, 0u); push_u32(body, crc); push_u32(body, sz);
-            push_u32(body, sz); push_u16(body, nlen); push_u16(body, 0u);
-            body.append(name); body.append(content);
-            push_u32(cd, 0x02014b50u); push_u16(cd, 20u); push_u16(cd, 20u); push_u16(cd, 0u);
-            push_u16(cd, 0u); push_u16(cd, 0u); push_u16(cd, 0u); push_u32(cd, crc);
-            push_u32(cd, sz); push_u32(cd, sz); push_u16(cd, nlen); push_u16(cd, 0u);
-            push_u16(cd, 0u); push_u16(cd, 0u); push_u16(cd, 0u); push_u32(cd, 0u); push_u32(cd, off);
-            cd.append(name);
-        }
-        const uint32_t cd_off = static_cast<uint32_t>(body.size());
-        const uint32_t cd_sz = static_cast<uint32_t>(cd.size());
-        body.append(cd);
-        push_u32(body, 0x06054b50u); push_u16(body, 0u); push_u16(body, 0u);
-        push_u16(body, static_cast<uint16_t>(entries.size()));
-        push_u16(body, static_cast<uint16_t>(entries.size()));
-        push_u32(body, cd_sz); push_u32(body, cd_off); push_u16(body, 0u);
-        std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
-        if (!ofs) return false;
-        ofs.write(body.data(), static_cast<std::streamsize>(body.size()));
-        return ofs.good();
-    };
-
-    auto build_profile_amod = [&](const fs::path& out_path,
-                                  const std::string& pkg_id,
-                                  const std::string& version,
-                                  const std::string& loader_api,
-                                  const std::string& key_id,
-                                  const std::string& publisher,
-                                  const uint8_t seed[32],
-                                  const AmodProfileTarget& target,
-                                  const std::vector<std::pair<std::string, std::string>>& payload_files,
-                                  const std::string& tamper_file = {}) -> bool {
-        uint8_t pk[32]{};
-        ed25519_public_key(pk, seed);
-        const std::string pub_hex = hex_encode(pk, sizeof(pk));
-
-        json::JsonObject files_obj;
-        for (const auto& [rel, content] : payload_files) {
-            json::JsonObject fi;
-            fi.emplace_back("size", json::JsonVal{static_cast<double>(content.size())});
-            fi.emplace_back("sha256", json::JsonVal{sha256_hex(content.data(), content.size())});
-            files_obj.emplace_back(rel, json::JsonVal{std::move(fi)});
-        }
-        json::JsonObject pt_obj;
-        pt_obj.emplace_back("platform", json::JsonVal{target.platform});
-        pt_obj.emplace_back("arch", json::JsonVal{target.arch});
-        pt_obj.emplace_back("build_id", json::JsonVal{target.build_id});
-        pt_obj.emplace_back("profile_id", json::JsonVal{target.profile_id});
-        pt_obj.emplace_back("game_version", json::JsonVal{target.game_version});
-        pt_obj.emplace_back("profile_file", json::JsonVal{target.profile_file});
-
-        json::JsonObject pkg_obj;
-        pkg_obj.emplace_back("amod_schema", json::JsonVal{1.0});
-        pkg_obj.emplace_back("package_type", json::JsonVal{std::string("profile")});
-        pkg_obj.emplace_back("id", json::JsonVal{pkg_id});
-        pkg_obj.emplace_back("name", json::JsonVal{std::string("Profile ") + target.profile_id});
-        pkg_obj.emplace_back("version", json::JsonVal{version});
-        pkg_obj.emplace_back("loader_api", json::JsonVal{loader_api});
-        pkg_obj.emplace_back("publisher", json::JsonVal{publisher});
-        pkg_obj.emplace_back("key_id", json::JsonVal{key_id});
-        pkg_obj.emplace_back("native_abi", json::JsonVal{target.arch});
-        pkg_obj.emplace_back("permissions", json::JsonVal{json::JsonArray{}});
-        pkg_obj.emplace_back("dependencies", json::JsonVal{json::JsonArray{}});
-        pkg_obj.emplace_back("profile_target", json::JsonVal{std::move(pt_obj)});
-        pkg_obj.emplace_back("files", json::JsonVal{std::move(files_obj)});
-        const std::string pkg_raw = json::serialize(json::JsonVal{std::move(pkg_obj)});
-
-        std::string sign_msg;
-        sign_msg.append(AmodPackageVerifier::kSignatureDomainPrefix);
-        sign_msg.append(pkg_raw);
-        uint8_t sig[64]{};
-        ed25519_sign(sig, reinterpret_cast<const uint8_t*>(sign_msg.data()), sign_msg.size(), seed);
-
-        json::JsonObject sig_obj;
-        sig_obj.emplace_back("algorithm", json::JsonVal{std::string("ed25519")});
-        sig_obj.emplace_back("key_id", json::JsonVal{key_id});
-        sig_obj.emplace_back("public_key", json::JsonVal{pub_hex});
-        sig_obj.emplace_back("package_sha256", json::JsonVal{sha256_hex(pkg_raw.data(), pkg_raw.size())});
-        sig_obj.emplace_back("signature", json::JsonVal{hex_encode(sig, sizeof(sig))});
-        const std::string sig_raw = json::serialize(json::JsonVal{std::move(sig_obj)});
-
-        auto all_entries = payload_files;
-        if (!tamper_file.empty()) {
-            for (auto& [rel, content] : all_entries) {
-                if (rel == tamper_file) content[0] ^= 0x01;
-            }
-        }
-        all_entries.emplace_back("AMOD-META/package.json", pkg_raw);
-        all_entries.emplace_back("AMOD-META/signature.json", sig_raw);
-        return write_stored_zip(out_path, all_entries);
-    };
-
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const fs::path tmp = fs::temp_directory_path() / ("ark_m9_7_profile_amod_" + std::to_string(stamp));
-    std::error_code ec;
-    fs::remove_all(tmp, ec);
-    fs::create_directories(tmp, ec);
-
-    // Prepare Ed25519 keys:
-    //  - profile_seed: trusted with allow_binding_profiles == true
-    //  - native_only_seed: trusted with allow_native_code == true, allow_binding_profiles == false (must FAIL!)
-    //  - untrusted_seed: not in trust store (must FAIL!)
-    uint8_t profile_seed[32]{};
-    uint8_t native_only_seed[32]{};
-    uint8_t untrusted_seed[32]{};
-    for (size_t i = 0; i < 32; ++i) {
-        profile_seed[i] = static_cast<uint8_t>(0x31u + i);
-        native_only_seed[i] = static_cast<uint8_t>(0x61u + i);
-        untrusted_seed[i] = static_cast<uint8_t>(0x91u + i);
-    }
-    uint8_t profile_pk[32]{}, native_only_pk[32]{};
-    ed25519_public_key(profile_pk, profile_seed);
-    ed25519_public_key(native_only_pk, native_only_seed);
-    const std::string profile_pub_hex = hex_encode(profile_pk, sizeof(profile_pk));
-    const std::string native_only_pub_hex = hex_encode(native_only_pk, sizeof(native_only_pk));
-
-    AmodTrustStore trust;
-    trust.add_key(AmodTrustedKey{"ark-profile-v1", "ark.official", profile_pub_hex, false, true});
-    trust.add_key(AmodTrustedKey{"ark-native-only-v1", "ark.official", native_only_pub_hex, true, false});
-
-    const BindingProfile* base_prof = BindingProfileLoader::baseline_profile();
-    ARK_CHECK(base_prof != nullptr);
-
-    // Synthesize a future game update Build-ID not bundled in embedded profiles!
-    constexpr std::string_view kFutureBuildId = "fedcba9876543210fedcba9876543210fedcba98";
-    BindingProfile future_prof = *base_prof;
-    future_prof.profile_id = "android-arm64-fedcba98";
-    future_prof.build_id = std::string(kFutureBuildId);
-    future_prof.game_version = "7.4.0";
-    const std::string future_prof_json = future_prof.to_json();
-
-    const AmodProfileTarget target{
-        "android-arm64",
-        "arm64-v8a",
-        std::string(kFutureBuildId),
-        "android-arm64-fedcba98",
-        "7.4.0",
-        "profiles/android-arm64-fedcba98.profile.json",
-    };
-
-    const fs::path valid_amod = tmp / "ark.profile.android-arm64-fedcba98-1.0.0.amod";
-    ARK_CHECK(build_profile_amod(
-        valid_amod, "ark.profile.android-arm64-fedcba98", "1.0.0", "^1.0.0",
-        "ark-profile-v1", "ark.official", profile_seed, target,
-        {{target.profile_file, future_prof_json}, {"profiles/android-arm64-fedcba98.facts.json", "{\"facts_schema\":1}"}}));
+    SignedProfileTestFixture fx("ark_m9_7_profile_verify");
 
     // 1. Fail-closed verification & security gates
     {
-        // Valid signed profile passes with allow_binding_profiles == true
-        const auto ok_res = AmodPackageVerifier::verify_package(valid_amod, tmp / "stg_ok", &trust);
+        const auto ok_res = AmodPackageVerifier::verify_package(fx.valid_amod, fx.tmp / "stg_ok", &fx.trust);
         ARK_CHECK(ok_res.ok && ok_res.signature_valid && ok_res.signed_by_trusted_key);
         ARK_CHECK(ok_res.metadata.package_type == AmodPackageType::Profile);
         ARK_CHECK(ok_res.metadata.profile_target &&
-                  ok_res.metadata.profile_target->build_id == kFutureBuildId);
+                  ok_res.metadata.profile_target->build_id == SignedProfileTestFixture::kFutureBuildId);
 
-        // Reject without trust store (even if require_trusted_signature == false)
-        const auto no_trust = AmodPackageVerifier::verify_package(valid_amod, tmp / "stg_notrust", nullptr);
-        ARK_CHECK(!no_trust.ok);
+        ARK_CHECK(!AmodPackageVerifier::verify_package(fx.valid_amod, fx.tmp / "stg_notrust", nullptr).ok);
 
-        // Reject native-only key (allow_native_code == true, allow_binding_profiles == false)
-        const fs::path native_only_amod = tmp / "native_only_key.amod";
-        ARK_CHECK(build_profile_amod(
+        const fs::path native_only_amod = fx.tmp / "native_only_key.amod";
+        ARK_CHECK(build_signed_profile_amod(
             native_only_amod, "ark.profile.android-arm64-fedcba98", "1.0.0", "^1.0.0",
-            "ark-native-only-v1", "ark.official", native_only_seed, target,
-            {{target.profile_file, future_prof_json}}));
-        ARK_CHECK(!AmodPackageVerifier::verify_package(native_only_amod, tmp / "stg_nokey", &trust).ok);
+            "ark-native-only-v1", "ark.official", fx.native_only_seed, fx.target,
+            {{fx.target.profile_file, fx.future_prof_json}}));
+        ARK_CHECK(!AmodPackageVerifier::verify_package(native_only_amod, fx.tmp / "stg_nokey", &fx.trust).ok);
 
-        // Reject untrusted key
-        const fs::path untrusted_amod = tmp / "untrusted.amod";
-        ARK_CHECK(build_profile_amod(
+        const fs::path untrusted_amod = fx.tmp / "untrusted.amod";
+        ARK_CHECK(build_signed_profile_amod(
             untrusted_amod, "ark.profile.android-arm64-fedcba98", "1.0.0", "^1.0.0",
-            "rogue-1", "rogue", untrusted_seed, target,
-            {{target.profile_file, future_prof_json}}));
-        ARK_CHECK(!AmodPackageVerifier::verify_package(untrusted_amod, tmp / "stg_rogue", &trust).ok);
+            "rogue-1", "rogue", fx.untrusted_seed, fx.target,
+            {{fx.target.profile_file, fx.future_prof_json}}));
+        ARK_CHECK(!AmodPackageVerifier::verify_package(untrusted_amod, fx.tmp / "stg_rogue", &fx.trust).ok);
 
-        // Reject tampered profile byte
-        const fs::path tampered_amod = tmp / "tampered.amod";
-        ARK_CHECK(build_profile_amod(
+        const fs::path tampered_amod = fx.tmp / "tampered.amod";
+        ARK_CHECK(build_signed_profile_amod(
             tampered_amod, "ark.profile.android-arm64-fedcba98", "1.0.0", "^1.0.0",
-            "ark-profile-v1", "ark.official", profile_seed, target,
-            {{target.profile_file, future_prof_json}}, target.profile_file));
-        ARK_CHECK(!AmodPackageVerifier::verify_package(tampered_amod, tmp / "stg_tamper", &trust).ok);
+            "ark-profile-v1", "ark.official", fx.profile_seed, fx.target,
+            {{fx.target.profile_file, fx.future_prof_json}}, fx.target.profile_file));
+        ARK_CHECK(!AmodPackageVerifier::verify_package(tampered_amod, fx.tmp / "stg_tamper", &fx.trust).ok);
 
-        // Reject sneaked .lua script payload inside profile package (even when properly signed!)
-        const fs::path lua_sneak_amod = tmp / "lua_sneak.amod";
-        ARK_CHECK(build_profile_amod(
+        const fs::path lua_sneak_amod = fx.tmp / "lua_sneak.amod";
+        ARK_CHECK(build_signed_profile_amod(
             lua_sneak_amod, "ark.profile.android-arm64-fedcba98", "1.0.0", "^1.0.0",
-            "ark-profile-v1", "ark.official", profile_seed, target,
-            {{target.profile_file, future_prof_json}, {"sneak.lua", "return 1"}}));
-        ARK_CHECK(!AmodPackageVerifier::verify_package(lua_sneak_amod, tmp / "stg_lua", &trust).ok);
+            "ark-profile-v1", "ark.official", fx.profile_seed, fx.target,
+            {{fx.target.profile_file, fx.future_prof_json}, {"sneak.lua", "return 1"}}));
+        ARK_CHECK(!AmodPackageVerifier::verify_package(lua_sneak_amod, fx.tmp / "stg_lua", &fx.trust).ok);
 
-        // Reject Build-ID spoofing (signed profile_target disagrees with bundled .profile.json)
-        AmodProfileTarget spoofed = target;
+        AmodProfileTarget spoofed = fx.target;
         spoofed.build_id = "1111111111111111111111111111111111111111";
-        const fs::path spoof_amod = tmp / "spoof.amod";
-        ARK_CHECK(build_profile_amod(
+        const fs::path spoof_amod = fx.tmp / "spoof.amod";
+        ARK_CHECK(build_signed_profile_amod(
             spoof_amod, "ark.profile.android-arm64-fedcba98", "1.0.0", "^1.0.0",
-            "ark-profile-v1", "ark.official", profile_seed, spoofed,
-            {{target.profile_file, future_prof_json}}));
-        ARK_CHECK(!AmodPackageVerifier::verify_package(spoof_amod, tmp / "stg_spoof", &trust).ok);
+            "ark-profile-v1", "ark.official", fx.profile_seed, spoofed,
+            {{fx.target.profile_file, fx.future_prof_json}}));
+        ARK_CHECK(!AmodPackageVerifier::verify_package(spoof_amod, fx.tmp / "stg_spoof", &fx.trust).ok);
     }
 
     // 2. Signed Repository Index v1 with mixed mod + profile packages, target routing & *.lowiro.com redline
@@ -952,10 +854,10 @@ void test_signed_profile_distribution_via_amod() {
         };
         json::JsonArray pkgs;
         pkgs.push_back(make_profile_pkg_entry(
-            "ark.profile.android-arm64-fedcba98", "1.0.0", std::string(kFutureBuildId),
+            "ark.profile.android-arm64-fedcba98", "1.0.0", std::string(SignedProfileTestFixture::kFutureBuildId),
             "android-arm64-fedcba98", "https://profiles.example.org/ark/fedcba98-1.0.0.amod"));
         pkgs.push_back(make_profile_pkg_entry(
-            "ark.profile.android-arm64-fedcba98", "1.2.0", std::string(kFutureBuildId),
+            "ark.profile.android-arm64-fedcba98", "1.2.0", std::string(SignedProfileTestFixture::kFutureBuildId),
             "android-arm64-fedcba98", "https://profiles.example.org/ark/fedcba98-1.2.0.amod"));
         pkgs.push_back(make_profile_pkg_entry(
             "ark.profile.android-arm64-831159a0", "1.0.0",
@@ -974,20 +876,20 @@ void test_signed_profile_distribution_via_amod() {
         msg.append(AmodPackageVerifier::kRepoIndexSignatureDomainPrefix);
         msg.append(body);
         uint8_t sig[64]{};
-        ed25519_sign(sig, reinterpret_cast<const uint8_t*>(msg.data()), msg.size(), profile_seed);
+        ed25519_sign(sig, reinterpret_cast<const uint8_t*>(msg.data()), msg.size(), fx.profile_seed);
         json::JsonObject sig_obj;
         sig_obj.emplace_back("algorithm", json::JsonVal{std::string("ed25519")});
         sig_obj.emplace_back("key_id", json::JsonVal{std::string("ark-profile-v1")});
-        sig_obj.emplace_back("public_key", json::JsonVal{profile_pub_hex});
+        sig_obj.emplace_back("public_key", json::JsonVal{fx.profile_pub_hex});
         sig_obj.emplace_back("signature", json::JsonVal{hex_encode(sig, sizeof(sig))});
         idx_obj.emplace_back("signature", json::JsonVal{std::move(sig_obj)});
 
         const auto parsed_idx = AmodRepositoryIndex::parse_and_verify(
-            json::serialize(json::JsonVal{std::move(idx_obj)}), &trust, true);
+            json::serialize(json::JsonVal{std::move(idx_obj)}), &fx.trust, true);
         ARK_CHECK(parsed_idx.ok && parsed_idx.signature_verified && parsed_idx.packages.size() == 3u);
 
         const auto best = AmodRepositoryIndex::resolve_profile_package(
-            parsed_idx, "android-arm64", "arm64-v8a", kFutureBuildId);
+            parsed_idx, "android-arm64", "arm64-v8a", SignedProfileTestFixture::kFutureBuildId);
         ARK_CHECK(best.has_value());
         const SemVer expected_best_ver{1, 2, 0};
         ARK_CHECK(best->version == expected_best_ver);
@@ -996,10 +898,9 @@ void test_signed_profile_distribution_via_amod() {
                        parsed_idx, "android-arm64", "arm64-v8a", "0000000000000000000000000000000000000000")
                        .has_value());
 
-        // Official-server redline: *.lowiro.com profile download URL rejected!
         json::JsonArray bad_pkgs;
         bad_pkgs.push_back(make_profile_pkg_entry(
-            "ark.profile.bad", "1.0.0", std::string(kFutureBuildId),
+            "ark.profile.bad", "1.0.0", std::string(SignedProfileTestFixture::kFutureBuildId),
             "android-arm64-fedcba98", "https://arcapi.lowiro.com/profiles/bad.amod"));
         json::JsonObject bad_idx;
         bad_idx.emplace_back("repo_schema", json::JsonVal{1.0});
@@ -1007,85 +908,76 @@ void test_signed_profile_distribution_via_amod() {
         bad_idx.emplace_back("base_url", json::JsonVal{std::string("https://profiles.example.org/ark")});
         bad_idx.emplace_back("packages", json::JsonVal{std::move(bad_pkgs)});
         ARK_CHECK(!AmodRepositoryIndex::parse_and_verify(
-                       json::serialize(json::JsonVal{std::move(bad_idx)}), &trust, false)
+                       json::serialize(json::JsonVal{std::move(bad_idx)}), &fx.trust, false)
                        .ok);
     }
+}
 
-    // 3. End-to-end zero-rebuild game-update upgrade via RuntimeHost + ark.manager.install_profile():
-    //    Before install -> unmatched & verified_layout=false;
-    //    After installing signed profile .amod -> next boot loads verified external profile with zero loader rebuild!
-    {
-        const fs::path host_root = tmp / "host_e2e";
-        const fs::path profiles_dir = host_root / "profiles";
-        fs::create_directories(profiles_dir, ec);
+void test_signed_profile_amod_runtime_install_and_next_boot() {
+    using namespace ark::core;
+    using namespace ark::bindings;
+    using namespace ark::runtime;
+    using namespace ark::runtime::data;
 
-        // Before install: unrecognized future build_id is unmatched & fails verified_layout guard
-        const auto before_load = BindingProfileLoader::load_for_target(
-            "android-arm64", "arm64-v8a", kFutureBuildId, profiles_dir.generic_string());
-        ARK_CHECK(!before_load.exact_build_match);
-        ARK_CHECK(before_load.profile && before_load.profile->source == "unmatched");
-        ARK_CHECK(!has_verified_game_profile(before_load.profile.get(), kFutureBuildId));
+    SignedProfileTestFixture fx("ark_m9_7_profile_e2e");
+    const fs::path host_root = fx.tmp / "host_e2e";
+    const fs::path profiles_dir = host_root / "profiles";
+    std::error_code ec;
+    fs::create_directories(profiles_dir, ec);
 
-        // Boot RuntimeHost and install signed profile .amod through Lua ark.manager.install_profile()
-        RuntimeHostConfig cfg;
-        cfg.platform = "android-arm64";
-        cfg.arch = "arm64-v8a";
-        cfg.base_files_dir = host_root.generic_string();
-        cfg.profiles_dir = profiles_dir.generic_string();
-        cfg.auto_provision_builtin_manager = false;
-        cfg.image = std::make_unique<DummyBinaryImage>();
-        cfg.hook_backend = std::make_unique<NullHookBackend>();
-        cfg.logger = std::make_unique<ConsoleLogger>();
-        cfg.storage = std::make_unique<TempDirectoryStorage>(host_root);
-        cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-            return std::make_unique<MockNodeOps>();
-        };
+    // Before install: unrecognized future build_id is unmatched & fails verified_layout guard
+    const auto before_load = BindingProfileLoader::load_for_target(
+        "android-arm64", "arm64-v8a", SignedProfileTestFixture::kFutureBuildId, profiles_dir.generic_string());
+    ARK_CHECK(!before_load.exact_build_match);
+    ARK_CHECK(before_load.profile && before_load.profile->source == "unmatched");
+    ARK_CHECK(!has_verified_game_profile(before_load.profile.get(), SignedProfileTestFixture::kFutureBuildId));
 
-        RuntimeHost host;
-        ARK_CHECK(host.start(std::move(cfg)).error.empty());
-        host.hot_reload()->add_trusted_publisher(
-            AmodTrustedPublisher{"ark-profile-v1", "ark.official", profile_pub_hex, false, true});
+    // Boot RuntimeHost and install signed profile .amod through Lua ark.manager.install_profile()
+    TestRuntimeConfigOptions opts;
+    opts.platform = "android-arm64";
+    opts.writable_vtable_hooks = false;
+    auto cfg = make_test_runtime_config(host_root, std::move(opts));
+    cfg.arch = "arm64-v8a";
+    cfg.profiles_dir = profiles_dir.generic_string();
+    RuntimeHost host;
+    ARK_CHECK(host.start(std::move(cfg)).error.empty());
+    host.hot_reload()->add_trusted_publisher(
+        AmodTrustedPublisher{"ark-profile-v1", "ark.official", fx.profile_pub_hex, false, true});
 
-        // Target mismatch filter rejects wrong expected_build_id before writing anything
-        const auto mismatch = host.hot_reload()->install_profile_package(
-            valid_amod.generic_string(), "android-arm64", "arm64-v8a",
-            "0000000000000000000000000000000000000000");
-        ARK_CHECK(!mismatch.ok);
-        ARK_CHECK(!fs::exists(profiles_dir / "android-arm64-fedcba98.profile.json"));
+    const auto mismatch = host.hot_reload()->install_profile_package(
+        fx.valid_amod.generic_string(), "android-arm64", "arm64-v8a",
+        "0000000000000000000000000000000000000000");
+    ARK_CHECK(!mismatch.ok);
+    ARK_CHECK(!fs::exists(profiles_dir / "android-arm64-fedcba98.profile.json"));
 
-        // Lua ark.manager.verify_amod() + ark.manager.install_profile()
-        std::string err;
-        const std::string lua_script =
-            "local p = " + json::serialize(json::JsonVal{valid_amod.generic_string()}) + "\n"
-            "local v = assert(ark.manager.verify_amod(p, true))\n"
-            "assert(v.ok == true and v.package_type == 'profile')\n"
-            "assert(v.target_profile_id == 'android-arm64-fedcba98')\n"
-            "assert(v.target_build_id == 'fedcba9876543210fedcba9876543210fedcba98')\n"
-            "local r = assert(ark.manager.install_profile(p, 'android-arm64', 'arm64-v8a', 'fedcba9876543210fedcba9876543210fedcba98'))\n"
-            "assert(r.ok == true and r.requires_restart == true)\n"
-            "assert(r.profile_id == 'android-arm64-fedcba98' and r.game_version == '7.4.0')\n";
-        ARK_CHECK(host.lua_host()->execute_script("test.m9_7.lua", 10, lua_script, &err));
-        if (!err.empty()) std::cerr << err << "\n";
+    std::string err;
+    const std::string lua_script =
+        "local p = " + json::serialize(json::JsonVal{fx.valid_amod.generic_string()}) + "\n"
+        "local v = assert(ark.manager.verify_amod(p, true))\n"
+        "assert(v.ok == true and v.package_type == 'profile')\n"
+        "assert(v.target_profile_id == 'android-arm64-fedcba98')\n"
+        "assert(v.target_build_id == 'fedcba9876543210fedcba9876543210fedcba98')\n"
+        "local r = assert(ark.manager.install_profile(p, 'android-arm64', 'arm64-v8a', 'fedcba9876543210fedcba9876543210fedcba98'))\n"
+        "assert(r.ok == true and r.requires_restart == true)\n"
+        "assert(r.profile_id == 'android-arm64-fedcba98' and r.game_version == '7.4.0')\n";
+    ARK_CHECK(host.lua_host()->execute_script("test.m9_7.lua", 10, lua_script, &err));
+    if (!err.empty()) std::cerr << err << "\n";
 
-        // Also verify import_mod_archive auto-routes profile .amod cleanly
-        const auto ar = host.hot_reload()->import_mod_archive(valid_amod.generic_string());
-        ARK_CHECK(ar.error.empty() && ar.imported_count == 1u && ar.requires_restart &&
-                  ar.installed_profile_id == "android-arm64-fedcba98");
+    const auto ar = host.hot_reload()->import_mod_archive(fx.valid_amod.generic_string());
+    ARK_CHECK(ar.error.empty() && ar.imported_count == 1u && ar.requires_restart &&
+              ar.installed_profile_id == "android-arm64-fedcba98");
 
-        host.shutdown();
+    host.shutdown();
 
-        // Simulate next boot (without rebuilding loader): BindingProfileLoader now loads verified external profile!
-        const auto after_load = BindingProfileLoader::load_for_target(
-            "android-arm64", "arm64-v8a", kFutureBuildId, profiles_dir.generic_string());
-        ARK_CHECK(after_load.exact_build_match && after_load.loaded_from_external);
-        ARK_CHECK(after_load.profile && after_load.profile->source == "external");
-        ARK_CHECK(after_load.profile->profile_id == "android-arm64-fedcba98");
-        ARK_CHECK(has_verified_game_profile(after_load.profile.get(), kFutureBuildId));
-        const auto rb_after = ResolvedBindings::from_profile(after_load.profile.get(), kFutureBuildId);
-        ARK_CHECK(rb_after && rb_after->verified_layout);
-    }
-
-    fs::remove_all(tmp, ec);
+    // Simulate next boot (without rebuilding loader): BindingProfileLoader now loads verified external profile!
+    const auto after_load = BindingProfileLoader::load_for_target(
+        "android-arm64", "arm64-v8a", SignedProfileTestFixture::kFutureBuildId, profiles_dir.generic_string());
+    ARK_CHECK(after_load.exact_build_match && after_load.loaded_from_external);
+    ARK_CHECK(after_load.profile && after_load.profile->source == "external");
+    ARK_CHECK(after_load.profile->profile_id == "android-arm64-fedcba98");
+    ARK_CHECK(has_verified_game_profile(after_load.profile.get(), SignedProfileTestFixture::kFutureBuildId));
+    const auto rb_after = ResolvedBindings::from_profile(after_load.profile.get(), SignedProfileTestFixture::kFutureBuildId);
+    ARK_CHECK(rb_after && rb_after->verified_layout);
 }
 
 void test_monocypher_and_miniz_trust_chain() {
@@ -1959,8 +1851,10 @@ void test_ios_cs_debugged_adaptive_policy() {
 }
 
 ARK_REGISTER_TEST(package_trust, test_unified_json_and_hardened_zip);
-ARK_REGISTER_TEST(package_trust, test_signed_amod_package_and_repository_index);
-ARK_REGISTER_TEST(package_trust, test_signed_profile_distribution_via_amod);
+ARK_REGISTER_TEST(package_trust, test_ed25519_vectors_and_signed_amod_verification);
+ARK_REGISTER_TEST(package_trust, test_amod_hot_reload_revocation_and_repository_index);
+ARK_REGISTER_TEST(package_trust, test_signed_profile_amod_verification_and_repo_index);
+ARK_REGISTER_TEST(package_trust, test_signed_profile_amod_runtime_install_and_next_boot);
 ARK_REGISTER_TEST(package_trust, test_monocypher_and_miniz_trust_chain);
 ARK_REGISTER_TEST(package_trust, test_untrusted_input_parser_hardening_and_fuzz_corpora);
 ARK_REGISTER_TEST(package_trust, test_android_readonly_0400_private_dcl_pipeline);

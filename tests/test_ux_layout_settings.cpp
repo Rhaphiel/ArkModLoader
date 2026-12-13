@@ -19,7 +19,7 @@
 #include "ark/core/manifest.hpp"
 #include "ark/core/rtti_resolver.hpp"
 #include "ark/core/vfs.hpp"
-#include "builtin_mod_bundle.hpp"
+#include "host/builtin_mod_bundle.hpp"
 #include "data/zip_archive.hpp"
 #include "mod_discovery/hot_reload_manager.hpp"
 #include "mod_discovery/mod_scanner.hpp"
@@ -707,15 +707,13 @@ void test_lua_sandboxed_require_and_modular_manager() {
     // Verify bundled modular ark.mod_manager extracts all split ui/*.lua modules AND boots cleanly!
     const fs::path bundled_mods = tmp / "bundled_mods";
     ARK_CHECK(extract_builtin_mods(bundled_mods.string(), true));
-    ARK_CHECK(fs::is_regular_file(bundled_mods / "ark.mod_manager" / "main.lua"));
-    ARK_CHECK(fs::is_regular_file(bundled_mods / "ark.mod_manager" / "ui" / "common.lua"));
-    ARK_CHECK(fs::is_regular_file(bundled_mods / "ark.mod_manager" / "ui" / "l10n.lua"));
-    ARK_CHECK(fs::is_regular_file(bundled_mods / "ark.mod_manager" / "ui" / "panel.lua"));
-    ARK_CHECK(fs::is_regular_file(bundled_mods / "ark.mod_manager" / "ui" / "mod_detail.lua"));
-    ARK_CHECK(fs::is_regular_file(bundled_mods / "ark.mod_manager" / "ui" / "toolbox.lua"));
-    ARK_CHECK(fs::is_regular_file(bundled_mods / "ark.mod_manager" / "ui" / "inspector.lua"));
-    // Verify bundled Mod Manager SemiBold CJK font is preserved and redundant/superseded fonts are gone.
-    ARK_CHECK(fs::is_regular_file(bundled_mods / "ark.mod_manager" / "assets" / "Fonts" / "L2-Semibold.ttf"));
+    const auto source = fs::path(__FILE__).parent_path().parent_path() / "mods_builtin";
+    for (const auto& entry : fs::recursive_directory_iterator(source)) {
+        if (!entry.is_regular_file()) continue;
+        const auto relative = entry.path().lexically_relative(source);
+        ARK_CHECK(fs::is_regular_file(bundled_mods / relative));
+        ARK_CHECK(read_text_file(bundled_mods / relative) == read_text_file(entry.path()));
+    }
     ARK_CHECK(!fs::exists(bundled_mods / "ark.mod_manager" / "assets" / "Fonts" / "L2-Regular.ttf"));
     ARK_CHECK(!fs::exists(bundled_mods / "ark.mod_manager" / "assets" / "Fonts" / "NotoSansCJKtc-Regular.otf"));
 

@@ -329,8 +329,9 @@ int lua_platform_release_import_stage(lua_State* L) {
     const auto stage = resolve_import(status, caller_mod_id(L), directory, {});
     std::error_code ec;
     const auto root = status.staging_root.empty() ? fs::path{} : fs::canonical(core::path_from_utf8(status.staging_root), ec);
+    const auto stage_name = core::path_to_generic_utf8(stage.filename());
     if (ec || root.empty() || stage.empty() || stage.parent_path() != root ||
-        !core::path_to_generic_utf8(stage.filename()).starts_with("tmp_")) {
+        (!stage_name.starts_with("tmp_") && !stage_name.starts_with("pick_"))) {
         return failed(L, "Invalid picker staging root");
     }
     fs::remove_all(stage, ec);

@@ -12,6 +12,8 @@
 #include <set>
 #include <utility>
 
+#include "audio_service/audio_port.hpp"
+#include "sandbox_service/isolation_port.hpp"
 #include "ark/core/shadow_vtable_manager.hpp"
 #include "registry_service/registry_port.hpp"
 

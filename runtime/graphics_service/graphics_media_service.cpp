@@ -12,6 +12,8 @@
 #include "cocos312/game_string.hpp"
 #include "cocos312/node_abi.hpp"
 #include "game/targets.hpp"
+#include "gameplay_service/gameplay_port.hpp"
+#include "ui_service/ui_bridge_port.hpp"
 
 namespace ark::runtime {
 

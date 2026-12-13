@@ -21,11 +21,14 @@ ARK_STATIC_BRIDGE_VERSION = 2
 ARK_STATIC_BRIDGE_V1_HEADER_SIZE = 64
 ARK_STATIC_BRIDGE_HEADER = struct.Struct("<7I4H3I32s")
 ARK_STATIC_BRIDGE_HEADER_SIZE = ARK_STATIC_BRIDGE_HEADER.size
+ARK_STATIC_BRIDGE_VTABLE_EXT = struct.Struct("<II")
+ARK_STATIC_BRIDGE_VTABLE_HEADER_SIZE = ARK_STATIC_BRIDGE_HEADER_SIZE + ARK_STATIC_BRIDGE_VTABLE_EXT.size
 ARK_STATIC_BRIDGE_MACHO = 1
 ARK_STATIC_BRIDGE_ELF = 2
 ARK_STATIC_INLINE_ENTRY_SIZE = 24
 ARK_STATIC_GATE_ENTRY_SIZE = 16
 ARK_STATIC_IMM_ENTRY_SIZE = 16
+ARK_STATIC_VTABLE_ENTRY_SIZE = 16
 ARK_STATIC_IMM_MOVZ_W = 1
 ARK_STATIC_IMM_LDR_64 = 2
 
@@ -237,12 +240,20 @@ class StaticImmSpec:
 
 
 @dataclass
+class StaticVTableSpec:
+    name: str
+    slot_rva: int
+    orig_fn_rva: int
+
+
+@dataclass
 class StaticBridgePlan:
     profile_id: str
     expected_uuid: str
     inline_targets: List[StaticInlineSpec] = field(default_factory=list)
     gate_targets: List[StaticGateSpec] = field(default_factory=list)
     imm_targets: List[StaticImmSpec] = field(default_factory=list)
+    vtable_targets: List[StaticVTableSpec] = field(default_factory=list)
 
 
 def load_static_bridge_plan_from_profile_dict(
@@ -439,6 +450,26 @@ def _emit_imm_stub(
     raise ValueError(f"Unknown StaticImmKind={kind} at 0x{target_vm:x}")
 
 
+def _emit_vtable_dispatch_stub(
+    stub_vm: int,
+    entry_vm: int,
+    orig_fn_vm: int,
+) -> List[int]:
+    """
+    Emits a 6-instruction (24-byte) race-free ARM64 vtable dispatch stub using only IP0 (x16).
+    Loads `detour_fn_ptr` with acquire ordering from `entry_vm` inside RW `__ARK_DATA`;
+    branches to the detour when non-zero, otherwise tail-branches to pristine `orig_fn_vm`.
+    """
+    return [
+        _arm64_adrp(stub_vm, entry_vm, 16),
+        _arm64_add_imm64(16, 16, entry_vm & 0xFFF),
+        _arm64_ldar(16, 16, is64=True),
+        _arm64_cbz(16, is64=True, is_nz=False, rel_bytes=8),
+        _arm64_br(16),
+        _arm64_b(stub_vm + 20, orig_fn_vm),
+    ]
+
+
 @dataclass
 class BridgePayload:
     text: bytes
@@ -446,6 +477,7 @@ class BridgePayload:
     text_used: int
     data_used: int
     branches: Dict[int, int]
+    vtable_patches: Dict[int, int] = field(default_factory=dict)
 
 
 def emit_bridge(plan, read_text_word, image_base, ark_text_vmaddr, build_id, bridge_flags) -> BridgePayload:
@@ -454,7 +486,10 @@ def emit_bridge(plan, read_text_word, image_base, ark_text_vmaddr, build_id, bri
         raise ValueError("Missing or invalid static bridge build identity")
     if plan.expected_uuid != build_id.hex():
         raise ValueError(f"Bridge build identity mismatch for {plan.profile_id}")
-    if not (plan.inline_targets or plan.gate_targets or plan.imm_targets):
+    vtable_targets: List[StaticVTableSpec] = sorted(
+        getattr(plan, "vtable_targets", ()), key=lambda s: s.slot_rva
+    )
+    if not (plan.inline_targets or plan.gate_targets or plan.imm_targets or vtable_targets):
         raise ValueError("Static bridge plan has no targets")
     inline_orig_words: List[int] = []
     for sp in plan.inline_targets:
@@ -475,23 +510,39 @@ def emit_bridge(plan, read_text_word, image_base, ark_text_vmaddr, build_id, bri
         w = read_text_word(ip.target_rva, ip.name)
         imm_base_words.append(w)
 
+    seen_vt_slots = set()
+    ark_text_rva = ark_text_vmaddr - image_base
+    for vp in vtable_targets:
+        if (vp.slot_rva & 7) != 0 or vp.slot_rva >= ark_text_rva:
+            raise ValueError(f"Invalid vtable slot RVA 0x{vp.slot_rva:x} ({vp.name})")
+        if (vp.orig_fn_rva & 3) != 0 or vp.orig_fn_rva >= ark_text_rva:
+            raise ValueError(f"Invalid vtable original target RVA 0x{vp.orig_fn_rva:x} ({vp.name})")
+        if vp.slot_rva in seen_vt_slots:
+            raise ValueError(f"Duplicate vtable slot RVA 0x{vp.slot_rva:x} ({vp.name})")
+        seen_vt_slots.add(vp.slot_rva)
+
     # Compute deterministic __ARK_DATA internal table offsets (all 8-byte aligned)
-    inline_off = ARK_STATIC_BRIDGE_HEADER_SIZE
+    header_size = ARK_STATIC_BRIDGE_VTABLE_HEADER_SIZE if vtable_targets else ARK_STATIC_BRIDGE_HEADER_SIZE
+    inline_off = header_size
     gate_off = inline_off + len(plan.inline_targets) * ARK_STATIC_INLINE_ENTRY_SIZE
     imm_off = gate_off + len(plan.gate_targets) * ARK_STATIC_GATE_ENTRY_SIZE
-    data_used_size = imm_off + len(plan.imm_targets) * ARK_STATIC_IMM_ENTRY_SIZE
+    vtable_off = imm_off + len(plan.imm_targets) * ARK_STATIC_IMM_ENTRY_SIZE
+    data_used_size = vtable_off + len(vtable_targets) * ARK_STATIC_VTABLE_ENTRY_SIZE
     ark_data_seg_size = align_up(max(data_used_size, 1), ARM64_PAGE_SIZE)
 
-    def _emit_all_stubs(ark_data_vmaddr: int) -> Tuple[bytes, List[int], List[int], List[int], List[int]]:
+    def _emit_all_stubs(
+        ark_data_vmaddr: int,
+    ) -> Tuple[bytes, List[int], List[int], List[int], List[int], List[int]]:
         """
         Emits all __ARK_TEXT stubs targeting `ark_data_vmaddr`.
-        Returns (stub_bytes, inline_stub_vms, inline_tramp_vms, gate_stub_vms, imm_stub_vms).
+        Returns (stub_bytes, inline_stub_vms, inline_tramp_vms, gate_stub_vms, imm_stub_vms, vtable_stub_vms).
         """
         out_words: List[int] = []
         inline_stub_vms: List[int] = []
         inline_tramp_vms: List[int] = []
         gate_stub_vms: List[int] = []
         imm_stub_vms: List[int] = []
+        vtable_stub_vms: List[int] = []
 
         for idx, sp in enumerate(plan.inline_targets):
             stub_vm = ark_text_vmaddr + len(out_words) * 4
@@ -521,18 +572,34 @@ def emit_bridge(plan, read_text_word, image_base, ark_text_vmaddr, build_id, bri
             imm_stub_vms.append(stub_vm)
             out_words.extend(words)
 
-        return struct.pack(f"<{len(out_words)}I", *out_words), inline_stub_vms, inline_tramp_vms, gate_stub_vms, imm_stub_vms
+        for idx, vp in enumerate(vtable_targets):
+            stub_vm = ark_text_vmaddr + len(out_words) * 4
+            entry_vm = ark_data_vmaddr + vtable_off + idx * ARK_STATIC_VTABLE_ENTRY_SIZE
+            words = _emit_vtable_dispatch_stub(stub_vm, entry_vm, image_base + vp.orig_fn_rva)
+            vtable_stub_vms.append(stub_vm)
+            out_words.extend(words)
+
+        return (
+            struct.pack(f"<{len(out_words)}I", *out_words),
+            inline_stub_vms,
+            inline_tramp_vms,
+            gate_stub_vms,
+            imm_stub_vms,
+            vtable_stub_vms,
+        )
 
     # Two-pass emission: pass 1 computes exact __ARK_TEXT size; pass 2 binds true __ARK_DATA vmaddr.
     stub_pass1, *_ = _emit_all_stubs(ark_text_vmaddr + ARM64_PAGE_SIZE)
     ark_text_seg_size = align_up(max(len(stub_pass1), 1), ARM64_PAGE_SIZE)
     ark_data_vmaddr = ark_text_vmaddr + ark_text_seg_size
 
-    stub_bytes, inline_stub_vms, inline_tramp_vms, gate_stub_vms, imm_stub_vms = _emit_all_stubs(ark_data_vmaddr)
+    stub_bytes, inline_stub_vms, inline_tramp_vms, gate_stub_vms, imm_stub_vms, vtable_stub_vms = (
+        _emit_all_stubs(ark_data_vmaddr)
+    )
     if len(stub_bytes) != len(stub_pass1):
         raise RuntimeError("Internal static bridge layout mismatch between pass 1 and pass 2")
 
-    # Build __ARK_DATA payload (header + inline + gate + imm tables)
+    # Build __ARK_DATA payload (header [+ vtable ext] + inline + gate + imm + vtable tables)
     data_blob = bytearray()
     inline_count = len(plan.inline_targets)
     gate_count = len(plan.gate_targets)
@@ -540,10 +607,12 @@ def emit_bridge(plan, read_text_word, image_base, ark_text_vmaddr, build_id, bri
     if max(inline_count, gate_count, imm_count) > 0xFFFF:
         raise ValueError("Static bridge table count exceeds ABI v2 limits")
     data_blob.extend(ARK_STATIC_BRIDGE_HEADER.pack(
-        ARK_STATIC_BRIDGE_MAGIC, ARK_STATIC_BRIDGE_VERSION, ARK_STATIC_BRIDGE_HEADER_SIZE,
+        ARK_STATIC_BRIDGE_MAGIC, ARK_STATIC_BRIDGE_VERSION, header_size,
         bridge_flags, inline_off, gate_off, imm_off, inline_count, gate_count, imm_count, 0,
         ark_text_vmaddr - image_base, ark_text_seg_size, len(build_id), build_id.ljust(32, b"\0"),
     ))
+    if vtable_targets:
+        data_blob.extend(ARK_STATIC_BRIDGE_VTABLE_EXT.pack(vtable_off, len(vtable_targets)))
     for idx, sp in enumerate(plan.inline_targets):
         data_blob.extend(
             struct.pack(
@@ -575,6 +644,15 @@ def emit_bridge(plan, read_text_word, image_base, ark_text_vmaddr, build_id, bri
                 ip.kind,
             )
         )
+    for vp in vtable_targets:
+        data_blob.extend(
+            struct.pack(
+                "<QII",
+                0,  # detour_fn_ptr = NULL (transparent tail-branch to orig_fn until hooked)
+                vp.slot_rva,
+                vp.orig_fn_rva,
+            )
+        )
     if len(data_blob) != data_used_size:
         raise RuntimeError("Internal __ARK_DATA size accounting mismatch")
 
@@ -591,7 +669,11 @@ def emit_bridge(plan, read_text_word, image_base, ark_text_vmaddr, build_id, bri
             if target.target_rva in branches:
                 raise ValueError(f"Duplicate bridge RVA 0x{target.target_rva:x}")
             branches[target.target_rva] = _arm64_b(image_base + target.target_rva, stub)
-    return BridgePayload(ark_text_padded, ark_data_padded, len(stub_bytes), data_used_size, branches)
+
+    vtable_patches = {
+        vp.slot_rva: stub_vm for vp, stub_vm in zip(vtable_targets, vtable_stub_vms, strict=True)
+    }
+    return BridgePayload(ark_text_padded, ark_data_padded, len(stub_bytes), data_used_size, branches, vtable_patches)
 
 
 def read_bridge_header(data: bytes) -> Optional[Tuple[int, int, int, int, bytes]]:
@@ -603,9 +685,25 @@ def read_bridge_header(data: bytes) -> Optional[Tuple[int, int, int, int, bytes]
     if version == 1 and ARK_STATIC_BRIDGE_V1_HEADER_SIZE <= size <= len(data):
         words = struct.unpack_from("<12I", data)
         return version, words[5], words[7], words[9], data[48:64]
-    if version == ARK_STATIC_BRIDGE_VERSION and size == ARK_STATIC_BRIDGE_HEADER_SIZE and size <= len(data):
+    if (
+        version == ARK_STATIC_BRIDGE_VERSION
+        and size in (ARK_STATIC_BRIDGE_HEADER_SIZE, ARK_STATIC_BRIDGE_VTABLE_HEADER_SIZE)
+        and size <= len(data)
+    ):
         fields = ARK_STATIC_BRIDGE_HEADER.unpack_from(data)
         length = fields[-2]
         if 1 <= length <= 32 and any(fields[-1][:length]):
             return version, fields[7], fields[8], fields[9], fields[-1][:length]
     return None
+
+
+def read_bridge_vtable_count(data: bytes) -> int:
+    if len(data) < ARK_STATIC_BRIDGE_VTABLE_HEADER_SIZE:
+        return 0
+    magic, version, size = struct.unpack_from("<3I", data)
+    if magic != ARK_STATIC_BRIDGE_MAGIC or version != ARK_STATIC_BRIDGE_VERSION:
+        return 0
+    if size != ARK_STATIC_BRIDGE_VTABLE_HEADER_SIZE:
+        return 0
+    _vtable_off, vtable_count = ARK_STATIC_BRIDGE_VTABLE_EXT.unpack_from(data, ARK_STATIC_BRIDGE_HEADER_SIZE)
+    return vtable_count

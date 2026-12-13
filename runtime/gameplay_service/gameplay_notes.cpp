@@ -11,6 +11,7 @@
 #include <set>
 #include <utility>
 
+#include "sandbox_service/isolation_port.hpp"
 #include "chart_pipeline/chart_pipeline_port.hpp"
 #include "game/targets.hpp"
 #include "registry_service/registry_port.hpp"

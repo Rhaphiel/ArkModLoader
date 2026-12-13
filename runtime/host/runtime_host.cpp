@@ -13,7 +13,7 @@
 #include "ark/core/fs_utf8.hpp"
 #include "ark/core/trace_marker.hpp"
 #include "audio_service/audio_port.hpp"
-#include "builtin_mod_bundle.hpp"
+#include "host/builtin_mod_bundle.hpp"
 #include "game/embedded_profile_source.hpp"
 #include "generated/reflection_descriptors.generated.hpp"
 #include "game/platform_bindings.hpp"
@@ -1051,7 +1051,7 @@ void RuntimeHost::register_manager_operations() {
             auto* self = static_cast<RuntimeHost*>(ctx);
             if (!self || !self->hot_reload_) return false;
             const auto result = self->hot_reload_->reload_all_mods();
-            if (result.safe_mode || result.requires_restart || result.quarantined) return false;
+            if (result.busy || result.safe_mode || result.requires_restart || result.quarantined) return false;
             for (const auto& mod : self->hot_reload_->list_mods()) {
                 if (mod.enabled && (!mod.loaded || mod.requires_restart)) return false;
             }

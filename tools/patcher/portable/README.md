@@ -5,7 +5,7 @@
 - **AML 注入**读取 Android APK 的包名、版本与 Build ID，或可重新打包的 iOS IPA 的 Bundle ID、版本与 Mach-O UUID。「高级参数」可调整静态桥接、扩展库、DEX 或 iOS 附加组件。Android 输出会签名，iOS 输出交给侧载工具签名。
 - **发布组件与可视化扩展自选**支持三种来源：点击「**导入 ZIP**」直接导入本机 `arkmodloader-android-arm64.zip` / `arkmodloader-ios-arm64.zip`；点击「**导入目录**」选择包含 `libarkloader` 与 `libark_*_ext` 的本地 Release 目录（目录内仅含平台 ZIP 时也会自动识别）；或点击「**同步**」从配置的 GitHub Release 拉取。导入后展示全部已发现扩展（最多 8 个第一方扩展）的中文名称、文件名与实时选中计数，可直接点击卡片可视化勾选其中任意部分，或使用「**全选**」「**推荐核心**」「**清空**」快速组合；「使用本地文件」中手动添加的额外 `.so` / `.dylib` 同样支持逐项勾选启停。
 - Android 的「移除源 APK 内置游戏资源（保留本次注入的加载器配置）」会省略源 APK 内置游戏 `assets/`，同时保留本次注入的 Profile 与更新配置，并在默认情况下补齐「所有文件访问」权限声明（也可在「高级参数」显式调整）。命令行对应 `ark_patcher.py patch --no-assets`。
-- Android 默认包名为 `gem.arc.aml`、显示名为 `AMLoader`。启动图标由 `Others/icon.jpg` 转成 512×512 PNG。EXE 的 ICO 包含多个原生尺寸，小尺寸版本取原画中心的玫瑰。可以指定自己的 PNG 或在表单中采用原 APK 的名字和图标。改图标需要 SDK 中的 `aapt2`。
+- Android 与 iOS 均默认将包名 / Bundle ID 设为 `gem.arc.aml`、应用名设为 `AMLoader`，默认启动图标由 `Others/icon.jpg` 转成 512×512 PNG（iOS 打包期自动生成 120×120 / 180×180 / 152×152 / 167×167 透明通道压实 RGB PNG 并移除 `CFBundlePrimaryIcon.CFBundleIconName` 避免继续从 `Assets.car` 读取原版图标）。EXE 的 ICO 包含多个原生尺寸，小尺寸版本取原画中心的玫瑰。可以指定自己的 PNG 或在表单中留空应用名、取消勾选默认图标以保留原包名称与图标。Android 改图标需要 SDK 中的 `aapt2`。
 - **偏移信息**可同步、导入或生成 Profile。自动适配报告列出启用和停用的符号、恢复的布局以及已核对的代码点位。生成的档案立即出现在同一 APK 的候选列表中。
 - **配置**可设置档案服务器、超时、参考档案目录和默认加载器，并检查本机 Android SDK 与 JDK。常规打包需要具备 16 KB 对齐支持的 Android Build Tools、包含 `android.jar` 的 SDK 平台和 JDK。若工具链已经放在 `ArkPatcher-data/toolchain/sdk` 和 `ArkPatcher-data/toolchain/jdk`，应用会自动使用这些目录。
 

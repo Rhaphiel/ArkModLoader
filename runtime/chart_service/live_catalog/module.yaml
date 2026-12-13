@@ -13,6 +13,9 @@ sources:
   - runtime/chart_service/live_catalog_hooks.cpp
   - runtime/chart_service/live_catalog_json.cpp
   - runtime/chart_service/live_catalog_service.cpp
+  - runtime/chart_service/live_catalog_assets.cpp
+  - runtime/chart_service/live_catalog_packs.cpp
+  - runtime/chart_service/live_catalog_songs.cpp
   - runtime/chart_service/live_catalog_module.cpp
 depends:
   - catalog

@@ -2,7 +2,7 @@
 
 > 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，部分接口仍在完善中）。本页包含 **12 张接口表 / 115 个 C 方法**。
 
-ArkModLoader 核心层导出的 12 张接口表：包含 18 个引导方法的 `ArkHostAPI`，以及通过 ModBus 按需获取的 Shadow VTable（v1.1 含 `canonical_vtable_of`）、同步 Dispatch、Event v2、VFS、生命周期、原生挂钩、绑定档案、只读绑定与桥接元数据、原生-Lua 桥接、宿主统一 JSON 解析器（`ark:json`）与字符串能力表。
+ArkModLoader 核心层导出的 12 张接口表：包含 18 个引导方法的 `ArkHostAPI`，以及通过 ModBus 按需获取的 Shadow VTable（v1.2，含 `canonical_vtable_of` 与类型化 Around 回调）、同步 Dispatch、Event v2、VFS、生命周期（v1.1 含场景初始化事件）、原生挂钩、绑定档案、只读绑定与桥接元数据、原生-Lua 桥接、宿主统一 JSON 解析器（`ark:json`）与字符串能力表。
 
 ## 接口表索引
 

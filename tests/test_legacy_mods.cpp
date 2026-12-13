@@ -1944,7 +1944,58 @@ void test_practice_relaunch_and_specialscene_rewind_restoration() {
     )LUA");
 }
 
-void test_legacy_mulimuli_preprocess_and_3d_flick_primitives() {
+namespace {
+
+struct LegacyExtNotesHarness {
+    NotePipelineService notes;
+    OnlineSyncIsolator isolation;
+    ChartCompilationService chart{&isolation};
+    AdvancedInputService input{nullptr, &isolation};
+    SettingsRegistry settings;
+    NativeMenuService menu{&settings};
+    FmodAudioService audio;
+    ark::core::VirtualFileSystem vfs;
+    GameplayTimingService timing{&audio, &isolation};
+    MockNodeOps* ops_raw = nullptr;
+    CocosBridge ui;
+    GameplayContext gctx;
+    GraphicsMediaService gfx;
+    std::unique_ptr<ark::tests::TestLuaHost> lua;
+
+    LegacyExtNotesHarness()
+        : ui([this] {
+              auto m = std::make_unique<MockNodeOps>();
+              ops_raw = m.get();
+              return m;
+          }()),
+          gctx(&ui, &isolation, nullptr),
+          gfx(&ui, &gctx) {
+        chart.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+        timing.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+        gctx.bind_note_pipeline(&notes);
+        gctx.bind_chart_pipeline(&chart);
+        ark::tests::TestLuaBindings bindings;
+        bindings.vfs = &vfs;
+        bindings.audio = &audio;
+        bindings.timing = &timing;
+        bindings.notes = &notes;
+        bindings.chart_pipeline = &chart;
+        bindings.input_pipeline = &input;
+        bindings.settings = &settings;
+        bindings.native_menu = &menu;
+        bindings.ui = &ui;
+        bindings.gameplay = &gctx;
+        bindings.gfx = &gfx;
+        bindings.sandbox_mode = ARK_SANDBOX_OFFLINE;
+        bindings.isolator = &isolation;
+        lua = std::make_unique<ark::tests::TestLuaHost>(std::move(bindings));
+        lua->set_mod_experimental_apis("ark.ext_notes", true);
+    }
+};
+
+} // namespace
+
+void test_legacy_mulimuli_aff_preprocess_and_lowering() {
     using namespace ark::bindings;
 
     // 1. AffDocument preserves custom 10th arctype tokens (hold, hold_15, designant) across round-trip
@@ -1970,86 +2021,38 @@ void test_legacy_mulimuli_preprocess_and_3d_flick_primitives() {
     }
 
     // 2. Generic ChartCompilationService::on_aff_preprocess + ark.ext_notes full mulimuli AFF lowering E2E
-    NotePipelineService notes;
-    OnlineSyncIsolator isolation;
-    ChartCompilationService chart(&isolation);
-    chart.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
-    AdvancedInputService input(nullptr, &isolation);
-    SettingsRegistry settings;
-    NativeMenuService menu(&settings);
-    FmodAudioService audio;
-    ark::core::VirtualFileSystem vfs;
-    GameplayTimingService timing(&audio, &isolation);
-    timing.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
-
-    auto ops = std::make_unique<MockNodeOps>();
-    MockNodeOps* ops_raw = ops.get();
-    CocosBridge ui(std::move(ops));
-    GameplayContext gctx(&ui, &isolation, nullptr);
-    gctx.bind_note_pipeline(&notes);
-    gctx.bind_chart_pipeline(&chart);
-    GraphicsMediaService gfx(&ui, &gctx);
-
-    ark::tests::TestLuaBindings bindings;
-    bindings.vfs = &vfs;
-    bindings.audio = &audio;
-    bindings.timing = &timing;
-    bindings.notes = &notes;
-    bindings.chart_pipeline = &chart;
-    bindings.input_pipeline = &input;
-    bindings.settings = &settings;
-    bindings.native_menu = &menu;
-    bindings.ui = &ui;
-    bindings.gameplay = &gctx;
-    bindings.gfx = &gfx;
-    bindings.sandbox_mode = ARK_SANDBOX_OFFLINE;
-    bindings.isolator = &isolation;
-    ark::tests::TestLuaHost lua(std::move(bindings));
-
-    // Load all 5 configurable legacy mods and verify every one exposes private ark.mod_settings config UI!
+    LegacyExtNotesHarness h;
     constexpr std::string_view kConfigurableMods[]{
         "ark.ext_notes", "ark.arctap_sfx_patch", "ark.practice",
         "ark.special_challenge", "ark.custom_importer"
     };
-    lua.set_mod_experimental_apis("ark.ext_notes", true);
     for (const auto mod_id : kConfigurableMods) {
-        run_script(lua, mod_id, source(mod_id));
-        ARK_CHECK(settings.has_mod_config(mod_id));
+        run_script(*h.lua, mod_id, source(mod_id));
+        ARK_CHECK(h.settings.has_mod_config(mod_id));
     }
 
-    // Verify ark.ext_notes registered all 4 custom note carriers & AFF preprocessor
-    ARK_CHECK(notes.registered_aff_carrier("flick") == StockNoteKind::Tap);
-    ARK_CHECK(notes.registered_aff_carrier("longnote") == StockNoteKind::Tap);
-    ARK_CHECK(notes.registered_aff_carrier("longhold") == StockNoteKind::Hold);
-    ARK_CHECK(notes.registered_aff_carrier("archold") == StockNoteKind::Hold);
-    ARK_CHECK(chart.has_aff_preprocessors());
-    ARK_CHECK(chart.status().registered_aff_preprocessors >= 1);
+    ARK_CHECK(h.notes.registered_aff_carrier("flick") == StockNoteKind::Tap);
+    ARK_CHECK(h.notes.registered_aff_carrier("longnote") == StockNoteKind::Tap);
+    ARK_CHECK(h.notes.registered_aff_carrier("longhold") == StockNoteKind::Hold);
+    ARK_CHECK(h.notes.registered_aff_carrier("archold") == StockNoteKind::Hold);
+    ARK_CHECK(h.chart.has_aff_preprocessors() && h.chart.status().registered_aff_preprocessors >= 1);
 
-    // Representative mulimuli/2.aff excerpt containing EVERY legacy construct & simultaneous overlap
     constexpr std::string_view kMulimuliAff =
-        "AudioOffset:0\n"
-        "-\n"
-        "timing(0,142.00,4.00);\n"
+        "AudioOffset:0\n-\ntiming(0,142.00,4.00);\n"
         "arc(0,692,-0.44,1.05,si,1.00,1.00,0,none,hold);\n"
         "arc(0,692,0.51,1.50,so,1.00,1.00,0,none,hold);\n"
-        "(0,4);\n"
-        "longnote(2,4,231);\n"
-        "flick(923,0.27,1.05,1.00,right);\n"
-        "longnote(2,4,923);\n"
-        "flick(1385,-0.10,0.68,1.00,left);\n"
-        "longhold(3,4,1385,2077);\n"
+        "(0,4);\nlongnote(2,4,231);\nflick(923,0.27,1.05,1.00,right);\n"
+        "longnote(2,4,923);\nflick(1385,-0.10,0.68,1.00,left);\nlonghold(3,4,1385,2077);\n"
         "arc(1615,2307,-0.50,0.99,si,1.00,1.00,0,none,hold_15);\n"
         "arc(1615,2307,0.45,1.44,so,1.00,1.00,0,none,hold_15);\n"
         "arc(1615,2307,1.00,-0.50,si,1.00,1.00,0,none,hold_16);\n"
         "arc(1615,2307,1.50,0.45,so,1.00,1.00,0,none,hold_16);\n"
         "arc(3231,3923,1.00,-0.50,si,1.00,1.00,0,none,hold);\n"
         "arc(3231,3923,1.50,0.45,so,1.00,1.00,0,none,hold);\n"
-        "longhold(3,4,3231,3923);\n"
-        "flick(6462,-0.50,1.50,1.00,left);\n"
-        "(6462,4);\n";
+        "longhold(3,4,3231,3923);\nflick(6462,-0.50,1.50,1.00,left);\n(6462,4);\n";
 
     std::string preprocessed;
-    ARK_CHECK(chart.run_aff_preprocessors(kMulimuliAff, preprocessed));
+    ARK_CHECK(h.chart.run_aff_preprocessors(kMulimuliAff, preprocessed));
     ARK_CHECK(preprocessed.find("arc(") == std::string::npos);
     ARK_CHECK(preprocessed.find("archold(0,692,") != std::string::npos);
     ARK_CHECK(preprocessed.find("archold(1615,2307,") != std::string::npos);
@@ -2059,366 +2062,335 @@ void test_legacy_mulimuli_preprocess_and_3d_flick_primitives() {
     std::string native_aff;
     PendingAffCarriers pending;
     std::string lower_err;
-    const bool lowered_ok = lower_custom_aff(notes, preprocessed, native_aff, pending, lower_err);
+    const bool lowered_ok = lower_custom_aff(h.notes, preprocessed, native_aff, pending, lower_err);
     if (!lowered_ok) std::cerr << "mulimuli lowering error: " << lower_err << '\n';
-    ARK_CHECK(lowered_ok);
-    // 4 paired archolds + 2 longnotes + 2 longholds + 3 flicks = 11 custom carriers lowered cleanly!
-    ARK_CHECK(pending.size() == 11);
-    ARK_CHECK(native_aff.find("longnote(") == std::string::npos);
-    ARK_CHECK(native_aff.find("longhold(") == std::string::npos);
-    ARK_CHECK(native_aff.find("archold(") == std::string::npos);
-    ARK_CHECK(native_aff.find("flick(") == std::string::npos);
-    ARK_CHECK(native_aff.find(",hold") == std::string::npos);
-    ARK_CHECK(isolation.is_force_not_saved());
+    ARK_CHECK(lowered_ok && pending.size() == 11);
+    ARK_CHECK(native_aff.find("longnote(") == std::string::npos &&
+              native_aff.find("longhold(") == std::string::npos &&
+              native_aff.find("archold(") == std::string::npos &&
+              native_aff.find("flick(") == std::string::npos &&
+              native_aff.find(",hold") == std::string::npos);
+    ARK_CHECK(h.isolation.is_force_not_saved());
 
-    // 3. Verify generic Camera Mask + Track Camera Mask + Non-Destructive 3D Sprite Quad Primitives
+    h.chart.unregister_mod("ark.ext_notes");
+    ARK_CHECK(!h.chart.has_aff_preprocessors());
+}
+
+void test_legacy_camera_mask_and_3d_sprite_quad_primitives() {
+    using namespace ark::bindings;
+    LegacyExtNotesHarness h;
+    MockNode* scene_node = h.ops_raw->alloc_node("FakeGameScene");
+    const ArkNodeHandle root_h = h.ui.register_scene_root(scene_node, "GameScene");
+    const ArkNodeHandle child_sp = h.ui.create_sprite("ark.ext_notes", root_h, "img/flick_head_left.png", 10);
+    ARK_CHECK(child_sp != kInvalidNodeHandle);
+
+    run_script(*h.lua, "ark.ext_notes",
+               "assert(ark.ui.get_camera_mask(" + std::to_string(root_h) + ") == 1)\n"
+               "assert(ark.ui.set_camera_mask(" + std::to_string(root_h) + ", 2, true))\n"
+               "assert(ark.ui.get_camera_mask(" + std::to_string(root_h) + ") == 2)\n"
+               "assert(ark.ui.get_camera_mask(" + std::to_string(child_sp) + ") == 2)\n");
+
+    std::vector<uint8_t> fake_scene(GameplaySeams::kGameSceneSizeBytes, 0);
+    std::vector<uint8_t> fake_track(GameplaySeams::kTrackLayerSizeBytes, 0);
+    std::vector<uint8_t> fake_cam_ctrl(CocosCameraOffsets::kCameraControllerCameraPtr + sizeof(void*), 0);
+    std::vector<uint8_t> fake_camera(0x460, 0);
+    const uint16_t kUser1Flag = 2u;
+    std::memcpy(fake_camera.data() + CocosCameraOffsets::kCameraFlag, &kUser1Flag, sizeof(kUser1Flag));
+    void* cam_ptr = fake_camera.data();
+    void* cc_ptr = fake_cam_ctrl.data();
+    void* tr_ptr = fake_track.data();
+    std::memcpy(fake_cam_ctrl.data() + CocosCameraOffsets::kCameraControllerCameraPtr, &cam_ptr, sizeof(cam_ptr));
+    std::memcpy(fake_track.data() + GameplaySeams::kTrackLayerCameraOffset, &cc_ptr, sizeof(cc_ptr));
+    std::memcpy(fake_scene.data() + GameplaySeams::kGameSceneTrackLayerOffset, &tr_ptr, sizeof(tr_ptr));
+    h.gctx.attach_game_scene(fake_scene.data(), "mulimuli", 2);
+    ARK_CHECK(h.gctx.track_camera_mask() == 2u);
+    run_script(*h.lua, "ark.ext_notes", "assert(ark.game.get_track_camera_mask() == 2)");
+    h.gctx.detach_game_scene(fake_scene.data());
+
+    const std::string so_path = ark::tests::find_baseline_so_path();
+    if (!so_path.empty()) {
+        OfflineElf64Image elf;
+        ARK_CHECK(elf.load(so_path));
+        ark::core::RttiResolver rtti(elf);
+        rtti.build_index();
+        h.gfx.bind_host(elf, nullptr, &rtti);
+        const auto* sp_cls = rtti.find_class("N7cocos2d6SpriteE");
+        ARK_CHECK(sp_cls != nullptr && sp_cls->vtable_vaddr != 0);
+        if (sp_cls) {
+            std::vector<uint8_t> raw_sprite(0x480, 0);
+            std::memcpy(raw_sprite.data(), &sp_cls->vtable_vaddr, sizeof(uintptr_t));
+            const ArkQuadVertex3D init_quad[4] = {
+                {0.0f, 100.0f, 0.0f, 200, 150, 50, 180, 0.10f, 0.20f},
+                {0.0f,   0.0f, 0.0f, 200, 150, 50, 180, 0.10f, 0.90f},
+                {100.f,100.0f, 0.0f, 200, 150, 50, 180, 0.80f, 0.20f},
+                {100.f,  0.0f, 0.0f, 200, 150, 50, 180, 0.80f, 0.90f},
+            };
+            ARK_CHECK(h.gfx.set_sprite_quad_vertices(raw_sprite.data(), init_quad));
+            const ArkNodeHandle sp_h = h.ui.wrap_mod_node("ark.ext_notes", raw_sprite.data(), scene_node, root_h);
+            ARK_CHECK(sp_h != kInvalidNodeHandle);
+            run_script(*h.lua, "ark.ext_notes",
+                       "local h = " + std::to_string(sp_h) + "\n"
+                       "local q0 = assert(ark.gfx.get_sprite_quad_3d(h))\n"
+                       "assert(math.abs(q0[1].u - 0.10) < 1e-4 and q0[1].r == 200 and q0[1].a == 180)\n"
+                       "assert(ark.gfx.set_sprite_quad_3d(h, {\n"
+                       "  {x = -50, y = 110, z = -30}, {x = -50, y = 0, z = 0},\n"
+                       "  {x = 56, y = 110, z = -30}, {x = 56, y = 0, z = 0},\n"
+                       "}))\n"
+                       "local q1 = assert(ark.gfx.get_sprite_quad_3d(h))\n"
+                       "assert(math.abs(q1[1].x - (-50)) < 1e-4 and math.abs(q1[1].z - (-30)) < 1e-4)\n"
+                       "assert(q1[1].r == 200 and q1[1].g == 150 and q1[1].b == 50 and q1[1].a == 180)\n"
+                       "assert(math.abs(q1[1].u - 0.10) < 1e-4 and math.abs(q1[4].v - 0.90) < 1e-4)\n");
+        }
+    } else {
+        ARK_NOTE_SKIPPED_BASELINE_SO("test_legacy_mods:sprite_quad_3d_rtti");
+    }
+    h.ui.cleanup_scene(scene_node, false);
+}
+
+void test_legacy_nested_arctap_render_and_world_z() {
+    using namespace ark::bindings;
+    LegacyExtNotesHarness h;
+    run_script(*h.lua, "ark.ext_notes", source("ark.ext_notes"));
+    auto& notes = h.notes;
+    auto& gctx = h.gctx;
+
+    // 1. Nested RenderArcNote -> child RenderArcTapNote update runs custom render() callbacks
     {
-        MockNode* scene_node = ops_raw->alloc_node("FakeGameScene");
-        const ArkNodeHandle root_h = ui.register_scene_root(scene_node, "GameScene");
-        const ArkNodeHandle child_sp = ui.create_sprite("ark.ext_notes", root_h, "img/flick_head_left.png", 10);
-        ARK_CHECK(child_sp != kInvalidNodeHandle);
+        static auto fake_set_f32 = [](void*, float) {};
+        static auto fake_set_vec3 = [](void*, const bindings::RawVec3&) {};
+        static auto fake_set_u8 = [](void*, uint8_t) {};
+        static auto fake_set_visible = [](void* self, bool vis) {
+            static_cast<uint8_t*>(self)[bindings::CocosNodeOffsets::kVisible] = vis ? 1u : 0u;
+        };
+        std::array<void*, 170> fake_vt{};
+        fake_vt[bindings::CocosNodeSlots::kSetScaleX] = reinterpret_cast<void*>(+fake_set_f32);
+        fake_vt[bindings::CocosNodeSlots::kSetScaleY] = reinterpret_cast<void*>(+fake_set_f32);
+        fake_vt[bindings::CocosNodeSlots::kSetScaleZ] = reinterpret_cast<void*>(+fake_set_f32);
+        fake_vt[bindings::CocosNodeSlots::kSetRotation3D] = reinterpret_cast<void*>(+fake_set_vec3);
+        fake_vt[bindings::CocosNodeSlots::kSetPosition3D] = reinterpret_cast<void*>(+fake_set_vec3);
+        fake_vt[bindings::CocosNodeSlots::kSetOpacity] = reinterpret_cast<void*>(+fake_set_u8);
+        fake_vt[bindings::CocosNodeSlots::kSetVisible] = reinterpret_cast<void*>(+fake_set_visible);
 
-        // Camera mask propagation via Lua ark.ui.set_camera_mask / get_camera_mask
-        run_script(lua, "ark.ext_notes",
-                   "assert(ark.ui.get_camera_mask(" + std::to_string(root_h) + ") == 1)\n"
-                   "assert(ark.ui.set_camera_mask(" + std::to_string(root_h) + ", 2, true))\n"
-                   "assert(ark.ui.get_camera_mask(" + std::to_string(root_h) + ") == 2)\n"
-                   "assert(ark.ui.get_camera_mask(" + std::to_string(child_sp) + ") == 2)\n");
+        std::vector<uint8_t> logic_arc(0x180, 0), logic_arctap(0x100, 0);
+        std::vector<uint8_t> render_arc(0x320, 0), render_arctap(0x320, 0);
+        void* vt_ptr = fake_vt.data();
+        std::memcpy(render_arc.data(), &vt_ptr, sizeof(vt_ptr));
+        std::memcpy(render_arctap.data(), &vt_ptr, sizeof(vt_ptr));
+        void* la_ptr = logic_arc.data();
+        void* lat_ptr = logic_arctap.data();
+        std::memcpy(render_arc.data() + GameplaySeams::kRenderNoteLogicNoteOffset, &la_ptr, sizeof(la_ptr));
+        std::memcpy(render_arctap.data() + GameplaySeams::kRenderNoteLogicNoteOffset, &lat_ptr, sizeof(lat_ptr));
+        render_arc[bindings::CocosNodeOffsets::kVisible] = 1;
+        render_arctap[bindings::CocosNodeOffsets::kVisible] = 1;
+        render_arctap[bindings::CocosNodeOffsets::kRealOpacity] = 255;
 
-        // GameplayContext::track_camera_mask() reads uint16_t at [Camera + 0x412]
-        std::vector<uint8_t> fake_scene(GameplaySeams::kGameSceneSizeBytes, 0);
-        std::vector<uint8_t> fake_track(GameplaySeams::kTrackLayerSizeBytes, 0);
-        std::vector<uint8_t> fake_cam_ctrl(CocosCameraOffsets::kCameraControllerCameraPtr + sizeof(void*), 0);
-        std::vector<uint8_t> fake_camera(0x460, 0);
-        const uint16_t kUser1Flag = 2u;
-        std::memcpy(fake_camera.data() + CocosCameraOffsets::kCameraFlag, &kUser1Flag, sizeof(kUser1Flag));
-        void* cam_ptr = fake_camera.data();
-        void* cc_ptr = fake_cam_ctrl.data();
-        void* tr_ptr = fake_track.data();
-        std::memcpy(fake_cam_ctrl.data() + CocosCameraOffsets::kCameraControllerCameraPtr, &cam_ptr, sizeof(cam_ptr));
-        std::memcpy(fake_track.data() + GameplaySeams::kTrackLayerCameraOffset, &cc_ptr, sizeof(cc_ptr));
-        std::memcpy(fake_scene.data() + GameplaySeams::kGameSceneTrackLayerOffset, &tr_ptr, sizeof(tr_ptr));
-        gctx.attach_game_scene(fake_scene.data(), "mulimuli", 2);
-        ARK_CHECK(gctx.track_camera_mask() == 2u);
-        run_script(lua, "ark.ext_notes", "assert(ark.game.get_track_camera_mask() == 2)");
-        gctx.detach_game_scene(fake_scene.data());
+        CustomNoteMetadata flick_meta{};
+        flick_meta.owner_mod_id = "ark.ext_notes";
+        flick_meta.custom_type = "flick_left";
+        flick_meta.type_keyword = "flick";
+        notes.attach_logic_note(logic_arctap.data(), flick_meta);
 
-        // Non-destructive ark.gfx.set_sprite_quad_3d + get_sprite_quad_3d against real Sprite RTTI vtable
-        const std::string so_path = ark::tests::find_baseline_so_path();
-        if (!so_path.empty()) {
-            OfflineElf64Image elf;
-            ARK_CHECK(elf.load(so_path));
-            ark::core::RttiResolver rtti(elf);
-            rtti.build_index();
-            gfx.bind_host(elf, nullptr, &rtti);
-            const auto* sp_cls = rtti.find_class("N7cocos2d6SpriteE");
-            ARK_CHECK(sp_cls != nullptr && sp_cls->vtable_vaddr != 0);
-            if (sp_cls) {
-                std::vector<uint8_t> raw_sprite(0x480, 0);
-                std::memcpy(raw_sprite.data(), &sp_cls->vtable_vaddr, sizeof(uintptr_t));
-                const ArkQuadVertex3D init_quad[4] = {
-                    {0.0f, 100.0f, 0.0f, 200, 150, 50, 180, 0.10f, 0.20f},
-                    {0.0f,   0.0f, 0.0f, 200, 150, 50, 180, 0.10f, 0.90f},
-                    {100.f,100.0f, 0.0f, 200, 150, 50, 180, 0.80f, 0.20f},
-                    {100.f,  0.0f, 0.0f, 200, 150, 50, 180, 0.80f, 0.90f},
-                };
-                ARK_CHECK(gfx.set_sprite_quad_vertices(raw_sprite.data(), init_quad));
-                const ArkNodeHandle sp_h = ui.wrap_mod_node("ark.ext_notes", raw_sprite.data(), scene_node, root_h);
-                ARK_CHECK(sp_h != kInvalidNodeHandle);
-
-                // Omit r,g,b,a and u,v in Lua -> MUST preserve initial Sprite color/alpha & atlas UVs!
-                run_script(lua, "ark.ext_notes",
-                           "local h = " + std::to_string(sp_h) + "\n"
-                           "local q0 = assert(ark.gfx.get_sprite_quad_3d(h))\n"
-                           "assert(math.abs(q0[1].u - 0.10) < 1e-4 and q0[1].r == 200 and q0[1].a == 180)\n"
-                           "assert(ark.gfx.set_sprite_quad_3d(h, {\n"
-                           "  {x = -50, y = 110, z = -30},\n"
-                           "  {x = -50, y = 0,   z = 0},\n"
-                           "  {x = 56,  y = 110, z = -30},\n"
-                           "  {x = 56,  y = 0,   z = 0},\n"
-                           "}))\n"
-                           "local q1 = assert(ark.gfx.get_sprite_quad_3d(h))\n"
-                           "assert(math.abs(q1[1].x - (-50)) < 1e-4 and math.abs(q1[1].z - (-30)) < 1e-4)\n"
-                           "assert(q1[1].r == 200 and q1[1].g == 150 and q1[1].b == 50 and q1[1].a == 180)\n"
-                           "assert(math.abs(q1[1].u - 0.10) < 1e-4 and math.abs(q1[4].v - 0.90) < 1e-4)\n");
-            }
-        } else {
-            ARK_NOTE_SKIPPED_BASELINE_SO("test_legacy_mods:sprite_quad_3d_rtti");
-        }
-        // 4. Regression: nested RenderArcNote -> child RenderArcTapNote update must run custom
-        //    render() callbacks (hiding stock ArcTap carrier) and NOT be skipped by outer re-entrancy guard.
-        {
-            struct FakeRenderNode {
-                void** vtable = nullptr;
-                std::array<uint8_t, 0x300> storage{};
-            };
-            static auto fake_set_f32 = [](void*, float) {};
-            static auto fake_set_vec3 = [](void*, const bindings::RawVec3&) {};
-            static auto fake_set_u8 = [](void*, uint8_t) {};
-            static auto fake_set_visible = [](void* self, bool vis) {
-                auto* raw = static_cast<uint8_t*>(self);
-                raw[bindings::CocosNodeOffsets::kVisible] = vis ? 1u : 0u;
-            };
-            std::array<void*, 170> fake_vt{};
-            fake_vt[bindings::CocosNodeSlots::kSetScaleX] = reinterpret_cast<void*>(+fake_set_f32);
-            fake_vt[bindings::CocosNodeSlots::kSetScaleY] = reinterpret_cast<void*>(+fake_set_f32);
-            fake_vt[bindings::CocosNodeSlots::kSetScaleZ] = reinterpret_cast<void*>(+fake_set_f32);
-            fake_vt[bindings::CocosNodeSlots::kSetRotation3D] = reinterpret_cast<void*>(+fake_set_vec3);
-            fake_vt[bindings::CocosNodeSlots::kSetPosition3D] = reinterpret_cast<void*>(+fake_set_vec3);
-            fake_vt[bindings::CocosNodeSlots::kSetOpacity] = reinterpret_cast<void*>(+fake_set_u8);
-            fake_vt[bindings::CocosNodeSlots::kSetVisible] = reinterpret_cast<void*>(+fake_set_visible);
-
-            std::vector<uint8_t> logic_arc(0x180, 0), logic_arctap(0x100, 0);
-            std::vector<uint8_t> render_arc(0x320, 0), render_arctap(0x320, 0);
-            void* vt_ptr = fake_vt.data();
-            std::memcpy(render_arc.data(), &vt_ptr, sizeof(vt_ptr));
-            std::memcpy(render_arctap.data(), &vt_ptr, sizeof(vt_ptr));
-            void* la_ptr = logic_arc.data();
-            void* lat_ptr = logic_arctap.data();
-            std::memcpy(render_arc.data() + GameplaySeams::kRenderNoteLogicNoteOffset, &la_ptr, sizeof(la_ptr));
-            std::memcpy(render_arctap.data() + GameplaySeams::kRenderNoteLogicNoteOffset, &lat_ptr, sizeof(lat_ptr));
-            render_arc[bindings::CocosNodeOffsets::kVisible] = 1;
-            render_arctap[bindings::CocosNodeOffsets::kVisible] = 1;
-            render_arctap[bindings::CocosNodeOffsets::kRealOpacity] = 255;
-
-            CustomNoteMetadata flick_meta{};
-            flick_meta.owner_mod_id = "ark.ext_notes";
-            flick_meta.custom_type = "flick_left";
-            flick_meta.type_keyword = "flick";
-            notes.attach_logic_note(logic_arctap.data(), flick_meta);
-
-            struct NestedState {
-                NotePipelineService* pipeline = nullptr;
-                void* child_render = nullptr;
-                bool child_ran = false;
-            };
-            static NestedState g_nested{};
-            g_nested = {&notes, render_arctap.data(), false};
-            auto orig_arctap_fn = +[](void* self, int32_t) {
-                static_cast<uint8_t*>(self)[bindings::CocosNodeOffsets::kVisible] = 1;
-                g_nested.child_ran = true;
-            };
-            auto orig_arc_fn = +[](void*, int32_t t) {
-                g_nested.pipeline->handle_native_render_update(
-                    StockNoteKind::ArcTap, g_nested.child_render, t,
-                    +[](void* self, int32_t) {
-                        static_cast<uint8_t*>(self)[bindings::CocosNodeOffsets::kVisible] = 1;
-                        g_nested.child_ran = true;
-                    });
-            };
-            (void)orig_arctap_fn;
-            notes.handle_native_render_update(StockNoteKind::Arc, render_arc.data(), 900, orig_arc_fn);
-            ARK_CHECK(g_nested.child_ran);
-            ARK_CHECK(render_arctap[bindings::CocosNodeOffsets::kVisible] == 0);
-            notes.forget_logic_note(logic_arctap.data());
-        }
-
-        // 5. Regression: LogicArcTapNote live world_z MUST come from LogicNote +0x30
-        //    even when child RenderArcTapNote local Node::_positionZ is 0.0f.
-        {
-            constexpr uintptr_t kArcVt = 0x3003ull;
-            constexpr uintptr_t kArcTapVt = 0x3004ull;
-            std::vector<uint8_t> scene_buf(GameplaySeams::kGameSceneSizeBytes, 0);
-            std::vector<uint8_t> game_buf(0x160, 0);
-            std::vector<uint8_t> chart_buf(0x140, 0);
-            std::vector<uint8_t> tl_buf(0x50, 0);
-            std::vector<uint8_t> arc_buf(0x180, 0), arctap_buf(0x100, 0);
-            std::vector<uint8_t> arc_rn(0x320, 0), arctap_rn(0x320, 0);
-
-            void* game_p = game_buf.data();
-            void* chart_p = chart_buf.data();
-            void* tl_p = tl_buf.data();
-            std::memcpy(scene_buf.data() + GameplaySeams::kGameSceneGameModelOffset, &game_p, sizeof(game_p));
-            std::memcpy(scene_buf.data() + GameplaySeams::kGameSceneLogicChartOffset, &chart_p, sizeof(chart_p));
-            std::memcpy(game_buf.data() + GameplaySeams::kGameLogicChartOffset, &chart_p, sizeof(chart_p));
-            std::memcpy(game_buf.data() + GameplaySeams::kGameTimelineOffset, &tl_p, sizeof(tl_p));
-            const int32_t cur_ms = 500;
-            tl_buf[GameplaySeams::kTimelineUseOverrideOffset] = 1;
-            std::memcpy(tl_buf.data() + GameplaySeams::kTimelineOverrideMsOffset, &cur_ms, sizeof(cur_ms));
-
-            std::memcpy(arc_buf.data(), &kArcVt, sizeof(kArcVt));
-            std::memcpy(arctap_buf.data(), &kArcTapVt, sizeof(kArcTapVt));
-            const int32_t t_ms = 923;
-            const int32_t t_end = 924;
-            const int32_t void_type = 1;
-            const int32_t progress_z = -2450;
-            const float arc_world_x = 136.0f;
-            const float arc_world_z = -2450.0f;
-            std::memcpy(arc_buf.data() + GameplaySeams::kLogicNoteStartTimeMsOffset, &t_ms, sizeof(t_ms));
-            std::memcpy(arc_buf.data() + GameplaySeams::kLogicNoteEndTimeMsOffset, &t_end, sizeof(t_end));
-            std::memcpy(arc_buf.data() + GameplaySeams::kLogicArcVoidTypeOffset, &void_type, sizeof(void_type));
-            void* arc_rn_p = arc_rn.data();
-            std::memcpy(arc_buf.data() + GameplaySeams::kLogicNoteRenderNoteOffset, &arc_rn_p, sizeof(arc_rn_p));
-            std::memcpy(arc_rn.data() + bindings::CocosNodeOffsets::kPosition, &arc_world_x, sizeof(arc_world_x));
-            std::memcpy(arc_rn.data() + bindings::CocosNodeOffsets::kPositionZ, &arc_world_z, sizeof(arc_world_z));
-
-            std::memcpy(arctap_buf.data() + GameplaySeams::kLogicNoteStartTimeMsOffset, &t_ms, sizeof(t_ms));
-            std::memcpy(arctap_buf.data() + GameplaySeams::kLogicNoteEndTimeMsOffset, &t_ms, sizeof(t_ms));
-            std::memcpy(arctap_buf.data() + bindings::ChartCompilationSignatures::kLogicNoteProgressZOffset,
-                        &progress_z, sizeof(progress_z));
-            void* at_rn_p = arctap_rn.data();
-            // Local RenderArcTapNote _positionZ is 0.0f (child of RenderArcNote at arc start!)
-            std::memcpy(arctap_buf.data() + GameplaySeams::kLogicNoteRenderNoteOffset, &at_rn_p, sizeof(at_rn_p));
-
-            std::vector<void*> taps = {arctap_buf.data()};
-            void* taps_b = taps.data();
-            void* taps_e = taps.data() + taps.size();
-            std::memcpy(arc_buf.data() + GameplaySeams::kLogicArcArcTapsBeginOffset, &taps_b, sizeof(taps_b));
-            std::memcpy(arc_buf.data() + GameplaySeams::kLogicArcArcTapsEndOffset, &taps_e, sizeof(taps_e));
-
-            std::vector<void*> all = {arc_buf.data()};
-            void* all_b = all.data();
-            void* all_e = all.data() + all.size();
-            std::memcpy(game_buf.data() + GameplaySeams::kGameNotesVectorBeginOffset, &all_b, sizeof(all_b));
-            std::memcpy(game_buf.data() + GameplaySeams::kGameNotesVectorEndOffset, &all_e, sizeof(all_e));
-
-            gctx.set_note_vtables(0x3001ull, 0x3002ull, kArcVt, kArcTapVt, 0);
-            gctx.attach_game_scene(scene_buf.data(), "mulimuli", 2);
-            const auto live = gctx.query_active_notes(150, 1400, true, false);
-            bool found_arctap = false;
-            for (const auto& s : live) {
-                if (s.kind == NoteKind::ArcTap) {
-                    found_arctap = true;
-                    ARK_CHECK(std::fabs(s.world_z - (-2450.0f)) < 0.1f);
-                    ARK_CHECK(std::fabs(s.world_x - 136.0f) < 0.1f);
-                }
-            }
-            ARK_CHECK(found_arctap);
-            gctx.detach_game_scene(scene_buf.data());
-        }
-
-        // Verify RenderTransformContext judge_x/judge_y writes [RenderNote + 0x2A0/+0x2A4]
-        // even when a custom note renderer hides the stock carrier (e.g. Flick / ArcHold)
-        // AND for wide ground notes (longnote / longhold) with legacy (span - 0.1) / 0.9 width!
-        {
-            static std::array<void*, 170> fake_rn_vtable{};
-            fake_rn_vtable.fill(nullptr);
-            auto noop_vec3 = +[](void*, const bindings::RawVec3&) {};
-            auto noop_f32 = +[](void*, float) {};
-            auto noop_u8 = +[](void*, uint8_t) {};
-            auto noop_bool = +[](void*, bool) {};
-            fake_rn_vtable[bindings::CocosNodeSlots::kSetPosition3D] = reinterpret_cast<void*>(noop_vec3);
-            fake_rn_vtable[bindings::CocosNodeSlots::kSetRotation3D] = reinterpret_cast<void*>(noop_vec3);
-            fake_rn_vtable[bindings::CocosNodeSlots::kSetScaleX] = reinterpret_cast<void*>(noop_f32);
-            fake_rn_vtable[bindings::CocosNodeSlots::kSetScaleY] = reinterpret_cast<void*>(noop_f32);
-            fake_rn_vtable[bindings::CocosNodeSlots::kSetScaleZ] = reinterpret_cast<void*>(noop_f32);
-            fake_rn_vtable[bindings::CocosNodeSlots::kSetOpacity] = reinterpret_cast<void*>(noop_u8);
-            fake_rn_vtable[bindings::CocosNodeSlots::kSetVisible] = reinterpret_cast<void*>(noop_bool);
-
-            alignas(16) std::array<uint8_t, 0x300> fake_rn{};
-            void* vt_ptr = fake_rn_vtable.data();
-            std::memcpy(fake_rn.data(), &vt_ptr, sizeof(vt_ptr));
-            uint8_t vis_true = 1;
-            float one = 1.0f;
-            std::memcpy(fake_rn.data() + bindings::CocosNodeOffsets::kVisible, &vis_true, 1);
-            std::memcpy(fake_rn.data() + bindings::CocosNodeOffsets::kScaleX, &one, 4);
-            std::memcpy(fake_rn.data() + bindings::CocosNodeOffsets::kScaleY, &one, 4);
-            std::memcpy(fake_rn.data() + bindings::CocosNodeOffsets::kScaleZ, &one, 4);
-
-            // 1. Wide longnote (lanes 2..4 -> min_x=-425, max_x=850 -> center=+212.5)
-            alignas(16) std::array<uint8_t, 0x100> wide_ln{};
-            CustomNoteMetadata wide_meta{};
-            wide_meta.owner_mod_id = "ark.ext_notes";
-            wide_meta.type_keyword = "longnote";
-            wide_meta.custom_type = "longnote";
-            wide_meta.timing_ms = 231;
-            wide_meta.hitbox = NoteHitbox{NoteHitboxPlane::GroundXZ, -425.0f, 850.0f, -500.0f, 500.0f, 0.0f};
-            notes.attach_logic_note(wide_ln.data(), wide_meta);
-            void* ln_ptr = wide_ln.data();
-            std::memcpy(fake_rn.data() + GameplaySeams::kRenderNoteLogicNoteOffset, &ln_ptr, sizeof(ln_ptr));
-            notes.handle_native_render_update(StockNoteKind::Tap, fake_rn.data(), 231, nullptr);
-            int32_t jx = 0, jy = 0;
-            std::memcpy(&jx, fake_rn.data() + GameplaySeams::kRenderNoteJudgeXOffset, sizeof(jx));
-            ARK_CHECK(jx == 213);
-
-            // 2. Flick right (left=-195.5, right=467.5, y=552 -> head_x=468, judge_y=552)
-            // ArcTap carriers hide their airborne model and ground shadow.
-            struct FakeSubNode {
-                void** vtable = nullptr;
-                std::array<uint8_t, 0x280 - sizeof(void**)> storage{};
-                uint8_t opacity = 255;
-                bool visible = true;
-            };
-            static std::array<void*, 170> sub_vtable{};
-            sub_vtable.fill(nullptr);
-            sub_vtable[bindings::CocosNodeSlots::kSetOpacity] = reinterpret_cast<void*>(+[](void* n, uint8_t op) {
-                static_cast<FakeSubNode*>(n)->opacity = op;
-                static_cast<uint8_t*>(n)[bindings::CocosNodeOffsets::kRealOpacity] = op;
-            });
-            sub_vtable[bindings::CocosNodeSlots::kSetVisible] = reinterpret_cast<void*>(+[](void* n, bool v) {
-                static_cast<FakeSubNode*>(n)->visible = v;
-                static_cast<uint8_t*>(n)[bindings::CocosNodeOffsets::kVisible] = v;
-            });
-            FakeSubNode model_node{sub_vtable.data(), {}, 240, true};
-            FakeSubNode shadow_node{sub_vtable.data()};
-            reinterpret_cast<uint8_t*>(&model_node)[bindings::CocosNodeOffsets::kRealOpacity] = 240;
-            reinterpret_cast<uint8_t*>(&shadow_node)[bindings::CocosNodeOffsets::kVisible] = 1;
-            void* model_p = &model_node;
-            void* shadow_p = &shadow_node;
-            std::memcpy(fake_rn.data() + GameplaySeams::kRenderArcTapModelOffset, &model_p, sizeof(model_p));
-            std::memcpy(fake_rn.data() + GameplaySeams::kRenderArcTapGroundShadowOffset, &shadow_p, sizeof(shadow_p));
-
-            alignas(16) std::array<uint8_t, 0x100> flick_ln{};
-            CustomNoteMetadata flick_meta{};
-            flick_meta.owner_mod_id = "ark.ext_notes";
-            flick_meta.type_keyword = "flick";
-            flick_meta.custom_type = "flick_right";
-            flick_meta.timing_ms = 923;
-            flick_meta.hitbox = NoteHitbox{NoteHitboxPlane::SkyXY, -195.5f, 467.5f, 302.0f, 802.0f, 0.0f};
-            notes.attach_logic_note(flick_ln.data(), flick_meta);
-            void* fl_ptr = flick_ln.data();
-            std::memcpy(fake_rn.data() + GameplaySeams::kRenderNoteLogicNoteOffset, &fl_ptr, sizeof(fl_ptr));
-            notes.handle_native_render_update(StockNoteKind::ArcTap, fake_rn.data(), 923, nullptr);
-            std::memcpy(&jx, fake_rn.data() + GameplaySeams::kRenderNoteJudgeXOffset, sizeof(jx));
-            std::memcpy(&jy, fake_rn.data() + GameplaySeams::kRenderNoteJudgeYOffset, sizeof(jy));
-            ARK_CHECK(jx == 468);
-            ARK_CHECK(jy == 552);
-            ARK_CHECK(model_node.opacity == 0);
-            ARK_CHECK(!shadow_node.visible);
-            notes.forget_logic_note(flick_ln.data());
-            notes.handle_native_render_update(StockNoteKind::ArcTap, fake_rn.data(), 924, nullptr);
-            ARK_CHECK(model_node.opacity == 240);
-            ARK_CHECK(shadow_node.visible);
-
-            // 3. Synthetic 0ms skyline carrier arc hides body (+0x2B8), head (+0x2C0), and cap (+0x2D0)
-            //    so custom ArcTap carriers never leave a stray black trace dot on the track!
-            FakeSubNode arc_body{sub_vtable.data()};
-            FakeSubNode arc_head{sub_vtable.data()};
-            FakeSubNode arc_cap{sub_vtable.data()};
-            void* ab_p = &arc_body;
-            void* ah_p = &arc_head;
-            void* ac_p = &arc_cap;
-            alignas(16) std::array<uint8_t, 0x300> fake_arc_rn{};
-            std::memcpy(fake_arc_rn.data(), &vt_ptr, sizeof(vt_ptr));
-            std::memcpy(fake_arc_rn.data() + bindings::CocosNodeOffsets::kVisible, &vis_true, 1);
-            std::memcpy(fake_arc_rn.data() + bindings::CocosNodeOffsets::kScaleX, &one, 4);
-            std::memcpy(fake_arc_rn.data() + bindings::CocosNodeOffsets::kScaleY, &one, 4);
-            std::memcpy(fake_arc_rn.data() + bindings::CocosNodeOffsets::kScaleZ, &one, 4);
-            std::memcpy(fake_arc_rn.data() + GameplaySeams::kRenderArcBodyNodeOffset, &ab_p, sizeof(ab_p));
-            std::memcpy(fake_arc_rn.data() + GameplaySeams::kRenderArcHeadNodeOffset, &ah_p, sizeof(ah_p));
-            std::memcpy(fake_arc_rn.data() + GameplaySeams::kRenderArcCapSpriteOffset, &ac_p, sizeof(ac_p));
-            alignas(16) std::array<uint8_t, 0x100> synth_arc{};
-            void* sa_ptr = synth_arc.data();
-            std::memcpy(fake_arc_rn.data() + GameplaySeams::kRenderNoteLogicNoteOffset, &sa_ptr, sizeof(sa_ptr));
-            notes.handle_native_render_update(StockNoteKind::Arc, fake_arc_rn.data(), 923, nullptr);
-            ARK_CHECK(arc_body.visible && arc_head.visible && arc_cap.visible);
-            notes.mark_synthetic_carrier_arc(synth_arc.data(), &fake_arc_rn);
-            notes.handle_native_render_update(StockNoteKind::Arc, fake_arc_rn.data(), 923, nullptr);
-            ARK_CHECK(!arc_body.visible);
-            ARK_CHECK(!arc_head.visible);
-            ARK_CHECK(!arc_cap.visible);
-            ARK_CHECK(fake_arc_rn[bindings::CocosNodeOffsets::kVisible] != 0);
-
-            notes.forget_chart(&fake_arc_rn);
-            ARK_CHECK(!notes.is_synthetic_carrier_arc(synth_arc.data()));
-            notes.forget_logic_note(wide_ln.data());
-        }
-
-        ui.cleanup_scene(scene_node, false);
+        struct NestedState { NotePipelineService* pipeline = nullptr; void* child_render = nullptr; bool child_ran = false; };
+        static NestedState g_nested{};
+        g_nested = {&notes, render_arctap.data(), false};
+        auto orig_arc_fn = +[](void*, int32_t t) {
+            g_nested.pipeline->handle_native_render_update(
+                StockNoteKind::ArcTap, g_nested.child_render, t,
+                +[](void* self, int32_t) {
+                    static_cast<uint8_t*>(self)[bindings::CocosNodeOffsets::kVisible] = 1;
+                    g_nested.child_ran = true;
+                });
+        };
+        notes.handle_native_render_update(StockNoteKind::Arc, render_arc.data(), 900, orig_arc_fn);
+        ARK_CHECK(g_nested.child_ran && render_arctap[bindings::CocosNodeOffsets::kVisible] == 0);
+        notes.forget_logic_note(logic_arctap.data());
     }
 
+    // 2. LogicArcTapNote live world_z comes from LogicNote +0x30 even when local _positionZ is 0.0f
+    {
+        constexpr uintptr_t kArcVt = 0x3003ull, kArcTapVt = 0x3004ull;
+        std::vector<uint8_t> scene_buf(GameplaySeams::kGameSceneSizeBytes, 0);
+        std::vector<uint8_t> game_buf(0x160, 0), chart_buf(0x140, 0), tl_buf(0x50, 0);
+        std::vector<uint8_t> arc_buf(0x180, 0), arctap_buf(0x100, 0);
+        std::vector<uint8_t> arc_rn(0x320, 0), arctap_rn(0x320, 0);
+
+        void* game_p = game_buf.data();
+        void* chart_p = chart_buf.data();
+        void* tl_p = tl_buf.data();
+        std::memcpy(scene_buf.data() + GameplaySeams::kGameSceneGameModelOffset, &game_p, sizeof(game_p));
+        std::memcpy(scene_buf.data() + GameplaySeams::kGameSceneLogicChartOffset, &chart_p, sizeof(chart_p));
+        std::memcpy(game_buf.data() + GameplaySeams::kGameLogicChartOffset, &chart_p, sizeof(chart_p));
+        std::memcpy(game_buf.data() + GameplaySeams::kGameTimelineOffset, &tl_p, sizeof(tl_p));
+        const int32_t cur_ms = 500;
+        tl_buf[GameplaySeams::kTimelineUseOverrideOffset] = 1;
+        std::memcpy(tl_buf.data() + GameplaySeams::kTimelineOverrideMsOffset, &cur_ms, sizeof(cur_ms));
+
+        std::memcpy(arc_buf.data(), &kArcVt, sizeof(kArcVt));
+        std::memcpy(arctap_buf.data(), &kArcTapVt, sizeof(kArcTapVt));
+        const int32_t t_ms = 923, t_end = 924, void_type = 1, progress_z = -2450;
+        const float arc_world_x = 136.0f, arc_world_z = -2450.0f;
+        std::memcpy(arc_buf.data() + GameplaySeams::kLogicNoteStartTimeMsOffset, &t_ms, sizeof(t_ms));
+        std::memcpy(arc_buf.data() + GameplaySeams::kLogicNoteEndTimeMsOffset, &t_end, sizeof(t_end));
+        std::memcpy(arc_buf.data() + GameplaySeams::kLogicArcVoidTypeOffset, &void_type, sizeof(void_type));
+        void* arc_rn_p = arc_rn.data();
+        std::memcpy(arc_buf.data() + GameplaySeams::kLogicNoteRenderNoteOffset, &arc_rn_p, sizeof(arc_rn_p));
+        std::memcpy(arc_rn.data() + bindings::CocosNodeOffsets::kPosition, &arc_world_x, sizeof(arc_world_x));
+        std::memcpy(arc_rn.data() + bindings::CocosNodeOffsets::kPositionZ, &arc_world_z, sizeof(arc_world_z));
+
+        std::memcpy(arctap_buf.data() + GameplaySeams::kLogicNoteStartTimeMsOffset, &t_ms, sizeof(t_ms));
+        std::memcpy(arctap_buf.data() + GameplaySeams::kLogicNoteEndTimeMsOffset, &t_ms, sizeof(t_ms));
+        std::memcpy(arctap_buf.data() + bindings::ChartCompilationSignatures::kLogicNoteProgressZOffset,
+                    &progress_z, sizeof(progress_z));
+        void* at_rn_p = arctap_rn.data();
+        std::memcpy(arctap_buf.data() + GameplaySeams::kLogicNoteRenderNoteOffset, &at_rn_p, sizeof(at_rn_p));
+
+        std::vector<void*> taps = {arctap_buf.data()};
+        void* taps_b = taps.data();
+        void* taps_e = taps.data() + taps.size();
+        std::memcpy(arc_buf.data() + GameplaySeams::kLogicArcArcTapsBeginOffset, &taps_b, sizeof(taps_b));
+        std::memcpy(arc_buf.data() + GameplaySeams::kLogicArcArcTapsEndOffset, &taps_e, sizeof(taps_e));
+
+        std::vector<void*> all = {arc_buf.data()};
+        void* all_b = all.data();
+        void* all_e = all.data() + all.size();
+        std::memcpy(game_buf.data() + GameplaySeams::kGameNotesVectorBeginOffset, &all_b, sizeof(all_b));
+        std::memcpy(game_buf.data() + GameplaySeams::kGameNotesVectorEndOffset, &all_e, sizeof(all_e));
+
+        gctx.set_note_vtables(0x3001ull, 0x3002ull, kArcVt, kArcTapVt, 0);
+        gctx.attach_game_scene(scene_buf.data(), "mulimuli", 2);
+        const auto live = gctx.query_active_notes(150, 1400, true, false);
+        bool found_arctap = false;
+        for (const auto& s : live) {
+            if (s.kind == NoteKind::ArcTap) {
+                found_arctap = true;
+                ARK_CHECK(std::fabs(s.world_z - (-2450.0f)) < 0.1f && std::fabs(s.world_x - 136.0f) < 0.1f);
+            }
+        }
+        ARK_CHECK(found_arctap);
+        gctx.detach_game_scene(scene_buf.data());
+    }
+}
+
+void test_legacy_flick_carrier_hiding_and_judge_coords() {
+    using namespace ark::bindings;
+    LegacyExtNotesHarness h;
+    run_script(*h.lua, "ark.ext_notes", source("ark.ext_notes"));
+    auto& notes = h.notes;
+
+    static std::array<void*, 170> fake_rn_vtable{};
+    fake_rn_vtable.fill(nullptr);
+    auto noop_vec3 = +[](void*, const bindings::RawVec3&) {};
+    auto noop_f32 = +[](void*, float) {};
+    auto noop_u8 = +[](void*, uint8_t) {};
+    auto noop_bool = +[](void*, bool) {};
+    fake_rn_vtable[bindings::CocosNodeSlots::kSetPosition3D] = reinterpret_cast<void*>(noop_vec3);
+    fake_rn_vtable[bindings::CocosNodeSlots::kSetRotation3D] = reinterpret_cast<void*>(noop_vec3);
+    fake_rn_vtable[bindings::CocosNodeSlots::kSetScaleX] = reinterpret_cast<void*>(noop_f32);
+    fake_rn_vtable[bindings::CocosNodeSlots::kSetScaleY] = reinterpret_cast<void*>(noop_f32);
+    fake_rn_vtable[bindings::CocosNodeSlots::kSetScaleZ] = reinterpret_cast<void*>(noop_f32);
+    fake_rn_vtable[bindings::CocosNodeSlots::kSetOpacity] = reinterpret_cast<void*>(noop_u8);
+    fake_rn_vtable[bindings::CocosNodeSlots::kSetVisible] = reinterpret_cast<void*>(noop_bool);
+
+    alignas(16) std::array<uint8_t, 0x300> fake_rn{};
+    void* vt_ptr = fake_rn_vtable.data();
+    std::memcpy(fake_rn.data(), &vt_ptr, sizeof(vt_ptr));
+    uint8_t vis_true = 1;
+    float one = 1.0f;
+    std::memcpy(fake_rn.data() + bindings::CocosNodeOffsets::kVisible, &vis_true, 1);
+    std::memcpy(fake_rn.data() + bindings::CocosNodeOffsets::kScaleX, &one, 4);
+    std::memcpy(fake_rn.data() + bindings::CocosNodeOffsets::kScaleY, &one, 4);
+    std::memcpy(fake_rn.data() + bindings::CocosNodeOffsets::kScaleZ, &one, 4);
+
+    // 1. Wide longnote (lanes 2..4 -> min_x=-425, max_x=850 -> center=+212.5)
+    alignas(16) std::array<uint8_t, 0x100> wide_ln{};
+    CustomNoteMetadata wide_meta{};
+    wide_meta.owner_mod_id = "ark.ext_notes";
+    wide_meta.type_keyword = "longnote";
+    wide_meta.custom_type = "longnote";
+    wide_meta.timing_ms = 231;
+    wide_meta.hitbox = NoteHitbox{NoteHitboxPlane::GroundXZ, -425.0f, 850.0f, -500.0f, 500.0f, 0.0f};
+    notes.attach_logic_note(wide_ln.data(), wide_meta);
+    void* ln_ptr = wide_ln.data();
+    std::memcpy(fake_rn.data() + GameplaySeams::kRenderNoteLogicNoteOffset, &ln_ptr, sizeof(ln_ptr));
+    notes.handle_native_render_update(StockNoteKind::Tap, fake_rn.data(), 231, nullptr);
+    int32_t jx = 0, jy = 0;
+    std::memcpy(&jx, fake_rn.data() + GameplaySeams::kRenderNoteJudgeXOffset, sizeof(jx));
+    ARK_CHECK(jx == 213);
+
+    // 2. Flick right hides airborne model and ground shadow and restores on forget
+    struct FakeSubNode {
+        void** vtable = nullptr;
+        std::array<uint8_t, 0x280 - sizeof(void**)> storage{};
+        uint8_t opacity = 255;
+        bool visible = true;
+    };
+    static std::array<void*, 170> sub_vtable{};
+    sub_vtable.fill(nullptr);
+    sub_vtable[bindings::CocosNodeSlots::kSetOpacity] = reinterpret_cast<void*>(+[](void* n, uint8_t op) {
+        static_cast<FakeSubNode*>(n)->opacity = op;
+        static_cast<uint8_t*>(n)[bindings::CocosNodeOffsets::kRealOpacity] = op;
+    });
+    sub_vtable[bindings::CocosNodeSlots::kSetVisible] = reinterpret_cast<void*>(+[](void* n, bool v) {
+        static_cast<FakeSubNode*>(n)->visible = v;
+        static_cast<uint8_t*>(n)[bindings::CocosNodeOffsets::kVisible] = v;
+    });
+    FakeSubNode model_node{sub_vtable.data(), {}, 240, true};
+    FakeSubNode shadow_node{sub_vtable.data()};
+    reinterpret_cast<uint8_t*>(&model_node)[bindings::CocosNodeOffsets::kRealOpacity] = 240;
+    reinterpret_cast<uint8_t*>(&shadow_node)[bindings::CocosNodeOffsets::kVisible] = 1;
+    void* model_p = &model_node;
+    void* shadow_p = &shadow_node;
+    std::memcpy(fake_rn.data() + GameplaySeams::kRenderArcTapModelOffset, &model_p, sizeof(model_p));
+    std::memcpy(fake_rn.data() + GameplaySeams::kRenderArcTapGroundShadowOffset, &shadow_p, sizeof(shadow_p));
+
+    alignas(16) std::array<uint8_t, 0x100> flick_ln{};
+    CustomNoteMetadata flick_meta{};
+    flick_meta.owner_mod_id = "ark.ext_notes";
+    flick_meta.type_keyword = "flick";
+    flick_meta.custom_type = "flick_right";
+    flick_meta.timing_ms = 923;
+    flick_meta.hitbox = NoteHitbox{NoteHitboxPlane::SkyXY, -195.5f, 467.5f, 302.0f, 802.0f, 0.0f};
+    notes.attach_logic_note(flick_ln.data(), flick_meta);
+    void* fl_ptr = flick_ln.data();
+    std::memcpy(fake_rn.data() + GameplaySeams::kRenderNoteLogicNoteOffset, &fl_ptr, sizeof(fl_ptr));
+    notes.handle_native_render_update(StockNoteKind::ArcTap, fake_rn.data(), 923, nullptr);
+    std::memcpy(&jx, fake_rn.data() + GameplaySeams::kRenderNoteJudgeXOffset, sizeof(jx));
+    std::memcpy(&jy, fake_rn.data() + GameplaySeams::kRenderNoteJudgeYOffset, sizeof(jy));
+    ARK_CHECK(jx == 468 && jy == 552 && model_node.opacity == 0 && !shadow_node.visible);
+    notes.forget_logic_note(flick_ln.data());
+    notes.handle_native_render_update(StockNoteKind::ArcTap, fake_rn.data(), 924, nullptr);
+    ARK_CHECK(model_node.opacity == 240 && shadow_node.visible);
+
+    // 3. Synthetic 0ms skyline carrier arc hides body, head, and cap
+    FakeSubNode arc_body{sub_vtable.data()}, arc_head{sub_vtable.data()}, arc_cap{sub_vtable.data()};
+    void *ab_p = &arc_body, *ah_p = &arc_head, *ac_p = &arc_cap;
+    alignas(16) std::array<uint8_t, 0x300> fake_arc_rn{};
+    std::memcpy(fake_arc_rn.data(), &vt_ptr, sizeof(vt_ptr));
+    std::memcpy(fake_arc_rn.data() + bindings::CocosNodeOffsets::kVisible, &vis_true, 1);
+    std::memcpy(fake_arc_rn.data() + bindings::CocosNodeOffsets::kScaleX, &one, 4);
+    std::memcpy(fake_arc_rn.data() + bindings::CocosNodeOffsets::kScaleY, &one, 4);
+    std::memcpy(fake_arc_rn.data() + bindings::CocosNodeOffsets::kScaleZ, &one, 4);
+    std::memcpy(fake_arc_rn.data() + GameplaySeams::kRenderArcBodyNodeOffset, &ab_p, sizeof(ab_p));
+    std::memcpy(fake_arc_rn.data() + GameplaySeams::kRenderArcHeadNodeOffset, &ah_p, sizeof(ah_p));
+    std::memcpy(fake_arc_rn.data() + GameplaySeams::kRenderArcCapSpriteOffset, &ac_p, sizeof(ac_p));
+    alignas(16) std::array<uint8_t, 0x100> synth_arc{};
+    void* sa_ptr = synth_arc.data();
+    std::memcpy(fake_arc_rn.data() + GameplaySeams::kRenderNoteLogicNoteOffset, &sa_ptr, sizeof(sa_ptr));
+    notes.handle_native_render_update(StockNoteKind::Arc, fake_arc_rn.data(), 923, nullptr);
+    ARK_CHECK(arc_body.visible && arc_head.visible && arc_cap.visible);
+    notes.mark_synthetic_carrier_arc(synth_arc.data(), &fake_arc_rn);
+    notes.handle_native_render_update(StockNoteKind::Arc, fake_arc_rn.data(), 923, nullptr);
+    ARK_CHECK(!arc_body.visible && !arc_head.visible && !arc_cap.visible &&
+              fake_arc_rn[bindings::CocosNodeOffsets::kVisible] != 0);
+    notes.forget_chart(&fake_arc_rn);
+    ARK_CHECK(!notes.is_synthetic_carrier_arc(synth_arc.data()));
+    notes.forget_logic_note(wide_ln.data());
+}
+
+void test_legacy_archold_quad_join_and_ribbon_rendering() {
+    LegacyExtNotesHarness h;
     // Check the actual textured quad vertices, UVs and held opacity at a chart join.
-    run_with_fixture(lua, "ark.ext_notes", R"LUA(
+    run_with_fixture(*h.lua, "ark.ext_notes", R"LUA(
         local parse, enter, frame, leave
         local active, quads, opacity, parents, mirror = {}, {}, {}, {}, false
         local handle = 10
@@ -2518,10 +2490,6 @@ void test_legacy_mulimuli_preprocess_and_3d_flick_primitives() {
         same_vertex(quads[28].quad[3], quads[31].quad[4])
         leave("GameScene", 1)
     )LUA");
-
-    // Verify unregister_mod cleans up AFF preprocessors
-    chart.unregister_mod("ark.ext_notes");
-    ARK_CHECK(!chart.has_aff_preprocessors());
 }
 
 
@@ -2532,6 +2500,10 @@ ARK_REGISTER_TEST(mods_sandbox, test_live_catalog_normalization_batch_scale_and_
 ARK_REGISTER_TEST(mods_sandbox, test_initial_custom_aff_carrier_lowering_and_chart_attachment);
 ARK_REGISTER_TEST(mods_sandbox, test_archold_simultaneous_lowering_and_sky_coords_e2e);
 ARK_REGISTER_TEST(mods_sandbox, test_practice_relaunch_and_specialscene_rewind_restoration);
-ARK_REGISTER_TEST(mods_sandbox, test_legacy_mulimuli_preprocess_and_3d_flick_primitives);
+ARK_REGISTER_TEST(mods_sandbox, test_legacy_mulimuli_aff_preprocess_and_lowering);
+ARK_REGISTER_TEST(mods_sandbox, test_legacy_camera_mask_and_3d_sprite_quad_primitives);
+ARK_REGISTER_TEST(mods_sandbox, test_legacy_nested_arctap_render_and_world_z);
+ARK_REGISTER_TEST(mods_sandbox, test_legacy_flick_carrier_hiding_and_judge_coords);
+ARK_REGISTER_TEST(mods_sandbox, test_legacy_archold_quad_join_and_ribbon_rendering);
 
 } // namespace ark::tests

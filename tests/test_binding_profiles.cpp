@@ -96,9 +96,11 @@
 #include "support/test_assert.hpp"
 #include "support/test_dso.hpp"
 #include "support/test_elf.hpp"
+#include "support/test_files.hpp"
 #include "support/test_host_fixtures.hpp"
 #include "support/test_lua_host.hpp"
 #include "support/test_nodes.hpp"
+#include "support/test_runtime_config.hpp"
 #include "ui_service/cocos_bridge.hpp"
 #include "ui_service/native_menu_service.hpp"
 #include "ui_service/scene_lifecycle_port.hpp"
@@ -410,32 +412,6 @@ void test_runtime_binding_profile_loader() {
 
     // 3. Full RuntimeHost automatically loads external profile & publishes it in HostProfile + Lua
     {
-        class FixedBuildIdImage final : public IBinaryImage {
-        public:
-            std::string image_name() const override { return "libhost_m710.so"; }
-            std::string build_id() const override { return "deadbeef99887766554433221100aabbccddeeff"; }
-            uintptr_t base_address() const override { return 0; }
-            std::optional<SectionView> text_section() const override { return std::nullopt; }
-            std::optional<SectionView> rodata_section() const override { return std::nullopt; }
-            std::optional<SectionView> relro_section() const override { return std::nullopt; }
-            void* find_exported_symbol(std::string_view) const override { return nullptr; }
-            std::optional<uintptr_t> read_relro_pointer(uintptr_t) const override { return std::nullopt; }
-        };
-
-        class TempStorage final : public IStorageProvider {
-        public:
-            explicit TempStorage(fs::path root) : root_(std::move(root)) {}
-            std::string mods_root_dir() const override { return (root_ / "mods").generic_string(); }
-            std::string cache_dir() const override { return (root_ / "cache").generic_string(); }
-            std::string logs_dir() const override { return (root_ / "logs").generic_string(); }
-            bool file_exists(std::string_view p) const override {
-                std::error_code e;
-                return fs::exists(fs::path(p), e);
-            }
-        private:
-            fs::path root_;
-        };
-
         fs::create_directories(tmp / "mods", ec);
         RuntimeHostConfig cfg;
         ark::runtime::configure_first_party_extensions(cfg);
@@ -444,11 +420,12 @@ void test_runtime_binding_profile_loader() {
         cfg.base_files_dir = tmp.generic_string();
         cfg.profiles_dir = prof_dir.generic_string();
         cfg.auto_provision_builtin_manager = false;
-        cfg.image = std::make_unique<FixedBuildIdImage>();
+        cfg.image = std::make_unique<DummyBinaryImage>(
+            "deadbeef99887766554433221100aabbccddeeff", "libhost_m710.so");
         const IBinaryImage* raw_img = cfg.image.get();
         cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
         cfg.logger = std::make_unique<ConsoleLogger>();
-        cfg.storage = std::make_unique<TempStorage>(tmp);
+        cfg.storage = std::make_unique<TempDirectoryStorage>(tmp, true);
         cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
             return std::make_unique<MockNodeOps>();
         };
@@ -1171,67 +1148,67 @@ void test_multi_build_id_profiles_and_version_adaptation() {
     }
 }
 
-void test_binding_coverage_capability_degradation() {
+namespace {
+
+static constexpr std::array<std::string_view, 1> kSpyReqBindings = {"symbol:GameModel::seek"};
+static constexpr std::array<std::string_view, 1> kSpyDeclaredCaps = {"m96_spy_cap"};
+static constexpr runtime::ModuleManifest kSpyManifest = {
+    "m96_spy",
+    runtime::ModuleKind::Kernel,
+    "",
+    false,
+    {}, {}, {}, {},
+    std::span<const std::string_view>{kSpyReqBindings},
+    std::span<const std::string_view>{kSpyDeclaredCaps},
+    {},
+    {},
+};
+
+class SpyBindingModule final : public runtime::ManifestRuntimeModule {
+public:
+    explicit SpyBindingModule(bool* hooks_called_out)
+        : ManifestRuntimeModule(kSpyManifest), hooks_called_(hooks_called_out) {}
+    bool install_hooks(runtime::RuntimeContext&) override {
+        if (hooks_called_) *hooks_called_ = true;
+        return true;
+    }
+
+private:
+    bool* hooks_called_ = nullptr;
+};
+
+runtime::RuntimeHostConfig make_coverage_host_cfg(const std::filesystem::path& sub,
+                                                  std::unique_ptr<core::IBinaryImage> img,
+                                                  bool with_extensions = false,
+                                                  const std::filesystem::path& profiles_dir = {}) {
+    auto cfg = make_test_runtime_config(sub, {
+        .with_extensions = with_extensions,
+        .open_extension_dsos = with_extensions,
+        .writable_vtable_hooks = false,
+        .platform = "android-arm64",
+        .image = std::move(img),
+    });
+    cfg.arch = "arm64-v8a";
+    if (!profiles_dir.empty()) cfg.profiles_dir = profiles_dir.generic_string();
+    return cfg;
+}
+
+} // namespace
+
+void test_binding_coverage_partial_profile_degradation() {
     using namespace ark::core;
     using namespace ark::runtime;
     namespace fs = std::filesystem;
 
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const fs::path tmp = fs::temp_directory_path() / ("ark_m9_6_cap_graph_" + std::to_string(stamp));
-    std::error_code ec;
-    fs::remove_all(tmp, ec);
-    fs::create_directories(tmp, ec);
-
-    class FixedBuildDummyImage final : public IBinaryImage {
-    public:
-        explicit FixedBuildDummyImage(std::string bid) : build_id_(std::move(bid)) {}
-        std::string image_name() const override { return "libcocos2dcpp.so"; }
-        std::string build_id() const override { return build_id_; }
-        uintptr_t base_address() const override { return 0; }
-        std::optional<SectionView> text_section() const override { return std::nullopt; }
-        std::optional<SectionView> rodata_section() const override { return std::nullopt; }
-        std::optional<SectionView> relro_section() const override { return std::nullopt; }
-        void* find_exported_symbol(std::string_view) const override { return nullptr; }
-        std::optional<uintptr_t> read_relro_pointer(uintptr_t) const override { return std::nullopt; }
-
-    private:
-        std::string build_id_;
-    };
-
-    // Custom module used to prove install_hooks() is NEVER called when its required binding is missing.
-    static constexpr std::array<std::string_view, 1> kSpyReqBindings = {"symbol:GameModel::seek"};
-    static constexpr std::array<std::string_view, 1> kSpyDeclaredCaps = {"m96_spy_cap"};
-    static constexpr ModuleManifest kSpyManifest = {
-        "m96_spy",
-        ModuleKind::Kernel,
-        "",
-        false,
-        {}, {}, {}, {},
-        std::span<const std::string_view>{kSpyReqBindings},
-        std::span<const std::string_view>{kSpyDeclaredCaps},
-        {},
-        {},
-    };
-    class SpyBindingModule final : public ManifestRuntimeModule {
-    public:
-        explicit SpyBindingModule(bool* hooks_called_out)
-            : ManifestRuntimeModule(kSpyManifest), hooks_called_(hooks_called_out) {}
-        bool install_hooks(RuntimeContext&) override {
-            if (hooks_called_) *hooks_called_ = true;
-            return true;
-        }
-
-    private:
-        bool* hooks_called_ = nullptr;
-    };
-
+    files::ScopedTempDir tmp("ark_m9_6_partial");
     const BindingProfile* base_prof = BindingProfileLoader::baseline_profile();
     ARK_CHECK(base_prof != nullptr);
 
-    // 1. Enforced partial profile on a synthetic host image (runs in CI even without libcocos2dcpp.so).
+    // Enforced partial profile on a synthetic host image (runs in CI even without libcocos2dcpp.so).
     {
         const fs::path sub = tmp / "partial_synthetic";
         const fs::path prof_dir = sub / "profiles";
+        std::error_code ec;
         fs::create_directories(prof_dir, ec);
 
         BindingProfile partial = *base_prof;
@@ -1239,28 +1216,12 @@ void test_binding_coverage_capability_degradation() {
         partial.build_id = "aabbccddeeff00112233445566778899aabbccdd";
         partial.symbols["GameModel::seek"].disabled = true;
         partial.symbols["ChartCompile::aff_parse"].disabled = true;
-        {
-            std::ofstream ofs(prof_dir / "partial.profile.json");
-            ofs << partial.to_json();
-        }
+        files::write_text_file(prof_dir / "partial.profile.json", partial.to_json());
 
         bool spy_hooks_called = false;
-        RuntimeHostConfig cfg;
-        configure_first_party_extensions(cfg);
-        cfg.open_first_party_extension = make_test_first_party_dso_opener();
-        cfg.platform = "android-arm64";
-        cfg.arch = "arm64-v8a";
-        cfg.base_files_dir = sub.generic_string();
-        cfg.profiles_dir = prof_dir.generic_string();
-        cfg.auto_provision_builtin_manager = false;
+        auto cfg = make_coverage_host_cfg(
+            sub, std::make_unique<DummyBinaryImage>(partial.build_id, "libcocos2dcpp.so"), true, prof_dir);
         cfg.enforce_binding_coverage = true;
-        cfg.image = std::make_unique<FixedBuildDummyImage>(partial.build_id);
-        cfg.hook_backend = std::make_unique<NullHookBackend>();
-        cfg.logger = std::make_unique<ConsoleLogger>();
-        cfg.storage = std::make_unique<TempDirectoryStorage>(sub);
-        cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-            return std::make_unique<MockNodeOps>();
-        };
         cfg.register_extensions = [&](ModuleRegistry& reg, std::string& err) {
             return reg.register_module(std::make_unique<SpyBindingModule>(&spy_hooks_called), &err);
         };
@@ -1410,251 +1371,180 @@ void test_binding_coverage_capability_degradation() {
 
         host.shutdown();
     }
+}
 
-    // 2. Safe Mode degrades non-essential modules and removes their capabilities from HostProfile
-    {
-        const fs::path safe_sub = tmp / "safe_mode_cap_graph";
-        fs::create_directories(safe_sub / "cache", ec);
-        for (uint32_t i = 0; i < CrashGuard::kSafeModeThreshold; ++i) {
-            CrashGuard g((safe_sub / "cache").generic_string());
-            (void)g.begin_boot();
+void test_binding_coverage_safe_mode_degradation() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+
+    files::ScopedTempDir tmp("ark_m9_6_safe_mode");
+    std::error_code ec;
+    const fs::path safe_sub = tmp / "safe_mode_cap_graph";
+    fs::create_directories(safe_sub / "cache", ec);
+    for (uint32_t i = 0; i < CrashGuard::kSafeModeThreshold; ++i) {
+        CrashGuard g((safe_sub / "cache").generic_string());
+        (void)g.begin_boot();
+    }
+    auto cfg = make_test_runtime_config(safe_sub, {.writable_vtable_hooks = false});
+    RuntimeHost host;
+    const auto summary = host.start(std::move(cfg));
+    ARK_CHECK(host.is_started() && summary.safe_mode);
+    ARK_CHECK(summary.modules_skipped_safe_mode > 0u);
+    const auto* timing_st = summary.capability_graph.find_module("timing");
+    ARK_CHECK(timing_st && timing_st->state == ModuleActivationState::DegradedSafeMode);
+    ARK_CHECK(!host.registry_service()->has_host_capability("gameplay_timeline"));
+    ARK_CHECK(summary.capability_graph.is_capability_degraded("gameplay_timeline"));
+    ARK_CHECK(host.registry_service()->has_host_capability("platform_bridge"));
+    host.shutdown();
+}
+
+void test_binding_coverage_baseline_elf_verification() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+
+    const std::string baseline_so = find_baseline_so_path();
+    if (baseline_so.empty()) {
+        ARK_SKIP("clean baseline libcocos2dcpp.so not present");
+    }
+    const BindingProfile* base_prof = BindingProfileLoader::baseline_profile();
+    ARK_CHECK(base_prof != nullptr);
+    files::ScopedTempDir tmp("ark_m9_6_elf");
+    std::error_code ec;
+
+    auto count_kernel_unique_binding_keys = []() -> size_t {
+        std::unordered_set<std::string_view> uniq;
+        for (const ModuleManifest* mf : manifests::kAllManifests) {
+            if (!mf || mf->kind != ModuleKind::Kernel) continue;
+            for (const std::string_view k : mf->required_binding_keys) uniq.insert(k);
+            for (const auto& cb : mf->capability_binding_keys) {
+                for (const std::string_view k : cb.required_binding_keys) uniq.insert(k);
+            }
         }
-        RuntimeHostConfig cfg;
-        cfg.platform = "host-test";
-        cfg.base_files_dir = safe_sub.generic_string();
-        cfg.auto_provision_builtin_manager = false;
-        cfg.image = std::make_unique<DummyBinaryImage>();
-        cfg.hook_backend = std::make_unique<NullHookBackend>();
-        cfg.logger = std::make_unique<ConsoleLogger>();
-        cfg.storage = std::make_unique<TempDirectoryStorage>(safe_sub);
-        cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-            return std::make_unique<MockNodeOps>();
+        return uniq.size();
+    };
+    const size_t expected_unique_keys = count_kernel_unique_binding_keys();
+    ARK_CHECK(expected_unique_keys >= 188u);
+
+    // 1. Full coverage on real baseline ELF
+    {
+        const fs::path sub = tmp / "real_full";
+        fs::create_directories(sub, ec);
+        auto elf = std::make_unique<OfflineElf64Image>();
+        ARK_CHECK(elf->load(baseline_so));
+
+        bool spy_called = false;
+        auto cfg = make_coverage_host_cfg(sub, std::move(elf));
+        cfg.register_extensions = [&](ModuleRegistry& reg, std::string& err) {
+            return reg.register_module(std::make_unique<SpyBindingModule>(&spy_called), &err);
         };
+
         RuntimeHost host;
         const auto summary = host.start(std::move(cfg));
-        ARK_CHECK(host.is_started() && summary.safe_mode);
-        ARK_CHECK(summary.modules_skipped_safe_mode > 0u);
-        const auto* timing_st = summary.capability_graph.find_module("timing");
-        ARK_CHECK(timing_st && timing_st->state == ModuleActivationState::DegradedSafeMode);
-        ARK_CHECK(!host.registry_service()->has_host_capability("gameplay_timeline"));
-        ARK_CHECK(summary.capability_graph.is_capability_degraded("gameplay_timeline"));
-        ARK_CHECK(host.registry_service()->has_host_capability("platform_bridge"));
+        ARK_CHECK(host.is_started() && summary.capability_graph.binding_enforcement_active);
+        ARK_CHECK(summary.modules_degraded_bindings == 0u);
+        ARK_CHECK(summary.capability_graph.total_required_bindings == expected_unique_keys);
+        ARK_CHECK(summary.capability_graph.satisfied_required_bindings == expected_unique_keys);
+        ARK_CHECK(std::fabs(summary.binding_coverage_ratio() - 1.0) < 1e-9);
+        ARK_CHECK(spy_called && summary.has_capability("m96_spy_cap"));
         host.shutdown();
     }
 
-    // 3. Real baseline libcocos2dcpp.so live ELF verification:
-    //    (3a) 100% coverage with exact embedded profile;
-    //    (3b) surgical 3-module degradation when 2 symbols disabled + 1 prologue drifted;
-    //    (3c) spy module hooks run on full profile and are skipped on drifted profile.
-    const std::string baseline_so = find_baseline_so_path();
-    if (baseline_so.empty()) {
-        ARK_NOTE_SKIPPED_BASELINE_SO("test_binding_coverage_capability_degradation");
-    } else {
-        auto count_kernel_unique_binding_keys = []() -> size_t {
-            std::unordered_set<std::string_view> uniq;
-            for (const ModuleManifest* mf : manifests::kAllManifests) {
-                if (!mf || mf->kind != ModuleKind::Kernel) continue;
-                for (const std::string_view k : mf->required_binding_keys) uniq.insert(k);
-                for (const auto& cb : mf->capability_binding_keys) {
-                    for (const std::string_view k : cb.required_binding_keys) uniq.insert(k);
-                }
-            }
-            return uniq.size();
+    // 2. Partial/drifted external overlay on real baseline ELF
+    {
+        const fs::path sub = tmp / "real_degraded";
+        const fs::path prof_dir = sub / "profiles";
+        fs::create_directories(prof_dir, ec);
+
+        BindingProfile drifted = *base_prof;
+        drifted.profile_id = "android-arm64-74c3213a-drifted";
+        drifted.symbols["GameModel::seek"].disabled = true;
+        drifted.symbols["ChartCompile::aff_parse"].disabled = true;
+        drifted.symbols["SongDatabase::getSongById"].expected_bytes[0] ^= 0xFFu;
+        files::write_text_file(prof_dir / "drifted.profile.json", drifted.to_json());
+
+        auto elf = std::make_unique<OfflineElf64Image>();
+        ARK_CHECK(elf->load(baseline_so));
+
+        bool spy_called = false;
+        auto cfg = make_coverage_host_cfg(sub, std::move(elf), false, prof_dir);
+        cfg.register_extensions = [&](ModuleRegistry& reg, std::string& err) {
+            return reg.register_module(std::make_unique<SpyBindingModule>(&spy_called), &err);
         };
-        const size_t expected_unique_keys = count_kernel_unique_binding_keys();
-        ARK_CHECK(expected_unique_keys >= 188u);
 
-        // 3a. Full coverage on real baseline ELF
-        {
-            const fs::path sub = tmp / "real_full";
-            fs::create_directories(sub, ec);
-            auto elf = std::make_unique<OfflineElf64Image>();
-            ARK_CHECK(elf->load(baseline_so));
+        RuntimeHost host;
+        const auto summary = host.start(std::move(cfg));
+        ARK_CHECK(host.is_started() && summary.capability_graph.binding_enforcement_active);
+        ARK_CHECK(summary.capability_graph.total_required_bindings == expected_unique_keys);
+        ARK_CHECK(summary.capability_graph.satisfied_required_bindings == expected_unique_keys - 3u);
+        ARK_CHECK(summary.modules_degraded_bindings == 4u && !spy_called);
 
-            bool spy_called = false;
-            RuntimeHostConfig cfg;
-            cfg.platform = "android-arm64";
-            cfg.arch = "arm64-v8a";
-            cfg.base_files_dir = sub.generic_string();
-            cfg.auto_provision_builtin_manager = false;
-            cfg.image = std::move(elf);
-            cfg.hook_backend = std::make_unique<NullHookBackend>();
-            cfg.logger = std::make_unique<ConsoleLogger>();
-            cfg.storage = std::make_unique<TempDirectoryStorage>(sub);
-            cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-                return std::make_unique<MockNodeOps>();
-            };
-            cfg.register_extensions = [&](ModuleRegistry& reg, std::string& err) {
-                return reg.register_module(std::make_unique<SpyBindingModule>(&spy_called), &err);
-            };
-
-            RuntimeHost host;
-            const auto summary = host.start(std::move(cfg));
-            ARK_CHECK(host.is_started());
-            ARK_CHECK(summary.capability_graph.binding_enforcement_active);
-            ARK_CHECK(summary.modules_degraded_bindings == 0u);
-            ARK_CHECK(summary.capability_graph.total_required_bindings == expected_unique_keys);
-            ARK_CHECK(summary.capability_graph.satisfied_required_bindings == expected_unique_keys);
-            ARK_CHECK(std::fabs(summary.binding_coverage_ratio() - 1.0) < 1e-9);
-            ARK_CHECK(spy_called);
-            ARK_CHECK(summary.has_capability("m96_spy_cap"));
-            host.shutdown();
-        }
-
-        // 3b. Partial/drifted external overlay on real baseline ELF:
-        //     - disable GameModel::seek (degrades timing + m96_spy)
-        //     - disable ChartCompile::aff_parse (degrades chart_pipeline)
-        //     - corrupt SongDatabase::getSongById prologue bytes (degrades song_select via live .text mismatch!)
-        {
-            const fs::path sub = tmp / "real_degraded";
-            const fs::path prof_dir = sub / "profiles";
-            fs::create_directories(prof_dir, ec);
-
-            BindingProfile drifted = *base_prof;
-            drifted.profile_id = "android-arm64-74c3213a-drifted";
-            drifted.symbols["GameModel::seek"].disabled = true;
-            drifted.symbols["ChartCompile::aff_parse"].disabled = true;
-            drifted.symbols["SongDatabase::getSongById"].expected_bytes[0] ^= 0xFFu;
-            {
-                std::ofstream ofs(prof_dir / "drifted.profile.json");
-                ofs << drifted.to_json();
-            }
-
-            auto elf = std::make_unique<OfflineElf64Image>();
-            ARK_CHECK(elf->load(baseline_so));
-
-            bool spy_called = false;
-            RuntimeHostConfig cfg;
-            cfg.platform = "android-arm64";
-            cfg.arch = "arm64-v8a";
-            cfg.base_files_dir = sub.generic_string();
-            cfg.profiles_dir = prof_dir.generic_string();
-            cfg.auto_provision_builtin_manager = false;
-            cfg.image = std::move(elf);
-            cfg.hook_backend = std::make_unique<NullHookBackend>();
-            cfg.logger = std::make_unique<ConsoleLogger>();
-            cfg.storage = std::make_unique<TempDirectoryStorage>(sub);
-            cfg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-                return std::make_unique<MockNodeOps>();
-            };
-            cfg.register_extensions = [&](ModuleRegistry& reg, std::string& err) {
-                return reg.register_module(std::make_unique<SpyBindingModule>(&spy_called), &err);
-            };
-
-            RuntimeHost host;
-            const auto summary = host.start(std::move(cfg));
-            ARK_CHECK(host.is_started());
-            ARK_CHECK(summary.capability_graph.binding_enforcement_active);
-            ARK_CHECK(summary.capability_graph.total_required_bindings == expected_unique_keys);
-            ARK_CHECK(summary.capability_graph.satisfied_required_bindings == expected_unique_keys - 3u);
-            ARK_CHECK(summary.modules_degraded_bindings == 4u); // timing, chart_pipeline, song_select, m96_spy
-            ARK_CHECK(!spy_called);
-
-            for (const char* mod_id : {"timing", "chart_pipeline", "song_select", "m96_spy"}) {
-                const auto* st = summary.capability_graph.find_module(mod_id);
-                ARK_CHECK(st && st->state == ModuleActivationState::DegradedMissingBindings);
-                ARK_CHECK(!host.registry_service()->is_host_module_active(mod_id));
-            }
-            const auto* ss_st = summary.capability_graph.find_module("song_select");
-            ARK_CHECK(ss_st && ss_st->missing_bindings.size() == 1u &&
-                      ss_st->missing_bindings[0] == "symbol:SongDatabase::getSongById");
-
-            ARK_CHECK(!host.registry_service()->has_host_capability("gameplay_timeline"));
-            ARK_CHECK(!host.registry_service()->has_host_capability("chart_pipeline"));
-            ARK_CHECK(!host.registry_service()->has_host_capability("song_select"));
-            ARK_CHECK(!host.registry_service()->has_host_capability("world_play"));
-            ARK_CHECK(host.registry_service()->has_host_capability("ui_tree"));
-            host.shutdown();
-        }
-
-        // 3c. M10.3: Real baseline ELF + all 6 Manifest v3 first-party extensions:
-        //     all 6 satisfy 100% of their required_binding_keys on clean baseline, while disabling
-        //     StoryProgress::act_selection_gate degrades ark.story BEFORE dlopen.
-        {
-            const fs::path sub_ok = tmp / "real_ext_v3_full";
-            fs::create_directories(sub_ok, ec);
-            auto elf_ok = std::make_unique<OfflineElf64Image>();
-            ARK_CHECK(elf_ok->load(baseline_so));
-
-            RuntimeHostConfig cfg_ok;
-            configure_first_party_extensions(cfg_ok);
-            cfg_ok.open_first_party_extension = make_test_first_party_dso_opener();
-            cfg_ok.platform = "android-arm64";
-            cfg_ok.arch = "arm64-v8a";
-            cfg_ok.base_files_dir = sub_ok.generic_string();
-            cfg_ok.auto_provision_builtin_manager = false;
-            cfg_ok.image = std::move(elf_ok);
-            cfg_ok.hook_backend = std::make_unique<NullHookBackend>();
-            cfg_ok.logger = std::make_unique<ConsoleLogger>();
-            cfg_ok.storage = std::make_unique<TempDirectoryStorage>(sub_ok);
-            cfg_ok.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-                return std::make_unique<MockNodeOps>();
-            };
-
-            RuntimeHost host_ok;
-            const auto sum_ok = host_ok.start(std::move(cfg_ok));
-            ARK_CHECK(host_ok.is_started());
-            for (const char* eid : {"ark.live_art", "ark.world", "ark.partners", "ark.story", "ark.modes", "ark.replay"}) {
-                ARK_CHECK(sum_ok.is_module_active(eid));
-            }
-            ARK_CHECK(sum_ok.has_capability("story_graph_injection"));
-            ARK_CHECK(sum_ok.has_capability("partners"));
-            host_ok.shutdown();
-
-            const fs::path sub_deg = tmp / "real_ext_v3_deg";
-            const fs::path prof_dir = sub_deg / "profiles";
-            fs::create_directories(prof_dir, ec);
-            BindingProfile drifted = *base_prof;
-            drifted.profile_id = "android-arm64-74c3213a-story-deg";
-            drifted.symbols["StoryProgress::act_selection_gate"].disabled = true;
-            {
-                std::ofstream ofs(prof_dir / "story_deg.profile.json");
-                ofs << drifted.to_json();
-            }
-
-            auto elf_deg = std::make_unique<OfflineElf64Image>();
-            ARK_CHECK(elf_deg->load(baseline_so));
-            bool story_opened = false;
-            auto real_opener = make_test_first_party_dso_opener();
-
-            RuntimeHostConfig cfg_deg;
-            configure_first_party_extensions(cfg_deg);
-            cfg_deg.open_first_party_extension = [&](const core::ModManifest& mf,
-                                                     LoadedFirstPartyExtension& out,
-                                                     std::string& err) {
-                if (mf.id == "ark.story") story_opened = true;
-                return real_opener(mf, out, err);
-            };
-            cfg_deg.platform = "android-arm64";
-            cfg_deg.arch = "arm64-v8a";
-            cfg_deg.base_files_dir = sub_deg.generic_string();
-            cfg_deg.profiles_dir = prof_dir.generic_string();
-            cfg_deg.auto_provision_builtin_manager = false;
-            cfg_deg.image = std::move(elf_deg);
-            cfg_deg.hook_backend = std::make_unique<NullHookBackend>();
-            cfg_deg.logger = std::make_unique<ConsoleLogger>();
-            cfg_deg.storage = std::make_unique<TempDirectoryStorage>(sub_deg);
-            cfg_deg.create_node_ops = [](const IBinaryImage&, ILogger*, const RttiResolver*) {
-                return std::make_unique<MockNodeOps>();
-            };
-
-            RuntimeHost host_deg;
-            const auto sum_deg = host_deg.start(std::move(cfg_deg));
-            ARK_CHECK(host_deg.is_started());
-            ARK_CHECK(!story_opened);
-            const auto* st = sum_deg.capability_graph.find_module("ark.story");
+        for (const char* mod_id : {"timing", "chart_pipeline", "song_select", "m96_spy"}) {
+            const auto* st = summary.capability_graph.find_module(mod_id);
             ARK_CHECK(st && st->state == ModuleActivationState::DegradedMissingBindings);
-            ARK_CHECK(st && st->missing_bindings.size() == 1u &&
-                      st->missing_bindings[0] == "code_patch:StoryProgress.hide_locked_entries");
-            ARK_CHECK(!sum_deg.has_capability("story_graph_injection"));
-            ARK_CHECK(sum_deg.capability_graph.is_capability_degraded("story_graph_injection"));
-            ARK_CHECK(sum_deg.is_module_active("ark.live_art"));
-            ARK_CHECK(sum_deg.is_module_active("ark.partners"));
-            host_deg.shutdown();
+            ARK_CHECK(!host.registry_service()->is_host_module_active(mod_id));
         }
+        const auto* ss_st = summary.capability_graph.find_module("song_select");
+        ARK_CHECK(ss_st && ss_st->missing_bindings.size() == 1u &&
+                  ss_st->missing_bindings[0] == "symbol:SongDatabase::getSongById");
+
+        ARK_CHECK(!host.registry_service()->has_host_capability("gameplay_timeline"));
+        ARK_CHECK(!host.registry_service()->has_host_capability("chart_pipeline"));
+        ARK_CHECK(!host.registry_service()->has_host_capability("song_select"));
+        ARK_CHECK(!host.registry_service()->has_host_capability("world_play"));
+        ARK_CHECK(host.registry_service()->has_host_capability("ui_tree"));
+        host.shutdown();
     }
 
-    fs::remove_all(tmp, ec);
+    // 3. Real baseline ELF + all 6 Manifest v3 first-party extensions & pre-dlopen degradation
+    {
+        const fs::path sub_ok = tmp / "real_ext_v3_full";
+        fs::create_directories(sub_ok, ec);
+        auto elf_ok = std::make_unique<OfflineElf64Image>();
+        ARK_CHECK(elf_ok->load(baseline_so));
+
+        RuntimeHost host_ok;
+        const auto sum_ok = host_ok.start(make_coverage_host_cfg(sub_ok, std::move(elf_ok), true));
+        ARK_CHECK(host_ok.is_started());
+        for (const char* eid : {"ark.live_art", "ark.world", "ark.partners", "ark.story", "ark.modes", "ark.replay"}) {
+            ARK_CHECK(sum_ok.is_module_active(eid));
+        }
+        ARK_CHECK(sum_ok.has_capability("story_graph_injection") && sum_ok.has_capability("partners"));
+        host_ok.shutdown();
+
+        const fs::path sub_deg = tmp / "real_ext_v3_deg";
+        const fs::path prof_dir = sub_deg / "profiles";
+        fs::create_directories(prof_dir, ec);
+        BindingProfile drifted = *base_prof;
+        drifted.profile_id = "android-arm64-74c3213a-story-deg";
+        drifted.symbols["StoryProgress::act_selection_gate"].disabled = true;
+        files::write_text_file(prof_dir / "story_deg.profile.json", drifted.to_json());
+
+        auto elf_deg = std::make_unique<OfflineElf64Image>();
+        ARK_CHECK(elf_deg->load(baseline_so));
+        bool story_opened = false;
+        auto real_opener = make_test_first_party_dso_opener();
+        auto cfg_deg = make_coverage_host_cfg(sub_deg, std::move(elf_deg), true, prof_dir);
+        cfg_deg.open_first_party_extension = [&](const core::ModManifest& mf,
+                                                 LoadedFirstPartyExtension& out,
+                                                 std::string& err) {
+            if (mf.id == "ark.story") story_opened = true;
+            return real_opener(mf, out, err);
+        };
+
+        RuntimeHost host_deg;
+        const auto sum_deg = host_deg.start(std::move(cfg_deg));
+        ARK_CHECK(host_deg.is_started() && !story_opened);
+        const auto* st = sum_deg.capability_graph.find_module("ark.story");
+        ARK_CHECK(st && st->state == ModuleActivationState::DegradedMissingBindings);
+        ARK_CHECK(st && st->missing_bindings.size() == 1u &&
+                  st->missing_bindings[0] == "code_patch:StoryProgress.hide_locked_entries");
+        ARK_CHECK(!sum_deg.has_capability("story_graph_injection"));
+        ARK_CHECK(sum_deg.capability_graph.is_capability_degraded("story_graph_injection"));
+        ARK_CHECK(sum_deg.is_module_active("ark.live_art") && sum_deg.is_module_active("ark.partners"));
+        host_deg.shutdown();
+    }
 }
 
 void test_profile_code_patch_descriptors() {
@@ -2669,7 +2559,15 @@ void test_ios_static_bridge_table_and_parity() {
         ARK_CHECK(prof.struct_offset("OnlineIsolationSignatures.ScoreManagerClearsVecOffset", 0) == 0xc8);
         ARK_CHECK(prof.struct_offset("ChartCompilationSignatures.RenderArcMeshChildOffset", 0) == 0x278);
         ARK_CHECK(prof.struct_offset("ChartCompilationSignatures.RenderArcTapMayaHiddenOffset", 0) == 0x299);
-        ARK_CHECK(prof.struct_offset("LiveCatalogOffsets.SongListStateHandleOffset", 0) == 0x838);
+        ARK_CHECK(prof.struct_offset("LiveCatalogOffsets.SongListStateHandleOffset", 0) == 0x7e0);
+        ARK_CHECK(prof.struct_offset("AudioManagerOffsets.AudioProviderFieldOffset", 0) == 0x280);
+        ARK_CHECK(prof.struct_offset("StorySeams.VNSceneScriptPtrOffset", 0) == 0x310);
+        ARK_CHECK(prof.struct_offset("StorySeams.VNSceneEntryPtrOffset", 0) == 0x378);
+        ARK_CHECK(prof.find_symbol("cocos2d::ui::Button::setTitleFontName")->rva == 0xee6c18u);
+        ARK_CHECK(prof.find_symbol("ChartCompile::render_factory")->rva == 0xb4a5e0u);
+        ARK_CHECK(prof.find_symbol("NotePipeline::logic_factory")->rva == 0x92f9c4u);
+        ARK_CHECK(prof.find_symbol("ChartCompile::ast_destroy")->rva == 0x17ef3cu);
+        ARK_CHECK(prof.find_symbol("UserData::isPackOwned")->rva == 0xc11ab8u);
 
         for (const char* k : {"ChartCompile.authored_arctap_gate", "ChartCompile.camera_control_gate",
                               "ChartCompile.scenecontrol_gate", "StoryProgress.hide_locked_entries"}) {
@@ -3085,7 +2983,9 @@ ARK_REGISTER_TEST(binding_profiles, test_typed_native_views_and_profile_driven_l
 ARK_REGISTER_TEST(binding_profiles, test_profile_code_patch_descriptors);
 ARK_REGISTER_TEST(binding_profiles, test_test_blindspot_closure_and_binding_facts);
 ARK_REGISTER_TEST(binding_profiles, test_multi_build_id_profiles_and_version_adaptation);
-ARK_REGISTER_TEST(binding_profiles, test_binding_coverage_capability_degradation);
+ARK_REGISTER_TEST(binding_profiles, test_binding_coverage_partial_profile_degradation);
+ARK_REGISTER_TEST(binding_profiles, test_binding_coverage_safe_mode_degradation);
+ARK_REGISTER_TEST(binding_profiles, test_binding_coverage_baseline_elf_verification);
 ARK_REGISTER_TEST(binding_profiles, test_multi_version_gate_patches_and_upload_rvas);
 ARK_REGISTER_TEST(binding_profiles, test_vcall_preferred_native_views_over_raw_offsets);
 ARK_REGISTER_TEST(binding_profiles, test_gameplay_capability_granular_degradation);

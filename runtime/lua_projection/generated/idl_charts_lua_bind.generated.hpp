@@ -193,12 +193,8 @@ static int lua_unlocks_register_rule(lua_State* L) {
     lua_getfield(L, 1, "target_song_id");
     if (const char* s_ = lua_tostring(L, -1)) arg1.target_song_id = s_;
     lua_pop(L, 1);
-    lua_getfield(L, 1, "min_score");
-    if ((lua_isinteger(L, -1) || lua_isnumber(L, -1))) arg1.min_score = static_cast<int32_t>(lua_tointeger(L, -1));
-    lua_pop(L, 1);
-    lua_getfield(L, 1, "required_plays");
-    if ((lua_isinteger(L, -1) || lua_isnumber(L, -1))) arg1.required_plays = static_cast<int32_t>(lua_tointeger(L, -1));
-    lua_pop(L, 1);
+    if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "min_score")) arg1.min_score = *v_;
+    if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "required_plays")) arg1.required_plays = *v_;
     auto* host = lua_bind::get_host(L);
     auto* service = host ? host->service<CatalogService>() : nullptr;
     if (!service) {

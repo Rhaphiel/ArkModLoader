@@ -90,7 +90,7 @@ jobs:
       - name: Generate headers for standalone Clang analysis
         run: >-
           cmake --build build/${{ matrix.preset }} --target
-          ark_builtin_mods_bundle ark_first_party_extension_manifests ark_lua_stdlib_bundle
+          ark_first_party_extension_manifests ark_lua_stdlib_bundle
       - run: python3 tools/audit_runtime_ast.py build/${{ matrix.preset }}/compile_commands.json --boundaries-only
       - run: python3 tools/audit_runtime_ast.py build/${{ matrix.preset }}/compile_commands.json
 

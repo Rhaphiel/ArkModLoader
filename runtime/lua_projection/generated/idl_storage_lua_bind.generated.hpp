@@ -128,6 +128,23 @@ static int lua_storage_save(lua_State* L) {
     return 1;
 }
 
+static int lua_storage_data_dir(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<ModStorageService>() : nullptr;
+    if (!service) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const auto& arg1 = lua_bind::caller_mod_id(L);
+    const auto value = storage_data_dir_lua(*service, arg1);
+    if (!value) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushlstring(L, (*value).data(), (*value).size());
+    return 1;
+}
+
 static int lua_storage_dir_stats(lua_State* L) {
     const auto arg2 = luaL_optstring(L, 1, "");
     auto* host = lua_bind::get_host(L);

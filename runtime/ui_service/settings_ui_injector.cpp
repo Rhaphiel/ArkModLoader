@@ -1469,6 +1469,7 @@ void SettingsUiInjector::rebuild_rows() {
                         } else {
                             registry_.trigger_action(item_id);
                         }
+                        if (modal_open_) rebuild_rows();
                     },
                     make_press_feedback(&bridge_, btn, lbl, sx, sy, lbl_scale));
                 if (bid != 0) row_touch_ids_.push_back(bid);

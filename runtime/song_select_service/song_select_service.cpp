@@ -10,6 +10,10 @@
 #include "cocos312/game_string.hpp"
 #include "game/targets.hpp"
 #include "game/views.hpp"
+#include "gameplay_service/gameplay_events.hpp"
+#include "gameplay_service/gameplay_port.hpp"
+#include "hook_service/hook_arbitration_port.hpp"
+#include "ui_service/ui_bridge_port.hpp"
 
 namespace ark::runtime {
 

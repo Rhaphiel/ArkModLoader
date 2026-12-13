@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -491,10 +492,9 @@ void test_single_mod_hot_reload_and_vm_memory_guard() {
     fs::remove_all(tmp, ec);
 }
 
-void test_manifest_v2_and_permission_consent() {
+void test_semver_range_and_manifest_v2_v3_parsing() {
     using namespace ark::core;
     using namespace ark::runtime;
-    namespace fs = std::filesystem;
 
     // 1. SemVerRange parsing & matching semantics
     {
@@ -611,8 +611,14 @@ void test_manifest_v2_and_permission_consent() {
         auto plan_fail = ModResolver::resolve({good_v2->manifest}, {0, 6, 0});
         ARK_CHECK(!plan_fail.ok());
     }
+}
 
-    // 3. End-to-end HotReloadManager + LuaScriptHost + NetService consent & escalation workflow
+void test_permission_consent_escalation_and_persistence() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+
+    // End-to-end HotReloadManager + LuaScriptHost + NetService consent & escalation workflow
     const fs::path tmp = fs::temp_directory_path() / "ark_m79_manifest_v2_test";
     std::error_code ec;
     fs::remove_all(tmp, ec);
@@ -1078,10 +1084,8 @@ void test_mod_storage_private_file_commit() {
     fs::remove_all(root, ec);
 }
 
-void test_per_mod_resource_accounting_and_crash_attribution() {
+void test_crash_breadcrumb_nesting_sanitization_and_slot_reclamation() {
     using namespace ark::core;
-    using namespace ark::runtime;
-    namespace fs = std::filesystem;
 
     // 1. Async-signal-safe CrashBreadcrumb stack, nesting, sanitization, overflow & thread isolation
     CrashBreadcrumb::reset_for_testing();
@@ -1212,7 +1216,17 @@ void test_per_mod_resource_accounting_and_crash_attribution() {
         ARK_CHECK(exact_ok.load() == static_cast<int>(CrashBreadcrumb::kMaxThreads));
     }
 
-    // 2. CrashGuard targeted single-mod quarantine via ARKCRASH1 (without needlessly triggering Safe Mode)
+    CrashBreadcrumb::reset_for_testing();
+}
+
+void test_crash_guard_targeted_quarantine_and_safe_mode_escalation() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+
+    CrashBreadcrumb::reset_for_testing();
+
+    // CrashGuard targeted single-mod quarantine via ARKCRASH1 (without needlessly triggering Safe Mode)
     const fs::path tmp = fs::temp_directory_path() / "ark_test_m8_9_attribution";
     std::error_code ec;
     fs::remove_all(tmp, ec);
@@ -1291,10 +1305,25 @@ void test_per_mod_resource_accounting_and_crash_attribution() {
         cg.mark_boot_stable();
     }
 
-    // 3. LuaScriptHost per-mod resource accounting (timing, alloc delta, nested callbacks, errors & Lua API)
+    CrashBreadcrumb::reset_for_testing();
+    fs::remove_all(tmp, ec);
+}
+
+void test_lua_per_mod_resource_accounting_and_manager_metrics() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+
+    const fs::path tmp = fs::temp_directory_path() / "ark_test_lua_mod_metrics";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp, ec);
+
+    // LuaScriptHost per-mod resource accounting (timing, alloc delta, nested callbacks, errors & Lua API)
     {
         CrashGuard cg(tmp.generic_string());
         (void)cg.begin_boot();
+        ARK_CHECK(cg.record_mod_error("mod.quarantined_demo", "fatal load fault", true));
         ModBus bus;
         ScriptHostConfig cfg;
         cfg.mod_bus = &bus;
@@ -1381,7 +1410,7 @@ void test_per_mod_resource_accounting_and_crash_attribution() {
                 local h = ark.manager.mod_metrics("mod.heavy")
                 assert(h ~= nil and h.frame_callback_count == 5 and h.total_alloc_bytes > 0)
                 local cs = ark.manager.crash_status()
-                assert(type(cs) == "table" and cs.safe_mode == false and cs.quarantined_count >= 3)
+                assert(type(cs) == "table" and cs.safe_mode == false and cs.quarantined_count == 1)
                 assert(ark.manager.reset_mod_metrics("mod.faulty") == true)
                 assert(ark.manager.mod_metrics("mod.faulty") == nil)
             )lua",
@@ -1768,7 +1797,7 @@ void test_lua_vm_budget_and_retirement() {
     ARK_CHECK(host.execute_script("ark.mod_manager", 0, "system_value = 41", &error));
     ARK_CHECK(host.execute_script("a", 0, "value = 3", &error));
     ARK_CHECK(host.execute_script("b", 0, "value = 9", &error));
-    std::weak_ptr<bool> user_token;
+    std::weak_ptr<runtime::LuaVmToken> user_token;
     {
         std::lock_guard lock(host.vm_mutex());
         runtime::LuaScriptHost::ScopedVm a(host, "a");
@@ -1972,6 +2001,48 @@ ARK_REGISTER_TEST(mod_isolation, test_reload_distinguishes_invalid_dependent_fro
 ARK_REGISTER_TEST(mod_isolation, test_reload_preserves_live_state_on_conflict_or_invalid_manifest);
 ARK_REGISTER_TEST(mod_isolation, test_reload_uses_live_versions_and_quarantines_dependents);
 ARK_REGISTER_TEST(mod_isolation, test_reload_applies_removed_dependency_settings_and_reports_failure);
+void test_lua_callback_release_and_result_recovery() {
+    using namespace runtime::lua_bind;
+    runtime::LuaScriptHost host;
+    std::string error;
+    ARK_CHECK(host.execute_script("demo", 0, "ready = true", &error));
+    std::shared_ptr<LuaRefGuard> callback;
+    {
+        std::lock_guard lock(host.vm_mutex());
+        runtime::LuaScriptHost::ScopedVm selected(host, "demo");
+        auto* L = selected.state();
+        ARK_CHECK(L && luaL_loadstring(L, "return 42") == LUA_OK);
+        callback = retain_lua_ref(L, &host, -1);
+        lua_pop(L, 1);
+    }
+    auto invoke = [&](auto read) {
+        invoke_lua_callback_ret(&host, callback, "demo", "result conversion", 0, 1,
+                                [](lua_State*) {}, read, false);
+    };
+    invoke([](lua_State* L) { luaL_checktype(L, -1, LUA_TTABLE); });
+    int value = 0;
+    invoke([&](lua_State* L) { value = static_cast<int>(luaL_checkinteger(L, -1)); });
+    ARK_CHECK(value == 42);
+
+    const int ref = callback->ref;
+    std::future<void> release;
+    {
+        std::lock_guard lock(host.vm_mutex());
+        release = std::async(std::launch::async, [guard = std::move(callback)]() mutable { guard.reset(); });
+        ARK_CHECK(release.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    }
+    release.get();
+    std::lock_guard lock(host.vm_mutex());
+    runtime::LuaScriptHost::ScopedVm selected(host, "demo");
+    auto* L = selected.state();
+    ARK_CHECK(lua_gettop(L) == 0);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+    ARK_CHECK(!lua_isfunction(L, -1));
+    lua_pop(L, 1);
+}
+
+ARK_REGISTER_TEST(mod_isolation, test_lua_callback_release_and_result_recovery);
+
 void test_lua_callback_recovers_after_allocation_failure() {
     using runtime::lua_bind::protected_invoke;
     struct Allocator {
@@ -2001,11 +2072,14 @@ ARK_REGISTER_TEST(mod_isolation, test_lua_callback_recovers_after_allocation_fai
 ARK_REGISTER_TEST(mod_isolation, test_lua_vm_budget_and_retirement);
 ARK_REGISTER_TEST(mod_isolation, test_lua_per_mod_env_readonly_ark_and_upvalue_identity);
 ARK_REGISTER_TEST(mod_isolation, test_single_mod_hot_reload_and_vm_memory_guard);
-ARK_REGISTER_TEST(mod_isolation, test_manifest_v2_and_permission_consent);
+ARK_REGISTER_TEST(mod_isolation, test_semver_range_and_manifest_v2_v3_parsing);
+ARK_REGISTER_TEST(mod_isolation, test_permission_consent_escalation_and_persistence);
 ARK_REGISTER_TEST(mod_isolation, test_unified_versioned_atomic_persistence);
 ARK_REGISTER_TEST(mod_isolation, test_mod_storage_preserves_unreadable_documents);
 ARK_REGISTER_TEST(mod_isolation, test_mod_storage_private_file_commit);
-ARK_REGISTER_TEST(mod_isolation, test_per_mod_resource_accounting_and_crash_attribution);
+ARK_REGISTER_TEST(mod_isolation, test_crash_breadcrumb_nesting_sanitization_and_slot_reclamation);
+ARK_REGISTER_TEST(mod_isolation, test_crash_guard_targeted_quarantine_and_safe_mode_escalation);
+ARK_REGISTER_TEST(mod_isolation, test_lua_per_mod_resource_accounting_and_manager_metrics);
 ARK_REGISTER_TEST(mod_isolation, test_lua_script_host_component_decomposition);
 ARK_REGISTER_TEST(mod_isolation, test_fine_grained_sandbox_policy_and_server_detection);
 

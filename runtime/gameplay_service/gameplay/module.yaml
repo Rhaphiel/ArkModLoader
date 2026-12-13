@@ -18,14 +18,14 @@ sources:
   - runtime/gameplay_service/gameplay_c_abi_bridge.cpp
   - runtime/gameplay_service/gameplay_module.cpp
 public_depends:
-  - audio
   - catalog
-  - isolation
   - note_pipeline
   - telemetry
   - ui_bridge
-  - vfs
 depends:
+  - audio
+  - isolation
+  - vfs
   - chart_pipeline
   - registry
   - scene_lifecycle
@@ -35,6 +35,8 @@ public_links:
   - ark_arcaea_bindings
 provides_ports:
   - IGameplayPort
+  - ILiveChartPort
+  - IGameplaySandboxPort
 requires_ports:
   - ISandboxIsolationPort
   - ISceneDelegateRegistryPort

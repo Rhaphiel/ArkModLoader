@@ -166,6 +166,17 @@ lua:
           auto_gate: false
           c_equiv: ArkI18nThemeAPI.set_translation
         - name: load_table
+          bind:
+            service: I18nThemeService
+            function: load_i18n_table_lua
+            args:
+              - [owner]
+              - [cstr, 2, "*"]
+              - [i32, 3, 0]
+              - [lua_state]
+            read_order: [2, 3, 1, 4]
+            before_service: 2
+            result: integer
           c_fn: lua_i18n_load_table
           capability: ARK_CAP_NONE
           tier: standard

@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <sstream>
 #include <unordered_set>
+#include <utility>
 
 #include "ark/core/crash_breadcrumb.hpp"
 #include "ark/core/crypto.hpp"
@@ -166,9 +167,38 @@ HotReloadManager::HotReloadManager(HotReloadConfig config)
         std::lock_guard lock(mutex_);
         load_toggle_overrides_locked();
     }
-    recover_interrupted_installs();
+    (void)recover_interrupted_installs_gated();
 }
 
+const char* HotReloadManager::busy_message(LifecycleOp op) noexcept {
+    switch (op) {
+        case LifecycleOp::Reload: return "A mod reload is already in progress";
+        case LifecycleOp::Install: return "Another mod installation is already in progress";
+        case LifecycleOp::Delete: return "A mod deletion is already in progress";
+        case LifecycleOp::Restore: return "A backup restore is already in progress";
+        case LifecycleOp::Export: return "A backup export is already in progress";
+        case LifecycleOp::Toggle: return "A mod state update is already in progress";
+        case LifecycleOp::Quarantine: return "A mod quarantine is already in progress";
+        default: return "Another mod operation is already in progress";
+    }
+}
+
+HotReloadManager::LifecycleGate::LifecycleGate(const HotReloadManager& owner, LifecycleOp op,
+                                               std::string* busy_error) {
+    std::lock_guard lock(owner.mutex_);
+    if (owner.active_op_ != LifecycleOp::None) {
+        if (busy_error) *busy_error = busy_message(owner.active_op_);
+        return;
+    }
+    owner.active_op_ = op;
+    owner_ = &owner;
+}
+
+HotReloadManager::LifecycleGate::~LifecycleGate() {
+    if (!owner_) return;
+    std::lock_guard lock(owner_->mutex_);
+    owner_->active_op_ = LifecycleOp::None;
+}
 
 void HotReloadManager::set_sandbox_changed_callback(SandboxChangedCallback cb) {
     std::optional<ArkSandboxMode> current;
@@ -236,10 +266,16 @@ ReloadSummary HotReloadManager::load_initial_mods() {
                            "Startup escape hatch requested disabling recent mod, but none disabled: " + err);
         }
     }
+    std::string busy_err;
+    LifecycleGate gate(*this, LifecycleOp::Reload, &busy_err);
+    if (!gate) {
+        if (b_.logger) b_.logger->log(ARK_LOG_WARN, "HotReload", "Skipped load_initial_mods: " + busy_err);
+        return {.safe_mode = in_safe_mode(), .effective_sandbox = effective_sandbox_mode(), .busy = true};
+    }
     return reload_internal(true, true);
 }
 
-ReloadSummary HotReloadManager::reload_all_mods() {
+ReloadSummary HotReloadManager::reload_after_mutation() {
     if (restore_recovery_pending_) return {.requires_restart = true};
     // Re-entrancy safe: keeps protected system mods (like ark.mod_manager) live!
     bool need_sys = false;
@@ -250,8 +286,19 @@ ReloadSummary HotReloadManager::reload_all_mods() {
     return reload_internal(need_sys);
 }
 
+ReloadSummary HotReloadManager::reload_all_mods() {
+    if (restore_recovery_pending_) return {.requires_restart = true};
+    std::string busy_err;
+    LifecycleGate gate(*this, LifecycleOp::Reload, &busy_err);
+    if (!gate) {
+        if (b_.logger) b_.logger->log(ARK_LOG_WARN, "HotReload", "Skipped reload_all_mods: " + busy_err);
+        return {.safe_mode = in_safe_mode(), .effective_sandbox = effective_sandbox_mode(), .busy = true};
+    }
+    return reload_after_mutation();
+}
+
 ReloadSummary HotReloadManager::reload_internal(bool include_protected_system_mods, bool native_startup) {
-    recover_interrupted_installs();
+    (void)recover_interrupted_installs_gated();
     ReloadSummary summary{};
     std::vector<std::string> prev_user_mounted;
     std::vector<std::string> prev_sys_mounted;
@@ -770,6 +817,12 @@ ReloadSummary HotReloadManager::reload_internal(bool include_protected_system_mo
 
 
 SingleReloadResult HotReloadManager::reload_mod(std::string_view mod_id) {
+    SingleReloadResult busy{};
+    LifecycleGate gate(*this, LifecycleOp::Reload, &busy.error);
+    if (!gate) {
+        busy.effective_sandbox = effective_sandbox_mode();
+        return busy;
+    }
     return reload_mod_impl(mod_id, nullptr);
 }
 
@@ -1072,8 +1125,8 @@ SingleReloadResult HotReloadManager::reload_mod_impl(std::string_view mod_id,
     return result;
 }
 
-bool HotReloadManager::apply_saved_change(const std::string& id, bool enabling, std::string* error) {
-    const auto result = reload_mod(id);
+bool HotReloadManager::apply_saved_change_gated(const std::string& id, bool enabling, std::string* error) {
+    const auto result = reload_mod_impl(id, nullptr);
     const bool activated = std::ranges::find(result.reloaded_ids, id) != result.reloaded_ids.end();
     if (result.ok && (!enabling || activated)) return true;
     if (error) {
@@ -1084,11 +1137,12 @@ bool HotReloadManager::apply_saved_change(const std::string& id, bool enabling, 
 }
 
 bool HotReloadManager::set_mod_enabled(std::string_view mod_id, bool enabled, std::string* out_error) {
+    LifecycleGate gate(*this, LifecycleOp::Toggle, out_error);
+    if (!gate) return false;
     const std::string id(mod_id);
     bool is_native = false;
+    if (pending_committed_install_) (void)recover_interrupted_installs_gated();
     {
-        std::lock_guard install_lock(install_mutex_);
-        if (pending_committed_install_) (void)recover_interrupted_installs_locked();
         std::lock_guard lock(mutex_);
         const auto mod = std::find_if(mods_.begin(), mods_.end(),
                                       [&](const auto& m) { return m.id == id; });
@@ -1118,7 +1172,7 @@ bool HotReloadManager::set_mod_enabled(std::string_view mod_id, bool enabled, st
     }
     if (enabled && b_.crash_guard) (void)b_.crash_guard->clear_quarantine(id);
     if (!is_native) {
-        return apply_saved_change(id, enabled, out_error);
+        return apply_saved_change_gated(id, enabled, out_error);
     } else if (!enabled && b_.vfs) {
         b_.vfs->unmount_mod(id);
     }
@@ -1128,6 +1182,12 @@ bool HotReloadManager::set_mod_enabled(std::string_view mod_id, bool enabled, st
 
 bool HotReloadManager::rollback_and_quarantine(std::string_view mod_id, std::string_view reason) {
     if (mod_id.empty()) return false;
+    std::string busy_err;
+    LifecycleGate gate(*this, LifecycleOp::Quarantine, &busy_err);
+    if (!gate) {
+        if (b_.logger) b_.logger->log(ARK_LOG_WARN, "HotReload", "Skipped rollback_and_quarantine: " + busy_err);
+        return false;
+    }
     bool had_active_native = false;
     RunningMods running;
     {
@@ -1203,11 +1263,17 @@ bool HotReloadManager::rollback_and_quarantine(std::string_view mod_id, std::str
 
 
 ReloadSummary HotReloadManager::reset_safe_mode_and_reload() {
+    std::string busy_err;
+    LifecycleGate gate(*this, LifecycleOp::Reload, &busy_err);
+    if (!gate) {
+        if (b_.logger) b_.logger->log(ARK_LOG_WARN, "HotReload", "Skipped reset_safe_mode_and_reload: " + busy_err);
+        return {.safe_mode = in_safe_mode(), .effective_sandbox = effective_sandbox_mode(), .busy = true};
+    }
     const bool was_safe_mode = b_.crash_guard && b_.crash_guard->in_safe_mode();
     if (b_.crash_guard) {
         b_.crash_guard->exit_safe_mode();
     }
-    ReloadSummary summary = reload_all_mods();
+    ReloadSummary summary = reload_after_mutation();
     if (was_safe_mode) {
         summary.safe_mode = true;
         summary.requires_restart = true;
@@ -1257,6 +1323,8 @@ std::string HotReloadManager::effective_base_files_dir() const {
 }
 
 bool HotReloadManager::disable_most_recent_mod(std::string* out_disabled_id, std::string* out_error) {
+    LifecycleGate gate(*this, LifecycleOp::Toggle, out_error);
+    if (!gate) return false;
     struct Candidate {
         std::string id;
         fs::file_time_type mtime = fs::file_time_type::min();
@@ -1313,7 +1381,6 @@ bool HotReloadManager::disable_most_recent_mod(std::string* out_disabled_id, std
     const Candidate winner = candidates.front();
 
     {
-        std::lock_guard install_lock(install_mutex_);
         std::lock_guard lock(mutex_);
         const auto before = toggle_overrides_.find(winner.id);
         const auto previous = before == toggle_overrides_.end()

@@ -55,20 +55,9 @@ struct ScriptHostConfig {
     std::string loader_version;
 };
 
-/**
- * Sandboxed Lua 5.4.7 Script Runtime Coordinator (ADR-001 single VM, decomposed).
- *
- * Composes seven cohesive single-responsibility components with zero `friend`
- * declarations, zero domain-service headers/forward-declarations, and zero exposed
- * mutable internal containers:
- *  - `LuaVmCore`: `lua_State*`, bounded OOM allocator, watchdog, VM mutex, resource metrics.
- *  - `LuaSandboxEnv`: per-mod `_ENV`, lazy read-only `ark` proxy, capability/stability gates.
- *  - `LuaEventDispatcher`: IDL descriptor-driven COW event channels & domain-free payload pushers.
- *  - `LuaSceneRegistry`: primary scene stack & custom scenes.
- *  - `LuaModInteropRegistry`: per-mod `ark.dispatch` endpoint ownership.
- *  - `LuaDebugSession`: sandboxed REPL & DAP breakpoints/step/stack inspection.
- *  - `NativeLuaBridgeAdapter`: C-ABI v2.0 (`ark:lua_bridge`) native extension Lua bridge.
- */
+// The built-in manager owns the system VM. Each user mod has a separate
+// registry and heap, with an aggregate user memory budget (ADR-001).
+// Hold vm_mutex() while selecting a VM and accessing its Lua state.
 class LuaScriptHost : public IScriptEngine,
                       public IScriptDebugPort,
                       public ILuaBindingRegistrar,
@@ -155,12 +144,14 @@ public:
     class ScopedVm {
     public:
         ScopedVm(LuaScriptHost& host, std::string_view mod_id, bool create = false);
-        ScopedVm(LuaScriptHost& host, const std::shared_ptr<bool>& token);
+        ScopedVm(LuaScriptHost& host, const std::shared_ptr<LuaVmToken>& token);
         ~ScopedVm();
         ScopedVm(const ScopedVm&) = delete;
         ScopedVm& operator=(const ScopedVm&) = delete;
         [[nodiscard]] lua_State* state() const noexcept { return current_ ? current_->state() : nullptr; }
     private:
+        ScopedVm(LuaScriptHost& host, std::shared_ptr<LuaVmCore> vm);
+
         LuaScriptHost& host_;
         LuaVmCore* previous_;
         std::shared_ptr<LuaVmCore> current_;
@@ -244,7 +235,6 @@ public:
     [[nodiscard]] bool allows_experimental_apis(std::string_view mod_id) const;
     void warn_deprecated_api_once(std::string_view mod_id, std::string_view full_api_name);
     [[nodiscard]] size_t deprecated_warning_count() const;
-    void release_registry_ref(const std::shared_ptr<bool>& token, int ref);
     void set_mod_error_callback(ModErrorCallback cb);
 
     [[nodiscard]] size_t vm_peak_memory_bytes() const override;
@@ -301,7 +291,7 @@ public:
     [[nodiscard]] core::ILogger* logger() const noexcept { return config_.logger; }
     [[nodiscard]] std::recursive_mutex& vm_mutex() const noexcept { return vm_mutex_; }
     [[nodiscard]] lua_State* vm_state() const noexcept { return vm().state(); }
-    [[nodiscard]] const std::shared_ptr<bool>& vm_token() const noexcept { return vm().token(); }
+    [[nodiscard]] const std::shared_ptr<LuaVmToken>& vm_token() const noexcept { return vm().token(); }
     void for_each_vm_state_locked(const std::function<void(lua_State*)>& visit);
     [[nodiscard]] ModErrorCallback error_callback() const;
 
@@ -328,7 +318,7 @@ public:
 private:
     bool init_vm_locked(LuaVmCore& vm);
     std::shared_ptr<LuaVmCore> find_vm_locked(std::string_view mod_id, bool create);
-    std::shared_ptr<LuaVmCore> find_vm_locked(const std::shared_ptr<bool>& token);
+    std::shared_ptr<LuaVmCore> find_vm_locked(const std::shared_ptr<LuaVmToken>& token);
 
     ScriptHostConfig config_;
     ServiceLocator owned_services_;

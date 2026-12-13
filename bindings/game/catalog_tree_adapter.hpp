@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -67,6 +68,11 @@ public:
     using AllocFn = void* (*)(size_t);
     using PairInsertFn = void* (*)(void* tree, const void* key_pair, const void* val_pair);
     using RbTreeBalanceFn = void (*)(void* root, void* node);
+
+    // Move an existing pack relative to its neighbors, then restore 1-based ordinals.
+    static size_t position_pack(std::span<void*> order, size_t index,
+                                std::string_view after, std::string_view before,
+                                const ResolvedBindings& bindings);
 
     static bool read_host_string(const void* raw, std::string* out);
     static bool safe_vector_size(const HostPointerVector& vec, size_t max_elems, size_t* out_count) noexcept;

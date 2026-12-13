@@ -295,12 +295,7 @@ local function open_native_panel()
     end
 
     local ox, oy, vw, vh = 0, 0, 1280, 720
-    if ok_lp and layout_presets.safe_rect and ark.ui.get_visible_rect then
-        local sr = layout_presets.safe_rect(0)
-        if sr.width > 0 and sr.height > 0 then
-            ox, oy, vw, vh = sr.x, sr.y, sr.width, sr.height
-        end
-    elseif ark.ui.get_visible_rect then
+    if ark.ui.get_visible_rect then
         local rx, ry, rw, rh = ark.ui.get_visible_rect()
         if rw and rh and rw > 0 and rh > 0 then
             ox, oy, vw, vh = rx, ry, rw, rh
@@ -312,9 +307,7 @@ local function open_native_panel()
         end
     end
 
-    -- Full-screen dark translucent backdrop drawn directly at scene origin (0,0)
-    -- covering the entire visible viewport -> centered on ANY aspect ratio (16:9, 16:10, 20:9)
-    -- and translucent enough to live-preview the 3D chart behind the controls!
+    -- Cover the full viewport, including the area behind the display cutout.
     local panel = ark.ui.create_draw_node(root, 900)
     if not panel or panel == 0 then
         if hidden_pause_node ~= 0 then
@@ -333,7 +326,13 @@ local function open_native_panel()
         })
     end
 
-    -- Centered 1280x720 design frame matching legacy practice_layer.cpp geometry
+    -- Only interactive content needs to stay inside the safe area.
+    if ok_lp and layout_presets.safe_rect and ark.ui.get_visible_rect then
+        local sr = layout_presets.safe_rect(0)
+        if sr.width > 0 and sr.height > 0 then
+            ox, oy, vw, vh = sr.x, sr.y, sr.width, sr.height
+        end
+    end
     local fx = ox + (vw - 1280) * 0.5
     local fy = oy + (vh - 720) * 0.5
 

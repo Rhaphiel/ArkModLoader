@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -199,13 +200,15 @@ public:
     [[nodiscard]] std::vector<std::string> list_live_custom_pack_ids() const;
 
     /* Internal native hook entry points (dispatched from static thunks) */
-    bool handle_get_string_override(std::string_view path, std::string* out_text) const;
     bool handle_aff_path(void* song, uint32_t rating_class, std::string* out_path) const;
     bool handle_pack_image_path(void* pack, std::string* out_path) const;
     [[nodiscard]] bool is_registered_custom_pack(std::string_view pack_id) const;
     [[nodiscard]] bool native_pack_cover_available() const noexcept;
     [[nodiscard]] bool native_pack_click_fallback_available() const noexcept;
-    void set_pack_cover_invalidator(std::function<void()> fn) { invalidate_pack_cover_cache_ = std::move(fn); }
+    void set_pack_cover_invalidator(std::function<void()> fn) {
+        std::lock_guard lock(listeners_mutex_);
+        invalidate_pack_cover_cache_ = std::move(fn);
+    }
     bool handle_jacket_path(void* song, uint32_t rating_class, bool small_img, std::string* out_path) const;
     bool handle_audio_path(void* song, uint32_t rating_class, bool preview, std::string* out_path) const;
     bool handle_difficulty(void* song, uint32_t rating_class, void** out_diff) const;
@@ -291,7 +294,11 @@ private:
                                  uint32_t group, uint32_t sort, void* tags, int32_t special,
                                  void* pack, void* query, bool flag, int32_t order);
 
+    std::unique_ptr<TempCatalogue> parse_native_pack(const LivePackSpec& spec, void*& pack, std::string* out_error);
+    std::unordered_set<const void*> forget_pack_locked(const std::string& id);
+    bool unregister_mod_gl(std::string_view mod_id, std::string* out_error);
     bool hot_register_pack_gl(const LivePackSpec& spec, std::string* out_error);
+    bool commit_pack_gl(const LivePackSpec& spec, const LivePackUpdateSpec* patch, std::string* out_error);
     bool hot_unregister_pack_gl(std::string_view owner_mod_id,
                                 std::string_view pack_id,
                                 bool cascade_songs,
@@ -311,10 +318,11 @@ private:
     BatchCatalogResult hot_unregister_songs_gl(const std::vector<std::string>& song_ids);
     bool refresh_song_list_gl();
 
-    void mount_song_vfs_locked(const LiveSongSpec& spec);
-    void unmount_song_vfs_locked(std::string_view song_id);
-    void mount_pack_cover_vfs_locked(std::string_view pack_id, std::string_view cover_path);
-    void unmount_pack_cover_vfs_locked(std::string_view pack_id);
+    void mount_song_vfs(const LiveSongSpec& spec);
+    void unmount_song_vfs(std::string_view song_id);
+    void mount_pack_cover_vfs(std::string_view pack_id, std::string_view cover_path);
+    void unmount_pack_cover_vfs(std::string_view pack_id);
+    void notify_pack_cover_changed() const;
     std::set<std::string> fetch_official_song_ids() const;
     bool is_official_song_id(std::string_view song_id) const;
     [[nodiscard]] bool is_reserved_official_pack_id(std::string_view pack_id) const;

@@ -373,13 +373,16 @@ ARK_STATIC_ASSERT(sizeof(ArkLiveArtAPI) == 96, "ArkLiveArtAPI v1.1 size lock");
 ARK_STATIC_ASSERT(offsetof(ArkLiveArtAPI, unregister_mod) == 56, "ArkLiveArtAPI v1.0 tail offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkLiveArtAPI, trigger_motion) == 88, "ArkLiveArtAPI v1.1 tail offset lock");
 
-ARK_STATIC_ASSERT(sizeof(ArkRuntimeServicesAPI) == 464, "ArkRuntimeServicesAPI v1.7 size lock");
+ARK_STATIC_ASSERT(sizeof(ArkRuntimeServicesAPI) == 488, "ArkRuntimeServicesAPI v1.8 size lock");
 ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, audio_set_bgm_source_override) == 384, "ArkRuntimeServicesAPI v1.4 tail offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, manager_get_crash_status) == 392, "ArkRuntimeServicesAPI v1.5 manager_get_crash_status offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, manager_reload_all) == 416, "ArkRuntimeServicesAPI v1.5 tail offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, settings_ui_refresh) == 424, "ArkRuntimeServicesAPI v1.6 settings_ui_refresh offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, settings_ui_close) == 440, "ArkRuntimeServicesAPI v1.6 tail offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, pause_remove_timeline_button) == 456, "ArkRuntimeServicesAPI v1.7 tail offset lock");
+ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, settings_mod_get_option) == 464, "ArkRuntimeServicesAPI v1.8 settings_mod_get_option offset lock");
+ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, settings_mod_get_float) == 472, "ArkRuntimeServicesAPI v1.8 settings_mod_get_float offset lock");
+ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, settings_mod_set_option) == 480, "ArkRuntimeServicesAPI v1.8 tail offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, destroy_game_std_string) == 200, "ArkRuntimeServicesAPI v1.0 tail offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, registry_has_capability) == 208, "ArkRuntimeServicesAPI v1.1 registry_has_capability offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkRuntimeServicesAPI, registry_list_capabilities) == 232, "ArkRuntimeServicesAPI v1.1 tail offset lock");

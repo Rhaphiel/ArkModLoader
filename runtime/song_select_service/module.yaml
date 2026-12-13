@@ -14,13 +14,13 @@ sources:
   - runtime/song_select_service/song_select_module.cpp
 public_depends:
   - catalog
+  - storage
+depends:
   - gameplay
   - registry
-  - storage
-  - ui_bridge
-depends:
   - scene_lifecycle
   - telemetry
+  - ui_bridge
 extra_links:
   - ark_arcaea_bindings
 provides_ports:

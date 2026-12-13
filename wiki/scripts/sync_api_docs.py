@@ -219,7 +219,7 @@ C_ABI_PAGE_GROUPS: List[Dict[str, Any]] = [
     {
         "file": "c-abi-host.md",
         "title": "C-ABI v2.2：宿主内核接口表 (12 表)",
-        "intro": "ArkModLoader 核心层导出的 12 张接口表：包含 18 个引导方法的 `ArkHostAPI`，以及通过 ModBus 按需获取的 Shadow VTable（v1.1 含 `canonical_vtable_of`）、同步 Dispatch、Event v2、VFS、生命周期、原生挂钩、绑定档案、只读绑定与桥接元数据、原生-Lua 桥接、宿主统一 JSON 解析器（`ark:json`）与字符串能力表。",
+        "intro": "ArkModLoader 核心层导出的 12 张接口表：包含 18 个引导方法的 `ArkHostAPI`，以及通过 ModBus 按需获取的 Shadow VTable（v1.2，含 `canonical_vtable_of` 与类型化 Around 回调）、同步 Dispatch、Event v2、VFS、生命周期（v1.1 含场景初始化事件）、原生挂钩、绑定档案、只读绑定与桥接元数据、原生-Lua 桥接、宿主统一 JSON 解析器（`ark:json`）与字符串能力表。",
         "domains": [
             "core",
             "host_vfs",

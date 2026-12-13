@@ -31,21 +31,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-class RuntimeTestStorage final : public core::IStorageProvider {
-public:
-    explicit RuntimeTestStorage(fs::path root) : root_(std::move(root)) {}
-    std::string mods_root_dir() const override { return (root_ / "mods").generic_string(); }
-    std::string cache_dir() const override { return (root_ / "cache").generic_string(); }
-    std::string logs_dir() const override { return (root_ / "logs").generic_string(); }
-    bool file_exists(std::string_view path) const override {
-        std::error_code ec;
-        return fs::is_regular_file(fs::path(path), ec);
-    }
-
-private:
-    fs::path root_;
-};
-
 void check_configuration(const fs::path& root, bool enable_first_party) {
     using namespace runtime;
     const bool presentation = enable_first_party && ARK_EXT_PRESENTATION;
@@ -65,7 +50,7 @@ void check_configuration(const fs::path& root, bool enable_first_party) {
     config.auto_provision_builtin_manager = false;
     config.image = std::make_unique<DummyBinaryImage>();
     config.hook_backend = std::make_unique<NullHookBackend>();
-    config.storage = std::make_unique<RuntimeTestStorage>(root);
+    config.storage = std::make_unique<TempDirectoryStorage>(root);
 
     RuntimeHost host;
     const auto summary = host.start(std::move(config));
@@ -295,7 +280,7 @@ void test_module_manifest_single_source_invariants() {
     config.auto_provision_builtin_manager = false;
     config.image = std::make_unique<DummyBinaryImage>();
     config.hook_backend = std::make_unique<NullHookBackend>();
-    config.storage = std::make_unique<RuntimeTestStorage>(root);
+    config.storage = std::make_unique<TempDirectoryStorage>(root);
 
     RuntimeHost host;
     const auto summary = host.start(std::move(config));
@@ -467,7 +452,7 @@ void test_extension_manifest_v3_and_unified_topo_loader() {
         cfg.auto_provision_builtin_manager = false;
         cfg.image = std::make_unique<DummyBinaryImage>();
         cfg.hook_backend = std::make_unique<NullHookBackend>();
-        cfg.storage = std::make_unique<RuntimeTestStorage>(sub);
+        cfg.storage = std::make_unique<TempDirectoryStorage>(sub);
 
         RuntimeHost host;
         const auto summary = host.start(std::move(cfg));
@@ -552,21 +537,6 @@ void test_extension_manifest_v3_and_unified_topo_loader() {
             })";
         }
 
-        class FixedBuildImage final : public core::IBinaryImage {
-        public:
-            explicit FixedBuildImage(std::string bid) : bid_(std::move(bid)) {}
-            std::string image_name() const override { return "libcocos2dcpp.so"; }
-            std::string build_id() const override { return bid_; }
-            uintptr_t base_address() const override { return 0x100000; }
-            std::optional<core::SectionView> text_section() const override { return std::nullopt; }
-            std::optional<core::SectionView> rodata_section() const override { return std::nullopt; }
-            std::optional<core::SectionView> relro_section() const override { return std::nullopt; }
-            void* find_exported_symbol(std::string_view) const override { return nullptr; }
-            std::optional<uintptr_t> read_relro_pointer(uintptr_t) const override { return std::nullopt; }
-        private:
-            std::string bid_;
-        };
-
         RuntimeHostConfig cfg;
         cfg.platform = "android-arm64";
         cfg.arch = "arm64-v8a";
@@ -574,9 +544,9 @@ void test_extension_manifest_v3_and_unified_topo_loader() {
         cfg.profiles_dir = prof_dir.generic_string();
         cfg.auto_provision_builtin_manager = false;
         cfg.enforce_binding_coverage = true;
-        cfg.image = std::make_unique<FixedBuildImage>(partial.build_id);
+        cfg.image = std::make_unique<DummyBinaryImage>(partial.build_id, "libcocos2dcpp.so", 0x100000);
         cfg.hook_backend = std::make_unique<NullHookBackend>();
-        cfg.storage = std::make_unique<RuntimeTestStorage>(sub);
+        cfg.storage = std::make_unique<TempDirectoryStorage>(sub);
 
         RuntimeHost host;
         const auto summary = host.start(std::move(cfg));
@@ -720,7 +690,7 @@ void test_native_extension_pre_init_abi_rejection() {
     cfg.auto_provision_builtin_manager = false;
     cfg.image = std::make_unique<DummyBinaryImage>();
     cfg.hook_backend = std::make_unique<NullHookBackend>();
-    cfg.storage = std::make_unique<RuntimeTestStorage>(root);
+    cfg.storage = std::make_unique<TempDirectoryStorage>(root);
 
     RuntimeHost host;
     const auto summary = host.start(std::move(cfg));

@@ -11,6 +11,8 @@ includes:
   - runtime/net_service/include
 sources:
   - runtime/net_service/net_service.cpp
+  - runtime/net_service/net_routing_policy.cpp
+  - runtime/net_service/net_http_execution.cpp
   - runtime/net_service/net_module.cpp
 depends:
   - isolation

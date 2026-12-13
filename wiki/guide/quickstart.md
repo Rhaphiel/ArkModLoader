@@ -141,7 +141,7 @@ python tools/patcher/ark_patcher.py patch `
 
 > 关于两个可选网络层扩展（`ark.diagnostics` / `ark.updater`）的裁剪规则、客户端服务器设置及自建更新源/崩溃接收服务器教程，请参阅 [网络扩展：社区更新与崩溃诊断（含服务器搭建）](/guide/ops-extensions-and-server)。
 
-启动测试包后，可通过 logcat 查看加载器数据目录（`dir=`）与当前版本（`2.9.0-beta`）：
+启动测试包后，可通过 logcat 查看加载器数据目录（`dir=`）与当前版本（`3.0.0-beta`）：
 
 ```bash
 adb logcat -s "ArkModLoader/Bootstrap:I"
@@ -214,14 +214,16 @@ foreach ($ext in @("live_art","world","partners","story","modes","replay","diagn
 python tools/patcher/ark_patcher.py inspect-ipa <Arcaea-7.3.1-Original.ipa>
 ```
 
-2. **执行注入打包**：自动完成 `LC_LOAD_DYLIB @rpath/libarkloader.dylib` 注入、按 `LC_UUID` 自动匹配内嵌 Profile（或配合 `--auto-adapt` 自动重定位）注入 **AOT 静态桥接段**（`__ARK_TEXT` RX + `__ARK_DATA` RW，7.3.1 预埋 68 个内联桩 + 4 个门控桩 + 3 个动态立即数桩；可用 `--profile <path>` 显式指定或 `--no-static-bridge` 切回纯 VTable 模式）、**默认将 `Info.plist` 中的 `CFBundleIdentifier` 重命名为 `gem.arc.aml`**（国服为 `gem.arc.aml.cn`，以免覆盖官方原包，可用 `--bundle-id <id>` 自定义或 `--keep-bundle-id` 保留原标识）、清除失效 `LC_CODE_SIGNATURE` 与 `_CodeSignature/`/`SC_Info/`/`embedded.mobileprovision`、自动识别单包加载器（仅打包单个 `libarkloader.dylib`，或按需附带 `--mod-dylib` 打包独立扩展）入 `Frameworks/`（保留 `0755` 可执行权限），并确保 `Info.plist` 开启 `UIFileSharingEnabled` 与 `UISupportsDocumentBrowser`：
+2. **执行注入打包**：自动完成 `LC_LOAD_DYLIB @rpath/libarkloader.dylib` 注入、按 `LC_UUID` 自动匹配内嵌 Profile（或配合 `--auto-adapt` 自动重定位）注入 **AOT 静态桥接段**（`__ARK_TEXT` RX + `__ARK_DATA` RW，7.3.1 预埋 **84 个内联桩** + **6 个门控桩** + **3 个动态立即数桩** + **632 个静态虚表分派槽**；可用 `--profile <path>` 显式指定或 `--no-static-bridge` 切回纯 VTable 模式）、**默认将 `Info.plist` 中的 `CFBundleIdentifier` 重命名为 `gem.arc.aml`**（国服为 `gem.arc.aml.cn`，以免覆盖官方原包，可用 `--bundle-id <id>` 自定义或 `--keep-bundle-id` 保留原标识）、清除失效 `LC_CODE_SIGNATURE` 与 `_CodeSignature/`/`SC_Info/`/`embedded.mobileprovision`、自动识别单包加载器（仅打包单个 `libarkloader.dylib`，或按需附带 `--mod-dylib` 打包独立扩展）入 `Frameworks/`（保留 `0755` 可执行权限），并确保 `Info.plist` 开启 `UIFileSharingEnabled` 与 `UISupportsDocumentBrowser`：
 
 ```powershell
-# 推荐：使用默认单二进制聚合（ARK_MONOLITHIC_BUNDLE=ON）
+# 推荐：使用默认单二进制聚合（ARK_MONOLITHIC_BUNDLE=ON），可选 --app-name / --app-icon 替换显示名与主图标
 python tools/patcher/ark_patcher.py patch-ipa `
   --ipa <Arcaea-7.3.1-Original.ipa> `
   --loader build/ios-arm64-cross/libarkloader.dylib `
-  --out build/Arcaea-7.3.1-ArkModLoader-2.9.0-beta-unsigned.ipa
+  --app-name AMLoader `
+  --app-icon tools/patcher/portable/ui/icon.png `
+  --out build/Arcaea-7.3.1-AMLoader-3.0.0-beta-unsigned.ipa
 
 # 可选：若以 -DARK_MONOLITHIC_BUNDLE=OFF 构建独立扩展，可按需传入 --mod-dylib（或在 ArkPatcher 便携版勾选）
 python tools/patcher/ark_patcher.py patch-ipa `
@@ -235,7 +237,7 @@ python tools/patcher/ark_patcher.py patch-ipa `
   --mod-dylib build/ios-arm64-cross-release/libark_replay_ext.dylib `
   --mod-dylib build/ios-arm64-cross-release/libark_diagnostics_ext.dylib `
   --mod-dylib build/ios-arm64-cross-release/libark_updater_ext.dylib `
-  --out build/Arcaea-7.3.1-ArkModLoader-2.9.0-beta-standalone-unsigned.ipa
+  --out build/Arcaea-7.3.1-AMLoader-3.0.0-beta-standalone-unsigned.ipa
 ```
 
 3. **重签与真机安装**：
@@ -247,5 +249,5 @@ python tools/patcher/ark_patcher.py patch-ipa `
      - `profiles/`：放置外部覆写 `*.profile.json`（如需测试新版本）。
 
 ::: tip 免越狱 iOS W^X 与 AOT 静态桥接说明
-免越狱 iOS 禁止运行时修改 `__TEXT` 可执行代码页。针对 **7.3.1（`ios-arm64-e0598f23`）**，`patch-ipa` 默认会在离线重打包阶段向主程序追加 16KB 页对齐的 `__ARK_TEXT`（`r-x` 静态分派桩）与 `__ARK_DATA`（`rw-` 原子控制槽），在不违反任何 Apple W^X / 代码签名规则的前提下，解锁联机上传隔离（`isolation`）、内存自制曲库（`live_catalog`）、4 阶段谱面管线与门控（`chart_pipeline`）、输入/音符/时间轴管线、`SettingsLayerV2` 原生菜单页、`story` 隐藏锁门控与 `live_art` 陀螺仪等几乎全量功能（仅 FMOD 变速/变调 DSP 因 iOS 静态剥离 FMOD C API 而保留为 Android 专属）。若使用 `--no-static-bridge` 或未适配静态桥接的旧版本（如 `6.15.0`），加载器会自动回退至纯 VTable 模式并按能力粒度安全降级。
+免越狱 iOS 禁止运行时修改 `__TEXT` 可执行代码页，且 iOS 17–27+ 对 `__DATA_CONST` 启用硬件 TPRO 只读保护。针对 **7.3.1（`ios-arm64-e0598f23`）**，`patch-ipa` 默认会在离线重打包阶段向主程序追加 16KB 页对齐的 `__ARK_TEXT`（`r-x` 静态分派桩）与 `__ARK_DATA`（`rw-` 原子控制槽），预埋 84 路内联桩（含 5 路 `AudioProviderFMODiOS` 音频生命周期钩子）、6 处门控补丁、3 处设置页动态立即数与 632 个静态虚表分派槽，并配合 28 个静态链接 FMOD C++ 入口与 13 个 `AudioProviderFMODiOS` 入口绑定，在不违反任何 Apple W^X / 代码签名规则的前提下解锁联机上传隔离（`isolation`）、内存自制曲库（`live_catalog`）、4 阶段谱面管线与门控（`chart_pipeline`）、输入/音符/时间轴与完整 FMOD 倍速/A–B 循环音频控制、`SettingsLayerV2` 原生菜单页、`story` 隐藏锁门控与 `live_art` 陀螺仪等核心功能。若使用 `--no-static-bridge` 或未适配静态桥接的旧版本（如 `6.15.0`），加载器会自动回退至纯 VTable 模式并按能力粒度安全降级。
 :::

@@ -106,6 +106,8 @@ ProfileInstallSummary HotReloadManager::install_profile_package(std::string_view
                                                                 std::string_view expected_arch,
                                                                 std::string_view expected_build_id) {
     ProfileInstallSummary out;
+    LifecycleGate gate(*this, LifecycleOp::Install, &out.error);
+    if (!gate) return out;
     if (amod_path.empty()) {
         out.error = "Empty .amod profile package path";
         return out;
@@ -273,11 +275,12 @@ void HotReloadManager::evaluate_manifest_gate(const core::ModManifest& m,
 
 bool HotReloadManager::grant_mod_permissions(std::string_view mod_id, uint32_t mask,
                                              bool auto_reload, std::string* out_error) {
+    LifecycleGate gate(*this, LifecycleOp::Toggle, out_error);
+    if (!gate) return false;
     const std::string id(mod_id);
     bool should_reload = false;
+    if (pending_committed_install_) (void)recover_interrupted_installs_gated();
     {
-        std::lock_guard install_lock(install_mutex_);
-        if (pending_committed_install_) (void)recover_interrupted_installs_locked();
         std::lock_guard lock(mutex_);
         const auto mod = std::find_if(mods_.begin(), mods_.end(),
                                       [&](const auto& m) { return m.id == id; });
@@ -311,11 +314,13 @@ bool HotReloadManager::grant_mod_permissions(std::string_view mod_id, uint32_t m
         }
         should_reload = auto_reload && !mod->is_native_binary && mod->enabled && !mod->incompatible_api;
     }
-    return !should_reload || apply_saved_change(id, true, out_error);
+    return !should_reload || apply_saved_change_gated(id, true, out_error);
 }
 
 bool HotReloadManager::revoke_mod_permissions(std::string_view mod_id, bool auto_reload,
                                               std::string* out_error) {
+    LifecycleGate gate(*this, LifecycleOp::Toggle, out_error);
+    if (!gate) return false;
     const std::string id(mod_id);
     bool reload_lua = false;
     bool stop_native = false;
@@ -324,7 +329,6 @@ bool HotReloadManager::revoke_mod_permissions(std::string_view mod_id, bool auto
     std::vector<std::string> reduced_capability_ids;
     std::string error;
     {
-        std::lock_guard install_lock(install_mutex_);
         std::lock_guard lock(mutex_);
         const auto mod = std::find_if(mods_.begin(), mods_.end(),
                                       [&](const auto& m) { return m.id == id; });
@@ -378,7 +382,7 @@ bool HotReloadManager::revoke_mod_permissions(std::string_view mod_id, bool auto
                     mod.requires_restart = true;
                 }
             }
-            if (auto_reload) (void)reload_all_mods();
+            if (auto_reload) (void)reload_after_mutation();
         } else {
             if (!error.empty()) error += ". ";
             error += "Restart required to stop the native Mod";
@@ -388,7 +392,7 @@ bool HotReloadManager::revoke_mod_permissions(std::string_view mod_id, bool auto
             }
         }
     }
-    if (reload_lua) (void)reload_mod(id);
+    if (reload_lua) (void)reload_mod_impl(id, nullptr);
     if (error.empty()) return true;
 
     std::lock_guard lock(mutex_);
@@ -408,6 +412,8 @@ bool HotReloadManager::allow_unbundled_native_extensions() const {
 }
 
 bool HotReloadManager::set_allow_unbundled_native_extensions(bool allowed, std::string* out_error) {
+    LifecycleGate gate(*this, LifecycleOp::Toggle, out_error);
+    if (!gate) return false;
     {
         std::lock_guard lock(mutex_);
         const bool prev = allow_unbundled_native_extensions_;

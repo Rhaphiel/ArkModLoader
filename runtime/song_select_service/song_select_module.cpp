@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "game/resolved_bindings.hpp"
+#include "gameplay_service/gameplay_events.hpp"
 #include "generated/song_select_deps.generated.hpp"
 #include "song_select_service/song_select_service.hpp"
 

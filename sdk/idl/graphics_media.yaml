@@ -282,6 +282,18 @@ lua:
           auto_gate: false
           c_equiv: ArkGraphicsMediaAPI.clear_screen_shader
         - name: set_shader_float
+          bind:
+            service: GraphicsMediaService
+            function: dispatch_shader_uniform
+            args:
+              - [lua_state]
+              - [member, GraphicsMediaService::set_screen_uniform_float]
+              - [member, GraphicsMediaService::set_handle_uniform_float]
+              - [cstr, 2]
+              - [float, 3]
+            read_order: [4, 5, 1, 2, 3]
+            before_service: 2
+            result: bool
           c_fn: lua_gfx_set_shader_float
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -290,6 +302,19 @@ lua:
           stability: experimental
           auto_gate: false
         - name: set_shader_vec2
+          bind:
+            service: GraphicsMediaService
+            function: dispatch_shader_uniform
+            args:
+              - [lua_state]
+              - [member, GraphicsMediaService::set_screen_uniform_vec2]
+              - [member, GraphicsMediaService::set_handle_uniform_vec2]
+              - [cstr, 2]
+              - [float, 3]
+              - [float, 4]
+            read_order: [4, 5, 6, 1, 2, 3]
+            before_service: 3
+            result: bool
           c_fn: lua_gfx_set_shader_vec2
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -298,6 +323,21 @@ lua:
           stability: experimental
           auto_gate: false
         - name: set_shader_vec4
+          bind:
+            service: GraphicsMediaService
+            function: dispatch_shader_uniform
+            args:
+              - [lua_state]
+              - [member, GraphicsMediaService::set_screen_uniform_vec4]
+              - [member, GraphicsMediaService::set_handle_uniform_vec4]
+              - [cstr, 2]
+              - [float, 3]
+              - [float, 4]
+              - [float, 5]
+              - [float, 6]
+            read_order: [4, 5, 6, 7, 8, 1, 2, 3]
+            before_service: 5
+            result: bool
           c_fn: lua_gfx_set_shader_vec4
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -306,6 +346,18 @@ lua:
           stability: experimental
           auto_gate: false
         - name: set_shader_texture
+          bind:
+            service: GraphicsMediaService
+            function: dispatch_shader_uniform
+            args:
+              - [lua_state]
+              - [member, GraphicsMediaService::set_screen_uniform_texture]
+              - [member, GraphicsMediaService::set_handle_uniform_texture]
+              - [cstr, 2]
+              - [cstr, 3]
+            read_order: [4, 5, 1, 2, 3]
+            before_service: 2
+            result: bool
           c_fn: lua_gfx_set_shader_texture
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -314,6 +366,14 @@ lua:
           stability: experimental
           auto_gate: false
         - name: set_sprite_quad_3d
+          bind:
+            service: GraphicsMediaService
+            function: set_sprite_quad_3d_lua
+            args:
+              - [handle, 1]
+              - [lua_state]
+            before_service: 1
+            result: bool
           c_fn: lua_gfx_set_sprite_quad_3d
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard
@@ -322,6 +382,14 @@ lua:
           stability: stable
           auto_gate: false
         - name: get_sprite_quad_3d
+          bind:
+            service: GraphicsMediaService
+            function: get_sprite_quad_3d_lua
+            args:
+              - [handle, 1]
+            before_service: 1
+            result: optional_array
+            encoder: encode_quad_vertex_3d
           c_fn: lua_gfx_get_sprite_quad_3d
           capability: ARK_CAP_HUD_OVERLAY
           tier: standard

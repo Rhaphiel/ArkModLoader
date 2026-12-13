@@ -7,14 +7,15 @@ domain_tier: composition
 cmake_target: ark_kernel
 includes:
   - runtime/host/include
-private_generated_include: true
 sources:
+  - runtime/host/builtin_mod_bundle.cpp
   - runtime/host/first_party_extension_loader.cpp
   - runtime/host/runtime_host.cpp
   - runtime/host/wasm_host_imports.cpp
   - runtime/kernel_modules.cpp
 generated_sources:
   - ARK_BUILTIN_BUNDLE_CPP
+  - ARK_BUILTIN_FONT_BLOB_CPP
 codegen_dependencies:
   - ark_builtin_mods_bundle
 public_depends:

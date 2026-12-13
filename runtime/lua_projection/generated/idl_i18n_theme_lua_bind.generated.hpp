@@ -100,6 +100,20 @@ static int lua_i18n_set(lua_State* L) {
     return 1;
 }
 
+static int lua_i18n_load_table(lua_State* L) {
+    const auto arg2 = luaL_optstring(L, 2, "*");
+    const auto arg3 = static_cast<int32_t>(luaL_optinteger(L, 3, 0));
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<I18nThemeService>() : nullptr;
+    if (!service) {
+        lua_pushinteger(L, static_cast<lua_Integer>(0));
+        return 1;
+    }
+    const auto arg1 = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
+    lua_pushinteger(L, static_cast<lua_Integer>(load_i18n_table_lua(*service, arg1, arg2, arg3, L)));
+    return 1;
+}
+
 static int lua_i18n_load_mo(lua_State* L) {
     const auto arg3 = luaL_checkstring(L, 1);
     const auto arg2 = luaL_optstring(L, 2, "*");
@@ -208,9 +222,7 @@ static int lua_theme_register(lua_State* L) {
     lua_getfield(L, 2, "song_select_bgm");
     if (const char* s_ = lua_tostring(L, -1)) arg1.song_select_bgm = s_;
     lua_pop(L, 1);
-    lua_getfield(L, 2, "priority");
-    if (lua_isinteger(L, -1)) arg1.priority = static_cast<int32_t>(lua_tointeger(L, -1));
-    lua_pop(L, 1);
+    if (auto v_ = lua_bind::integer_field<int32_t>(L, 2, "priority", true)) arg1.priority = *v_;
     lua_getfield(L, 2, "assets");
     if (lua_istable(L, -1)) {
         const int mt_ = lua_gettop(L);

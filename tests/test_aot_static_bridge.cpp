@@ -51,6 +51,53 @@ void test_aot_static_bridge() {
     ARK_CHECK(!table.bind(kBase, &elf, sizeof(elf), kBuildId, kStaticBridgeMachO));
     elf.header.imm_offset = sizeof(ArkStaticBridgeHeaderV1);
     ARK_CHECK(!table.bind(kBase, &elf, sizeof(elf), kBuildId, kStaticBridgeElf));
+
+    // Mach-O v2 + AOT Static VTable Bridge extension (header_size == 88)
+    struct VTableBlob {
+        ArkStaticBridgeHeader header{};
+        ArkStaticVTableBridgeExt vtable_ext{};
+        ArkStaticVTableEntry vtables[2]{};
+    } vt_blob;
+    vt_blob.header.magic = kStaticBridgeMagic;
+    vt_blob.header.version = kStaticBridgeVersion;
+    vt_blob.header.header_size = kStaticBridgeHeaderWithVTableSize;
+    vt_blob.header.bridge_flags = kStaticBridgeMachO;
+    vt_blob.header.text_rva = 0x8000;
+    vt_blob.header.text_size = 0x4000;
+    vt_blob.header.target_build_id_len = 16;
+    vt_blob.header.target_build_id[0] = 0xDE;
+    vt_blob.header.target_build_id[15] = 0xEF;
+    vt_blob.vtable_ext.vtable_offset = offsetof(VTableBlob, vtables);
+    vt_blob.vtable_ext.vtable_count = 2;
+    vt_blob.vtables[0] = {0, 0x2000, 0x100};
+    vt_blob.vtables[1] = {0, 0x2008, 0x140};
+
+    constexpr std::string_view kIosUuid = "de0000000000000000000000000000ef";
+    ARK_CHECK(table.bind(kBase, &vt_blob, sizeof(vt_blob), kIosUuid, kStaticBridgeMachO));
+    ARK_CHECK(table.vtable_count() == 2u);
+    ARK_CHECK(table.covers_vtable_slot(kBase + 0x2000));
+    ARK_CHECK(table.covers_vtable_slot(kBase + 0x2008));
+    ARK_CHECK(!table.covers_vtable_slot(kBase + 0x2004));
+    ARK_CHECK(!table.covers_vtable_slot(kBase + 0x2010));
+    ARK_CHECK(table.read_pristine_vtable_slot(kBase + 0x2000) == kBase + 0x100);
+    ARK_CHECK(table.read_pristine_vtable_slot(kBase + 0x2008) == kBase + 0x140);
+
+    auto** fake_slot = reinterpret_cast<void**>(kBase + 0x2000);
+    void* detour1 = reinterpret_cast<void*>(static_cast<uintptr_t>(0x300000));
+    void* detour2 = reinterpret_cast<void*>(static_cast<uintptr_t>(0x400000));
+    auto orig = table.install_vtable_slot(fake_slot, detour1);
+    ARK_CHECK(orig.has_value() && *orig == reinterpret_cast<void*>(kBase + 0x100));
+    ARK_CHECK(vt_blob.vtables[0].detour_fn_ptr == reinterpret_cast<uintptr_t>(detour1));
+    ARK_CHECK(table.patch_vtable_slot(fake_slot, detour2));
+    ARK_CHECK(vt_blob.vtables[0].detour_fn_ptr == reinterpret_cast<uintptr_t>(detour2));
+    ARK_CHECK(table.clear_vtable_slot(fake_slot));
+    ARK_CHECK(vt_blob.vtables[0].detour_fn_ptr == 0u);
+
+    // Reject misaligned slot_rva and duplicate slot_rva
+    vt_blob.vtables[1].slot_rva = 0x2004;
+    ARK_CHECK(!table.bind(kBase, &vt_blob, sizeof(vt_blob), kIosUuid, kStaticBridgeMachO));
+    vt_blob.vtables[1].slot_rva = 0x2000;
+    ARK_CHECK(!table.bind(kBase, &vt_blob, sizeof(vt_blob), kIosUuid, kStaticBridgeMachO));
 }
 
 ARK_REGISTER_TEST(binding_profiles, test_aot_static_bridge);

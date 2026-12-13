@@ -20,6 +20,20 @@ namespace ark::runtime {
 
 class LuaScriptHost;
 
+// One token per registry. Services may release a callback while holding their
+// own mutex, so retiring a reference must never enter the VM or lock its host.
+class LuaVmToken {
+public:
+    void retire(int ref) noexcept;
+    void drain_locked(lua_State* L);
+
+private:
+    // VM selection runs on every frame. Only lock when a service retired a reference.
+    std::atomic<bool> has_retired_{false};
+    std::mutex mutex_;
+    std::vector<int> retired_;
+};
+
 /**
  * Cohesive Lua 5.4 VM core:
  *  - Owns `lua_State*`, bounded OOM-guarded `lua_Alloc`, VM lifetime token, and VM mutex.
@@ -49,8 +63,6 @@ public:
                               LuaCFunction mod_identity_gc);
     void close_vm_locked();
 
-    void release_registry_ref(int ref);
-    void release_registry_ref_locked(int ref);
     void collect_garbage();
 
     /* Watchdog hook control (caller holds mutex()) */
@@ -77,7 +89,7 @@ public:
 
     [[nodiscard]] std::recursive_mutex& mutex() const noexcept { return mutex_; }
     [[nodiscard]] lua_State* state() const noexcept { return L_; }
-    [[nodiscard]] const std::shared_ptr<bool>& token() const noexcept { return vm_token_; }
+    [[nodiscard]] const std::shared_ptr<LuaVmToken>& token() const noexcept { return vm_token_; }
 
 private:
     struct AllocatorState {
@@ -105,7 +117,7 @@ private:
 
     AllocatorState alloc_state_{};
     lua_State* L_ = nullptr;
-    std::shared_ptr<bool> vm_token_;
+    std::shared_ptr<LuaVmToken> vm_token_;
     mutable std::recursive_mutex mutex_;
     int watchdog_remaining_ = 0;
     bool watchdog_tripped_ = false;

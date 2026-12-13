@@ -239,8 +239,15 @@ bool AnomalyHookService::install_class_vtable(std::string class_name,
     st.tick_slot.store(gl.special_scene_anomaly_tick_slot, std::memory_order_release);
     st.trigger_slot.store(gl.special_scene_anomaly_trigger_slot, std::memory_order_release);
 
-    void* orig_tick_ptr = vtable_base[gl.special_scene_anomaly_tick_slot];
-    void* orig_trig_ptr = vtable_base[gl.special_scene_anomaly_trigger_slot];
+    auto read_slot_fn = [&](size_t slot_idx) -> void* {
+        const uintptr_t va = reinterpret_cast<uintptr_t>(&vtable_base[slot_idx]);
+        if (auto pristine = resolver_.image().read_relro_pointer(va)) {
+            return reinterpret_cast<void*>(*pristine);
+        }
+        return vtable_base[slot_idx];
+    };
+    void* orig_tick_ptr = read_slot_fn(gl.special_scene_anomaly_tick_slot);
+    void* orig_trig_ptr = read_slot_fn(gl.special_scene_anomaly_trigger_slot);
     {
         std::lock_guard lock(st.mutex);
         if (st.vptr_map.count(vtable_base) > 0) return true;

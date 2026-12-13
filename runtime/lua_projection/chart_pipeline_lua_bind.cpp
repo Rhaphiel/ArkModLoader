@@ -59,19 +59,6 @@ void push_timinggroup_props(lua_State* L, const ArkTimingGroupProps& p) {
 
 } // namespace
 
-int lua_chart_pipeline_status(lua_State* L) {
-    auto* host = get_host(L);
-    auto* svc = host ? host->service<ChartCompilationService>() : nullptr;
-    if (!svc) {
-        lua_newtable(L);
-        lua_pushboolean(L, 0); lua_setfield(L, -2, "installed");
-        return 1;
-    }
-    encode_chart_pipeline_status(L, svc->status());
-    lua_pushboolean(L, svc->can_change_sky()); lua_setfield(L, -2, "sky_ranges_ready");
-    return 1;
-}
-
 int lua_chart_pipeline_set_extended_chart_rules(lua_State* L) {
     auto* host = get_host(L);
     if (!host || !host->service<ChartCompilationService>()) {
@@ -298,36 +285,6 @@ int lua_chart_pipeline_on_chart_build(lua_State* L) {
                 false);
         });
     lua_pushinteger(L, static_cast<lua_Integer>(h));
-    return 1;
-}
-
-int lua_chart_pipeline_on_aff_preprocess(lua_State* L) {
-    auto* host = get_host(L);
-    luaL_checktype(L, 1, LUA_TFUNCTION);
-    const int32_t priority = static_cast<int32_t>(luaL_optinteger(L, 2, 0));
-    if (!host || !host->service<ChartCompilationService>()) {
-        lua_pushinteger(L, 0);
-        return 1;
-    }
-    const std::string owner = caller_mod_id(L).empty() ? "unknown" : caller_mod_id(L);
-    auto fn_ref = retain_lua_ref(L, host, 1);
-    const uint64_t handle = host->service<ChartCompilationService>()->register_aff_preprocess(
-        owner, priority, [host, fn_ref, owner](std::string_view aff_text) -> std::optional<std::string> {
-            std::optional<std::string> out;
-            invoke_lua_callback_ret(
-                host, fn_ref, owner, "chart_pipeline.on_aff_preprocess error", 1, 1,
-                [&](lua_State* vm) { lua_pushlstring(vm, aff_text.data(), aff_text.size()); },
-                [&](lua_State* vm) {
-                    if (lua_isstring(vm, -1)) {
-                        size_t len = 0;
-                        const char* s = lua_tolstring(vm, -1, &len);
-                        if (s && len > 0) out.emplace(s, len);
-                    }
-                },
-                false);
-            return out;
-        });
-    lua_pushinteger(L, static_cast<lua_Integer>(handle));
     return 1;
 }
 

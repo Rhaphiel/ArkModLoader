@@ -2,14 +2,25 @@
 
 ArkModLoader 的公开接口由 **`sdk/idl/*.yaml`**（29 个契约域）统一描述，并通过脚本同步生成 **Lua 5.4.7 SDK**、**原生 C-ABI v2.2 / C++20 头文件**与本 Wiki 文档。
 
-::: warning Beta 测试版说明（`2.9.0-beta`）
-以下统计反映仓库 `2.9.0-beta` IDL 中的基线定义；部分接口（尤其是新增扩展域与 `experimental` 接口）的实际运行表现仍可能随反馈微调。
+::: warning Beta 测试版说明（`3.0.0-beta`）
+以下统计反映仓库 `3.0.0-beta` IDL 中的基线定义；部分接口（尤其是新增扩展域与 `experimental` 接口）的实际运行表现仍可能随反馈微调。
 - **Lua SDK（`loader_api 1.2.0`）**：46 个命名空间、767 个函数、17 个根常量（另附内置只读 `ark_stdlib` 6 模块）
-- **原生 C-ABI（`v2.2`，严格兼容 `v2.0`）**：30 张接口表、510 个 C 函数、20 个枚举
+- **原生 C-ABI（`v2.2`，严格兼容 `v2.0`）**：30 张接口表、513 个 C 函数、20 个枚举
 - **领域事件目录**：23 个跨 C++ / C ModBus / Lua 事件
 :::
 
 ---
+
+### 3.0.0-beta 初步的 iOS 可用性、静态音频引擎、`ArkRuntimeServicesAPI` v1.8 与运行时加固
+
+- **初步的 iOS 可用性（Arcaea 7.3.1）**：新增离线静态虚表桥接兼容 iOS 17–27+ 硬件 TPRO 只读数据页，补全 iOS 静态链接音频引擎绑定与生命周期钩子（打通练习模式音频倍速、音高补偿、A–B 循环回跳/重建、菜单 BGM 隔离、波形提取与特殊天键音效覆盖），集中修复一批 iOS 7.3.1 绑定偏差引发的启动闪退、暂停页字体、谱面编译/渲染管线、自制曲热注册与文件导入暂存清理问题，并新增 iOS IPA `--app-name` / `--app-icon` 定制支持。
+- **`ArkRuntimeServicesAPI` v1.8 与跨端稳定性修复**：[`ArkRuntimeServicesAPI`](/api/c-abi-runtime#arkruntimeservicesapi) 升级至 **v1.8**（C-ABI v2.2 共 30 张接口表 / **513** 个 C 函数，向后兼容 `v2.0`），新增 `settings_mod_get_option` / `settings_mod_get_float` / `settings_mod_set_option`；修复校准沙盒在影子虚表/静态桥接下退化为普通场景、重叠切场导致 `Hidden+` 无法关闭、练习面板安全区亮边与判定条宽屏拖拽边界受限等问题。
+- **核心运行时解耦、并发保护与 IDL 加固**：拆分实时谱面与沙箱窄接口（运行时端口增至 **29** 个），引入无锁持有 `LifecycleGate` 串行化管理器事务与忙碌反馈，`LiveCatalogService` 统一曲包一致提交并将资源清理移交主线程；IDL 自动封送覆盖扩至 **678/764**（88.7%）并统一 Lua 整数边界校验，CTest 增至 **253** 项（240 独立用例 + 13 同进程套件）。
+
+### 2.9.0-beta C-ABI v2.2、独立 Lua VM 隔离、事务型整机备份 v2 与默认 AOT 静态桥接
+
+- **C-ABI v2.2 与每 Mod 独立 Lua VM**：发布 **C-ABI v2.2**（30 张接口表 / 510 个 C 函数，向后兼容 `v2.0`）：[`ArkShadowVTableAPI`](/api/c-abi-host#arkshadowvtableapi) v1.2 支持类型化 Around 回调，[`ArkHostLifecycleAPI`](/api/c-abi-host#arkhostlifecycleapi) v1.1 新增场景初始化事件，原生扩展进入 `ark_mod_init()` 前强制校验 `ark_mod_min_api_version`；每用户 Mod 分配独立 Lua VM（16 / 32 MiB，总上限 80 MiB；内置管理器独立 16 MiB VM）；APK/IPA 打包默认启用双端 AOT 静态桥接 ABI v2。
+- **事务型整机备份 v2 与纯快照重载计划**：`full_backup.cpp` 实现两阶段原子日志（`.ark_restore/pending/plan.json`）、受检目录收集、存储/设置 RAII 写入暂停、可选 `schema_version = 2` 逐文件 SHA-256 校验（`docs/BACKUP_FORMAT.md`）与未来版本拒收保护；`reload_plan.cpp` 实现无副作用纯快照依赖重载与逆依赖卸载隔离，离线 `ark` CLI wheel 内嵌 Schema 区分安装错误（退出码 `3`）与用户清单错误（退出码 `1`）。
 
 ### 2.8.1-beta Lua 看门狗计费、原位 A-B 循环 Hold 虚化与管理器字体作用域修复
 
@@ -159,7 +170,7 @@ ArkModLoader 的公开接口由 **`sdk/idl/*.yaml`**（29 个契约域）统一�
 ### 4. 运行时能力探测示例
 
 ```lua
-local ver = ark.get_version()         -- "2.9.0-beta"
+local ver = ark.get_version()         -- "3.0.0-beta"
 local bid = ark.get_build_id()
 local mode = ark.get_sandbox_mode()   -- "standard" 或 "offline"
 

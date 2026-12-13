@@ -3,6 +3,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -24,39 +25,15 @@
 #include "script_host/lua_script_host.hpp"
 #include "support/test_assert.hpp"
 #include "support/test_dso.hpp"
+#include "support/test_files.hpp"
 #include "support/test_host_fixtures.hpp"
 
 namespace ark::tests {
 namespace {
 
 namespace fs = std::filesystem;
-
-class OpsTestStorage final : public core::IStorageProvider {
-public:
-    explicit OpsTestStorage(fs::path root) : root_(std::move(root)) {}
-    std::string mods_root_dir() const override { return (root_ / "mods").generic_string(); }
-    std::string cache_dir() const override { return (root_ / "cache").generic_string(); }
-    std::string logs_dir() const override { return (root_ / "logs").generic_string(); }
-    bool file_exists(std::string_view path) const override {
-        std::error_code ec;
-        return fs::is_regular_file(fs::path(path), ec);
-    }
-
-private:
-    fs::path root_;
-};
-
-std::string read_text_file(const fs::path& p) {
-    std::ifstream ifs(p, std::ios::binary);
-    return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-}
-
-void write_bytes_file(const fs::path& p, const void* data, size_t len) {
-    std::error_code ec;
-    fs::create_directories(p.parent_path(), ec);
-    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
-    ofs.write(static_cast<const char*>(data), static_cast<std::streamsize>(len));
-}
+using files::read_text_file;
+using files::write_bytes_file;
 
 template <typename Pred>
 bool pump_until(runtime::RuntimeHost& host, Pred&& pred, int max_ms = 2500) {
@@ -191,7 +168,7 @@ void test_ops_extensions_survive_safe_mode() {
     cfg.auto_provision_builtin_manager = false;
     cfg.image = std::make_unique<DummyBinaryImage>();
     cfg.hook_backend = std::make_unique<NullHookBackend>();
-    cfg.storage = std::make_unique<OpsTestStorage>(root);
+    cfg.storage = std::make_unique<TempDirectoryStorage>(root);
 
     RuntimeHost host;
     const auto summary = host.start(std::move(cfg));
@@ -257,7 +234,7 @@ void test_ops_extensions_survive_safe_mode() {
         cfg2.auto_provision_builtin_manager = false;
         cfg2.image = std::make_unique<DummyBinaryImage>();
         cfg2.hook_backend = std::make_unique<NullHookBackend>();
-        cfg2.storage = std::make_unique<OpsTestStorage>(root);
+        cfg2.storage = std::make_unique<TempDirectoryStorage>(root);
 
         RuntimeHost host2;
         const auto s2 = host2.start(std::move(cfg2));
@@ -293,7 +270,7 @@ void test_diagnostics_extension_export_and_chunked_upload() {
     cfg.auto_provision_builtin_manager = false;
     cfg.image = std::make_unique<DummyBinaryImage>();
     cfg.hook_backend = std::make_unique<NullHookBackend>();
-    cfg.storage = std::make_unique<OpsTestStorage>(root);
+    cfg.storage = std::make_unique<TempDirectoryStorage>(root);
     cfg.http_transport = [&](const std::string& url, const NetRequest& req) -> NetResponse {
         NetResponse resp{};
         if (req.method == "PUT" && url.find("/v1/reports/") != std::string::npos) {
@@ -479,7 +456,7 @@ void test_updater_extension_ed25519_and_repackage_flow() {
     cfg.auto_provision_builtin_manager = false;
     cfg.image = std::make_unique<DummyBinaryImage>();
     cfg.hook_backend = std::make_unique<NullHookBackend>();
-    cfg.storage = std::make_unique<OpsTestStorage>(root);
+    cfg.storage = std::make_unique<TempDirectoryStorage>(root);
     cfg.http_transport = [&](const std::string& url, const NetRequest& request) -> NetResponse {
         NetResponse resp{};
         if (url.ends_with("/release-manifest.json")) {
@@ -601,10 +578,17 @@ void test_updater_extension_ed25519_and_repackage_flow() {
 
     // 6. apply_update downloads verified artifact, checks SHA-256, and dispatches repackage_and_install_update
     ARK_CHECK(upd_api->apply_update(false, err_buf, sizeof(err_buf)));
-    ARK_CHECK(pump_until(host, [&]() {
-        ArkUpdaterStatus st{};
-        return upd_api->get_status(&st) && st.busy == 0 && std::string_view(st.state) == "completed";
-    }));
+    // Hashing and staging the >16 MiB fixture can outlast a normal callback
+    // under sanitizers. Stop on either terminal state, including an error.
+    constexpr int kStagingTimeoutMs = 15000;
+    const bool finished = pump_until(host, [&]() {
+        return upd_api->get_status(&ust) && !ust.busy;
+    }, kStagingTimeoutMs);
+    if (!finished || std::string_view(ust.state) != "completed") {
+        std::cerr << (finished ? "Update failed" : "Update timed out")
+                  << " (" << ust.state << ", " << ust.progress_percent << "%) " << ust.last_message << '\n';
+    }
+    ARK_CHECK(finished && std::string_view(ust.state) == "completed");
     ARK_CHECK(captured_repack_spec.find("lib/arm64-v8a/libarkloader.so") != std::string::npos);
     ARK_CHECK(captured_repack_spec.find("16384") != std::string::npos);
 
@@ -750,7 +734,7 @@ void test_runtime_unaffected_without_ops_extensions() {
     cfg.auto_provision_builtin_manager = false;
     cfg.image = std::make_unique<DummyBinaryImage>();
     cfg.hook_backend = std::make_unique<NullHookBackend>();
-    cfg.storage = std::make_unique<OpsTestStorage>(root);
+    cfg.storage = std::make_unique<TempDirectoryStorage>(root);
 
     RuntimeHost host;
     const auto summary = host.start(std::move(cfg));

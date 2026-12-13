@@ -190,6 +190,22 @@ public:
     [[nodiscard]] virtual int32_t selected_partner() const = 0;
 };
 
+class IGameplaySandboxPort {
+public:
+    static constexpr std::string_view kPortName = "IGameplaySandboxPort";
+    virtual ~IGameplaySandboxPort() = default;
+
+    virtual bool spawn_sandbox(SandboxLaunchOptions opts, std::string* out_error) = 0;
+    [[nodiscard]] virtual bool has_pending_sandbox() const = 0;
+    virtual bool exit_sandbox() = 0;
+    virtual bool set_blank_sandbox_mode(bool enabled) = 0;
+    [[nodiscard]] virtual bool is_blank_sandbox_mode() const noexcept = 0;
+    virtual bool set_time_frozen(bool frozen, int32_t frozen_ms) = 0;
+    [[nodiscard]] virtual bool is_time_frozen() const noexcept = 0;
+    virtual bool set_finish_suppressed(bool suppressed) = 0;
+    [[nodiscard]] virtual bool is_finish_suppressed() const noexcept = 0;
+};
+
 /**
  * Narrow Pure-Virtual Service Port for Live Gameplay Context (`gameplay`).
  */

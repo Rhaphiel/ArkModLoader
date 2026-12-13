@@ -341,6 +341,18 @@ lua:
           auto_gate: false
           c_equiv: ArkInputPipelineAPI.register_dynamic_area
         - name: set_arctap_horizontal_span
+          bind:
+            service: AdvancedInputService
+            function: set_arctap_horizontal_span_lua
+            args:
+              - [host]
+              - [owner]
+              - [u64, 1]
+              - [float, 2]
+              - [float, 3]
+            read_order: [3, 4, 5, 1, 2]
+            before_service: 3
+            result: bool
           c_fn: lua_input_pipeline_set_arctap_horizontal_span
           capability: ARK_CAP_CUSTOM_CHART
           tier: offline
@@ -350,6 +362,19 @@ lua:
           auto_gate: false
           c_equiv: ArkInputPipelineAPI.set_arctap_horizontal_span
         - name: on_touch_move
+          bind:
+            service: AdvancedInputService
+            method: register_lua_touch_move_hook
+            args:
+              - [owner]
+              - - lua_cb
+                - 1
+                - error_label: "input_pipeline.on_touch_move error"
+                  notify_error: false
+                  params:
+                    - [int32_t, clock_ms, integer]
+                    - ["const std::vector<ArkActiveFingerSample>&", fingers, [array_encoder, encode_active_finger]]
+            result: integer
           c_fn: lua_input_pipeline_on_touch_move
           capability: ARK_CAP_CUSTOM_CHART
           tier: offline
@@ -371,6 +396,18 @@ lua:
           stability: experimental
           auto_gate: false
         - name: on_continuous_tick
+          bind:
+            service: AdvancedInputService
+            method: register_lua_continuous_hook
+            args:
+              - [owner]
+              - - lua_cb
+                - 1
+                - error_label: "input_pipeline.on_continuous_tick error"
+                  notify_error: false
+                  params:
+                    - [int32_t, clock_ms, integer]
+            result: integer
           c_fn: lua_input_pipeline_on_continuous_tick
           capability: ARK_CAP_CUSTOM_CHART
           tier: offline

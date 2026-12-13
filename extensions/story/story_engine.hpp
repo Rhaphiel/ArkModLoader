@@ -454,6 +454,17 @@ private:
 };
 
 StandaloneStoryExtension* active_extension() noexcept;
+
+/* Shared internal constants & helpers across story translation units */
+inline constexpr const char* kStoryProgressBucket = "ark.story_progress";
+inline constexpr const char* kStoryVarsBucket = "ark.story_vars";
+inline constexpr const char* kStoryOverlayOwner = "__ark.story_vn";
+inline constexpr size_t kVnCommandClassCount = 17;
+
+void set_vn_shadow_vtable(const ArkShadowVTableAPI* api) noexcept;
+std::string trim_sv(std::string_view sv);
+std::optional<int32_t> parse_story_index(std::string_view text);
+
 void push_story_playback_arg(ArkLuaCallContext* call, const ArkHostLuaBridgeAPI* lua, const StoryPlaybackState& pb);
 void push_story_command_ctx_arg(ArkLuaCallContext* call, const ArkHostLuaBridgeAPI* lua, const StoryCommandContext& ctx);
 void apply_story_command_result(ArkLuaCallContext* call, const ArkHostLuaBridgeAPI* lua, const ArkValue& val, StoryPlaybackState* pb);

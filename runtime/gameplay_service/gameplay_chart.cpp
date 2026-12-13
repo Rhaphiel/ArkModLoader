@@ -6,6 +6,8 @@
 #include <limits>
 #include <utility>
 
+#include "sandbox_service/isolation_port.hpp"
+#include "vfs_service/vfs_port.hpp"
 #include "chart_pipeline/chart_pipeline_port.hpp"
 #include "chart_service/aff_carrier_lowering.hpp"
 #include "cocos312/game_string.hpp"
@@ -123,7 +125,7 @@ void GameplayContext::bind_hot_rebuild_runtime(const core::IBinaryImage& image,
     if (logger_) {
         logger_->log(ARK_LOG_INFO, "GameplayContext",
                      std::string("M2.3 hot-rebuild runtime bound: ready=") +
-                     (has_hot_rebuild_runtime() ? "true" : "false"));
+                     (has_hot_rebuild_runtime_locked() ? "true" : "false"));
     }
 }
 
@@ -133,6 +135,11 @@ void GameplayContext::set_hot_swap_callback(ChartHotSwapFn cb) {
 }
 
 bool GameplayContext::has_hot_rebuild_runtime() const noexcept {
+    std::lock_guard lock(mutex_);
+    return has_hot_rebuild_runtime_locked();
+}
+
+bool GameplayContext::has_hot_rebuild_runtime_locked() const noexcept {
     if (hot_swap_cb_) return true;
     return track_layer_vt_ != 0 &&
            native_op_new_ != nullptr &&
@@ -286,11 +293,11 @@ std::optional<std::string> GameplayContext::get_live_aff_text() {
     return live_aff_text_;
 }
 
-std::optional<AffDocument> GameplayContext::get_live_aff_document() {
+std::optional<LiveChartSnapshot> GameplayContext::live_chart_snapshot() {
     std::lock_guard lock(mutex_);
     if (!active_scene_) return std::nullopt;
     if (!ensure_live_aff_loaded_locked()) return std::nullopt;
-    return live_aff_doc_;
+    return LiveChartSnapshot{live_aff_doc_, chart_revision_};
 }
 
 void GameplayContext::update_live_timing_scroll_factor(void* game, float note_speed, float scroll_factor) {
@@ -336,7 +343,43 @@ void GameplayContext::update_live_timing_scroll_factor(void* game, float note_sp
     }
 }
 
-bool GameplayContext::perform_chart_hot_swap(void* scene,
+// Reserve the writer through commit, but never hold mutex_ across callbacks.
+// A detached scene can be recreated at the same address with revision 1.
+struct GameplayContext::ChartEdit {
+    explicit ChartEdit(GameplayContext& owner) : ctx(owner) {}
+    ChartEdit(const ChartEdit&) = delete;
+    ChartEdit& operator=(const ChartEdit&) = delete;
+
+    ~ChartEdit() {
+        if (!scene) return;
+        std::lock_guard lock(ctx.mutex_);
+        ctx.chart_edit_active_ = false;
+    }
+
+    const char* begin_locked(void* expected_root, uint64_t expected_revision) {
+        if (!ctx.active_scene_) return "No active GameScene";
+        if (expected_root && expected_root != ctx.active_scene_) return "Stale GameScene root handle";
+        if (expected_revision && expected_revision != ctx.chart_revision_) return "Chart revision conflict";
+        if (ctx.chart_edit_active_) return "A chart rebuild is already in progress";
+        ctx.chart_edit_active_ = true;
+        scene = ctx.active_scene_;
+        generation = ctx.scene_generation_;
+        revision = ctx.chart_revision_;
+        return nullptr;
+    }
+
+    bool current_locked() const {
+        return ctx.active_scene_ == scene && ctx.scene_generation_ == generation &&
+               ctx.chart_revision_ == revision && ctx.sandbox_mode() == ARK_SANDBOX_OFFLINE;
+    }
+
+    GameplayContext& ctx;
+    void* scene = nullptr;
+    uint64_t generation = 0;
+    uint64_t revision = 0;
+};
+
+bool GameplayContext::perform_chart_hot_swap(const ChartEdit& edit,
                                              std::string_view aff_text,
                                              float effective_scroll_speed,
                                              std::string* out_error) {
@@ -344,17 +387,16 @@ bool GameplayContext::perform_chart_hot_swap(void* scene,
         if (out_error) *out_error = "A scene controller owns the active chart";
         return false;
     }
-    if (chart_rebuild_active_.test_and_set(std::memory_order_acquire)) {
-        if (out_error) *out_error = "A chart rebuild is already in progress";
+    void* scene = edit.scene;
+    const auto still_current = [&] {
+        std::lock_guard lock(mutex_);
+        if (edit.current_locked()) return true;
+        if (out_error) *out_error = "GameScene changed during hot-swap";
         return false;
-    }
-    struct RebuildGuard {
-        std::atomic_flag& active;
-        ~RebuildGuard() { active.clear(std::memory_order_release); }
-    } rebuilding{chart_rebuild_active_};
+    };
+    if (!still_current()) return false;
     ChartHotSwapFn cb;
     uintptr_t tl_vt = 0;
-    uint64_t rev = 0;
     decltype(native_op_new_) op_new = nullptr;
     decltype(native_aff_tokenize_) tokenize = nullptr;
     decltype(native_logic_chart_create_) chart_create = nullptr;
@@ -371,7 +413,6 @@ bool GameplayContext::perform_chart_hot_swap(void* scene,
         std::lock_guard lock(mutex_);
         cb = hot_swap_cb_;
         tl_vt = track_layer_vt_;
-        rev = chart_revision_ + 1;
         op_new = native_op_new_;
         tokenize = native_aff_tokenize_;
         chart_create = native_logic_chart_create_;
@@ -388,6 +429,7 @@ bool GameplayContext::perform_chart_hot_swap(void* scene,
 
     if (cb) {
         if (!cb(scene, aff_text, effective_scroll_speed, out_error)) return false;
+        if (!still_current()) return false;
         clear_track_lanes(scene);
         if (note_pipeline_) note_pipeline_->forget_scene_notes(scene);
         track_chart_notes(scene);
@@ -415,13 +457,8 @@ bool GameplayContext::perform_chart_hot_swap(void* scene,
             return false;
         }
     }
-    if (!pending.empty()) {
-        if (sandbox_mode() != ARK_SANDBOX_OFFLINE || active_scene() != scene) {
-            if (out_error) *out_error = "The offline gameplay scene changed during custom AFF parsing";
-            return false;
-        }
-        aff_text = native_aff;
-    }
+    if (!still_current()) return false;
+    if (!pending.empty()) aff_text = native_aff;
 
     const auto& b = bindings_.get();
     const bindings::GameSceneView sv(scene, b);
@@ -455,7 +492,7 @@ bool GameplayContext::perform_chart_hot_swap(void* scene,
         return false;
     }
     const int32_t chart_flag = song_get_flag(song);
-    const std::string hash_str = "ark_live_rev_" + std::to_string(rev);
+    const std::string hash_str = "ark_live_rev_" + std::to_string(edit.revision + 1);
     bindings::GameStdString hash_gs{};
     bindings::GameStdStringBridge::init_from_view(&hash_gs, hash_str);
     void* new_chart = chart_create(song, song_diff, tokens, 0, chart_flag, &hash_gs,
@@ -512,10 +549,12 @@ bool GameplayContext::perform_chart_hot_swap(void* scene,
     ref_autorelease(new_track);
     new_tl.set_flag_3c0(0);
 
+    if (!still_current()) return false;
     // Atomically swap into live GameScene (preserves GameTimeline* & ScoreState*)
     clear_track_lanes(scene);
     if (cocos_) cocos_->invalidate_node_tree(track_layer_handle());
     swap_model(scene, new_model, new_track);
+    if (!still_current()) return false;
 
     // Keep GameScene::m_chart & GameSceneVisualControlHandler coherent
     ref_retain(new_chart);
@@ -549,10 +588,10 @@ ChartEditResult GameplayContext::apply_chart_aff(std::string_view aff_text,
     ChartMutationOp op;
     op.kind = ChartMutationKind::ReplaceAll;
     op.raw_aff = std::string(aff_text);
-    return apply_chart_batch({std::move(op)}, preserve_time_ms, expected_revision, expected_root);
+    return apply_chart_batch({&op, 1}, preserve_time_ms, expected_revision, expected_root);
 }
 
-ChartEditResult GameplayContext::apply_chart_batch(const std::vector<ChartMutationOp>& ops,
+ChartEditResult GameplayContext::apply_chart_batch(std::span<const ChartMutationOp> ops,
                                                    std::optional<int32_t> preserve_time_ms,
                                                    uint64_t expected_revision,
                                                    void* expected_root) {
@@ -563,26 +602,15 @@ ChartEditResult GameplayContext::apply_chart_batch(const std::vector<ChartMutati
         return {false, chart_revision(), "Empty edit batch"};
     }
 
-    void* scene = nullptr;
-    uint64_t cur_rev = 0;
+    ChartEdit edit(*this);
     AffDocument staged;
     {
         std::lock_guard lock(mutex_);
-        scene = active_scene_;
-        cur_rev = chart_revision_;
-        if (!scene) {
-            return {false, 0, "No active GameScene"};
-        }
-        if (expected_root != nullptr && expected_root != scene) {
-            return {false, cur_rev, "Stale GameScene root handle"};
-        }
-        if (expected_revision != 0 && expected_revision != cur_rev) {
-            return {false, cur_rev, "Chart revision conflict (expected " +
-                                    std::to_string(expected_revision) + ", actual " +
-                                    std::to_string(cur_rev) + ")"};
+        if (auto* error = edit.begin_locked(expected_root, expected_revision)) {
+            return {false, active_scene_ ? chart_revision_ : 0, error};
         }
         if (!ensure_live_aff_loaded_locked()) {
-            return {false, cur_rev, "Unable to load live chart document"};
+            return {false, edit.revision, "Unable to load live chart document"};
         }
         staged = live_aff_doc_;
     }
@@ -593,12 +621,12 @@ ChartEditResult GameplayContext::apply_chart_batch(const std::vector<ChartMutati
         switch (op.kind) {
             case ChartMutationKind::ReplaceAll: {
                 if (op.raw_aff.empty()) {
-                    return {false, cur_rev, "Empty AFF source in ReplaceAll"};
+                    return {false, edit.revision, "Empty AFF source in ReplaceAll"};
                 }
                 std::vector<std::string> warnings;
                 AffDocument parsed = AffDocument::parse(op.raw_aff, &warnings);
                 if (parsed.events.empty()) {
-                    return {false, cur_rev, "AFF document contains no valid events"};
+                    return {false, edit.revision, "AFF document contains no valid events"};
                 }
                 staged = std::move(parsed);
                 break;
@@ -609,14 +637,14 @@ ChartEditResult GameplayContext::apply_chart_batch(const std::vector<ChartMutati
             }
             case ChartMutationKind::UpdateEvent: {
                 if (op.index >= staged.events.size()) {
-                    return {false, cur_rev, "UpdateEvent index out of range"};
+                    return {false, edit.revision, "UpdateEvent index out of range"};
                 }
                 staged.events[op.index] = op.event;
                 break;
             }
             case ChartMutationKind::RemoveEvent: {
                 if (op.index >= staged.events.size()) {
-                    return {false, cur_rev, "RemoveEvent index out of range"};
+                    return {false, edit.revision, "RemoveEvent index out of range"};
                 }
                 staged.events.erase(staged.events.begin() + static_cast<std::ptrdiff_t>(op.index));
                 break;
@@ -624,20 +652,24 @@ ChartEditResult GameplayContext::apply_chart_batch(const std::vector<ChartMutati
             case ChartMutationKind::SetHeader: {
                 if (op.header_key == "AudioOffset") {
                     try {
-                        staged.audio_offset = std::stoi(op.header_value);
+                        size_t parsed = 0;
+                        staged.audio_offset = std::stoi(op.header_value, &parsed);
+                        if (parsed != op.header_value.size()) return {false, edit.revision, "Invalid integer AudioOffset"};
                     } catch (...) {
-                        return {false, cur_rev, "Invalid integer AudioOffset"};
+                        return {false, edit.revision, "Invalid integer AudioOffset"};
                     }
                 } else if (op.header_key == "TimingPointDensityFactor") {
                     try {
-                        const float v = std::stof(op.header_value);
+                        size_t parsed = 0;
+                        const float v = std::stof(op.header_value, &parsed);
+                        if (parsed != op.header_value.size()) return {false, edit.revision, "Invalid float TimingPointDensityFactor"};
                         if (!(v > 0.0f && std::isfinite(v))) {
-                            return {false, cur_rev, "TimingPointDensityFactor must be > 0"};
+                            return {false, edit.revision, "TimingPointDensityFactor must be > 0"};
                         }
                         staged.timing_point_density_factor = v;
                         staged.has_density_factor = true;
                     } catch (...) {
-                        return {false, cur_rev, "Invalid float TimingPointDensityFactor"};
+                        return {false, edit.revision, "Invalid float TimingPointDensityFactor"};
                     }
                 } else if (!op.header_key.empty()) {
                     bool updated = false;
@@ -652,34 +684,33 @@ ChartEditResult GameplayContext::apply_chart_batch(const std::vector<ChartMutati
                         staged.extra_headers.emplace_back(op.header_key, op.header_value);
                     }
                 } else {
-                    return {false, cur_rev, "SetHeader requires non-empty key"};
+                    return {false, edit.revision, "SetHeader requires non-empty key"};
                 }
                 break;
             }
         }
     }
 
-    const std::string serialized = staged.serialize();
-    void* game = bindings::GameSceneView(scene, bindings_.get()).game_model().raw();
+    std::string serialized = staged.serialize();
     float eff_speed = 4.0f;
     {
         std::lock_guard lock(mutex_);
-        eff_speed = compute_effective_speed_for_rebuild(scene, game);
+        if (!edit.current_locked()) return {false, chart_revision_, "GameScene changed during hot-swap"};
+        void* game = bindings::GameSceneView(edit.scene, bindings_.get()).game_model().raw();
+        eff_speed = compute_effective_speed_for_rebuild(edit.scene, game);
     }
 
     std::string swap_err;
-    if (!perform_chart_hot_swap(scene, serialized, eff_speed, &swap_err)) {
-        return {false, cur_rev, swap_err.empty() ? "Chart hot-swap failed" : swap_err};
+    if (!perform_chart_hot_swap(edit, serialized, eff_speed, &swap_err)) {
+        return {false, edit.revision, swap_err.empty() ? "Chart hot-swap failed" : swap_err};
     }
 
     uint64_t new_rev = 0;
     {
         std::lock_guard lock(mutex_);
-        if (active_scene_ != scene) {
-            return {false, chart_revision_, "GameScene detached during hot-swap"};
-        }
+        if (!edit.current_locked()) return {false, chart_revision_, "GameScene changed during hot-swap"};
         live_aff_doc_ = std::move(staged);
-        live_aff_text_ = serialized;
+        live_aff_text_ = std::move(serialized);
         live_aff_loaded_ = true;
         chart_revision_ += 1;
         new_rev = chart_revision_;
@@ -705,54 +736,45 @@ ChartEditResult GameplayContext::set_scroll_speed(float scroll_speed,
         return {false, chart_revision(), "scroll_speed must be in [0.1, 20.0]"};
     }
 
-    void* scene = nullptr;
-    uint64_t cur_rev = 0;
+    ChartEdit edit(*this);
     std::string aff_text;
-    bool can_rebuild = false;
     float eff_speed = scroll_speed;
     float target_bpm_base = 180.0f;
     {
         std::lock_guard lock(mutex_);
-        scene = active_scene_;
-        cur_rev = chart_revision_;
-        if (!scene) return {false, 0, "No active GameScene"};
-        if (expected_root != nullptr && expected_root != scene) {
-            return {false, cur_rev, "Stale GameScene root handle"};
-        }
-        if (expected_revision != 0 && expected_revision != cur_rev) {
-            return {false, cur_rev, "Chart revision conflict"};
+        if (auto* error = edit.begin_locked(expected_root, expected_revision)) {
+            return {false, active_scene_ ? chart_revision_ : 0, error};
         }
         const auto& b = bindings_.get();
-        void* game = bindings::GameSceneView(scene, b).game_model().raw();
-        const float cat_bpm = resolve_catalog_bpm_base(scene, game);
+        void* game = bindings::GameSceneView(edit.scene, b).game_model().raw();
+        const float cat_bpm = resolve_catalog_bpm_base(edit.scene, game);
         target_bpm_base = bpm_base_override_.value_or(cat_bpm);
         eff_speed = (bpm_base_override_.has_value() && *bpm_base_override_ > 0.5f && cat_bpm > 0.5f)
                         ? scroll_speed * (cat_bpm / *bpm_base_override_)
                         : scroll_speed;
-        can_rebuild = has_hot_rebuild_runtime();
-        if (can_rebuild && ensure_live_aff_loaded_locked()) {
+        if (has_hot_rebuild_runtime_locked() && ensure_live_aff_loaded_locked()) {
             aff_text = live_aff_text_;
         }
     }
 
-    const auto& b = bindings_.get();
-    const auto game = bindings::GameSceneView(scene, b).game_model();
-    const float new_scroll_factor = (scroll_speed * 180.0f) / std::max(1.0f, target_bpm_base);
-
-    if (can_rebuild && !aff_text.empty()) {
+    if (!aff_text.empty()) {
         std::string err;
-        if (!perform_chart_hot_swap(scene, aff_text, eff_speed, &err)) {
-            return {false, cur_rev, err.empty() ? "Failed to rebuild chart for scroll_speed" : err};
+        if (!perform_chart_hot_swap(edit, aff_text, eff_speed, &err)) {
+            return {false, edit.revision, err.empty() ? "Failed to rebuild chart for scroll_speed" : err};
         }
-    } else if (game && game.logic_chart()) {
-        update_live_timing_scroll_factor(game.raw(), scroll_speed, new_scroll_factor);
-    } else {
-        return {false, cur_rev, "No live LogicChart or hot-rebuild runtime available"};
     }
 
     uint64_t new_rev = 0;
     {
         std::lock_guard lock(mutex_);
+        if (!edit.current_locked()) return {false, chart_revision_, "GameScene changed during hot-swap"};
+        if (aff_text.empty()) {
+            const auto game = bindings::GameSceneView(edit.scene, bindings_.get()).game_model();
+            if (!game || !game.logic_chart()) {
+                return {false, edit.revision, "No live LogicChart or hot-rebuild runtime available"};
+            }
+            update_live_timing_scroll_factor(game.raw(), scroll_speed, (scroll_speed * 180.0f) / std::max(1.0f, target_bpm_base));
+        }
         scroll_speed_override_ = scroll_speed;
         chart_revision_ += 1;
         new_rev = chart_revision_;
@@ -774,27 +796,19 @@ ChartEditResult GameplayContext::set_bpm_base_override(std::optional<float> bpm_
         return {false, chart_revision(), "bpm_base must be in [1.0, 10000.0]"};
     }
 
-    void* scene = nullptr;
-    uint64_t cur_rev = 0;
+    ChartEdit edit(*this);
     std::string aff_text;
-    bool can_rebuild = false;
     float base_speed = 4.0f;
     float eff_speed = 4.0f;
     float eff_bpm_base = 180.0f;
     {
         std::lock_guard lock(mutex_);
-        scene = active_scene_;
-        cur_rev = chart_revision_;
-        if (!scene) return {false, 0, "No active GameScene"};
-        if (expected_root != nullptr && expected_root != scene) {
-            return {false, cur_rev, "Stale GameScene root handle"};
-        }
-        if (expected_revision != 0 && expected_revision != cur_rev) {
-            return {false, cur_rev, "Chart revision conflict"};
+        if (auto* error = edit.begin_locked(expected_root, expected_revision)) {
+            return {false, active_scene_ ? chart_revision_ : 0, error};
         }
         const auto& b = bindings_.get();
-        const auto game = bindings::GameSceneView(scene, b).game_model();
-        const float cat_bpm = resolve_catalog_bpm_base(scene, game.raw());
+        const auto game = bindings::GameSceneView(edit.scene, b).game_model();
+        const float cat_bpm = resolve_catalog_bpm_base(edit.scene, game.raw());
         if (scroll_speed_override_.has_value()) {
             base_speed = *scroll_speed_override_;
         } else if (game) {
@@ -807,30 +821,29 @@ ChartEditResult GameplayContext::set_bpm_base_override(std::optional<float> bpm_
         eff_speed = (bpm_base.has_value() && *bpm_base > 0.5f && cat_bpm > 0.5f)
                         ? base_speed * (cat_bpm / *bpm_base)
                         : base_speed;
-        can_rebuild = has_hot_rebuild_runtime();
-        if (can_rebuild && ensure_live_aff_loaded_locked()) {
+        if (has_hot_rebuild_runtime_locked() && ensure_live_aff_loaded_locked()) {
             aff_text = live_aff_text_;
         }
     }
 
-    const auto& b = bindings_.get();
-    const auto game = bindings::GameSceneView(scene, b).game_model();
-    const float new_scroll_factor = (base_speed * 180.0f) / std::max(1.0f, eff_bpm_base);
-
-    if (can_rebuild && !aff_text.empty()) {
+    if (!aff_text.empty()) {
         std::string err;
-        if (!perform_chart_hot_swap(scene, aff_text, eff_speed, &err)) {
-            return {false, cur_rev, err.empty() ? "Failed to rebuild chart for bpm_base" : err};
+        if (!perform_chart_hot_swap(edit, aff_text, eff_speed, &err)) {
+            return {false, edit.revision, err.empty() ? "Failed to rebuild chart for bpm_base" : err};
         }
-    } else if (game && game.logic_chart()) {
-        update_live_timing_scroll_factor(game.raw(), base_speed, new_scroll_factor);
-    } else {
-        return {false, cur_rev, "No live LogicChart or hot-rebuild runtime available"};
     }
 
     uint64_t new_rev = 0;
     {
         std::lock_guard lock(mutex_);
+        if (!edit.current_locked()) return {false, chart_revision_, "GameScene changed during hot-swap"};
+        if (aff_text.empty()) {
+            const auto game = bindings::GameSceneView(edit.scene, bindings_.get()).game_model();
+            if (!game || !game.logic_chart()) {
+                return {false, edit.revision, "No live LogicChart or hot-rebuild runtime available"};
+            }
+            update_live_timing_scroll_factor(game.raw(), base_speed, (base_speed * 180.0f) / std::max(1.0f, eff_bpm_base));
+        }
         bpm_base_override_ = bpm_base;
         chart_revision_ += 1;
         new_rev = chart_revision_;

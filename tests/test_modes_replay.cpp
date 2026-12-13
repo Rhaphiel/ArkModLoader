@@ -32,6 +32,7 @@
 #include "script_host/lua_script_host.hpp"
 #include "support/test_dso.hpp"
 #include "support/test_lua_host.hpp"
+#include "support/test_runtime_config.hpp"
 #include "song_select_service/song_select_service.hpp"
 #include "storage_service/mod_storage_service.hpp"
 #include "ui_service/cocos_bridge.hpp"
@@ -43,41 +44,12 @@ namespace fs = std::filesystem;
 
 namespace {
 
-class ReplayTestStorage final : public ark::core::IStorageProvider {
-public:
-    explicit ReplayTestStorage(fs::path root) : root_(std::move(root)) {}
-    std::string mods_root_dir() const override { return (root_ / "mods").generic_string(); }
-    std::string cache_dir() const override { return (root_ / "cache").generic_string(); }
-    std::string logs_dir() const override { return (root_ / "logs").generic_string(); }
-    bool file_exists(std::string_view p) const override {
-        std::error_code ec;
-        return fs::is_regular_file(fs::path(p), ec);
-    }
-
-private:
-    fs::path root_;
-};
-
 ark::runtime::RuntimeHostConfig make_replay_host_config(const fs::path& root, MockNodeOps** out_ops = nullptr) {
-    ark::runtime::RuntimeHostConfig cfg;
-    ark::runtime::configure_first_party_extensions(cfg);
-    if (!cfg.open_first_party_extension) {
-        cfg.open_first_party_extension = make_test_first_party_dso_opener();
-    }
-    cfg.platform = "host-test";
-    cfg.base_files_dir = root.generic_string();
-    cfg.auto_provision_builtin_manager = false;
-    cfg.image = std::make_unique<DummyBinaryImage>();
-    cfg.hook_backend = std::make_unique<WritableVTableHookBackend>();
-    cfg.logger = std::make_unique<ConsoleLogger>();
-    cfg.storage = std::make_unique<ReplayTestStorage>(root);
-    cfg.create_node_ops = [out_ops](const ark::core::IBinaryImage&, ark::core::ILogger*,
-                                    const ark::core::RttiResolver*) {
-        auto ops = std::make_unique<MockNodeOps>();
-        if (out_ops) *out_ops = ops.get();
-        return ops;
-    };
-    return cfg;
+    return make_test_runtime_config(root, {
+        .with_extensions = true,
+        .open_extension_dsos = true,
+        .out_ops = out_ops,
+    });
 }
 
 } // namespace
@@ -1314,7 +1286,225 @@ void test_replay_persistence_failure_and_retry() {
     reopened.shutdown();
     fs::remove_all(root, ec);
 }
+
+void test_modes_restore_from_settings_cfg_and_offline_guard() {
+    using namespace ark::runtime;
+
+    const fs::path root = fs::temp_directory_path() / "ark_test_modes_restore_ios05";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+
+    // Seed settings.cfg as written by Mod Manager UI before ark.modes.dat exists.
+    {
+        SettingsRegistry seed;
+        SettingItemSpec auto_spec{};
+        auto_spec.id = "builtin_autoplay";
+        auto_spec.owner_mod_id = "ark.modes";
+        auto_spec.category = "modifiers";
+        auto_spec.title = "Autoplay";
+        auto_spec.type = SettingControlType::Toggle;
+        auto_spec.options = {"Off", "On"};
+        auto_spec.target = SettingTarget::ModConfig;
+        ARK_CHECK(seed.register_mod_item(auto_spec));
+        SettingItemSpec hidden_spec = auto_spec;
+        hidden_spec.id = "builtin_hidden_plus";
+        hidden_spec.title = "Hidden+";
+        ARK_CHECK(seed.register_mod_item(hidden_spec));
+        SettingItemSpec ratio_spec{};
+        ratio_spec.id = "visibility_ratio";
+        ratio_spec.owner_mod_id = "ark.modes";
+        ratio_spec.category = "modifiers";
+        ratio_spec.title = "Ratio";
+        ratio_spec.type = SettingControlType::Slider;
+        ratio_spec.min_value = 0.15f;
+        ratio_spec.max_value = 0.80f;
+        ratio_spec.default_float = 0.40f;
+        ratio_spec.target = SettingTarget::ModConfig;
+        ARK_CHECK(seed.register_mod_item(ratio_spec));
+        ARK_CHECK(seed.set_mod_option("ark.modes", "builtin_autoplay", 1));
+        ARK_CHECK(seed.set_mod_option("ark.modes", "builtin_hidden_plus", 1));
+        ARK_CHECK(seed.set_mod_float("ark.modes", "visibility_ratio", 0.55f));
+        ARK_CHECK(seed.save_to_file((root / "settings.cfg").string()));
+    }
+
+    auto import_modes = [](RuntimeHost& host) -> const ArkModesAPI* {
+        ArkModApiExport exp{};
+        return host.loader()->mod_bus().import_native_api("ark", "modes", ARK_MODES_API_VERSION, &exp)
+            ? static_cast<const ArkModesAPI*>(exp.api_table) : nullptr;
+    };
+
+    {
+        MockNodeOps* ops = nullptr;
+        RuntimeHost host;
+        ARK_CHECK(host.start(make_replay_host_config(root, &ops)).error.empty());
+        const auto* capi = import_modes(host);
+        auto& modules = host.module_registry();
+        auto* input_pipe = modules.service<AdvancedInputService>();
+        auto* note_pipe = modules.service<NotePipelineService>();
+        auto* cocos = modules.service<CocosBridge>();
+        ARK_CHECK(capi && input_pipe && note_pipe && cocos && ops);
+
+        // In STANDARD sandbox at startup: modifiers must stay inactive, but ratio config loads from settings.cfg.
+        ARK_CHECK(!capi->is_modifier_enabled("ark:autoplay"));
+        ARK_CHECK(!capi->is_modifier_enabled("ark:hidden_plus"));
+        char ratio_buf[32]{};
+        ARK_CHECK(capi->get_modifier_config("ark:hidden_plus", "ratio", ratio_buf, sizeof(ratio_buf)));
+        ARK_CHECK(std::fabs(std::strtof(ratio_buf, nullptr) - 0.55f) < 0.01f);
+
+        // Switching STANDARD -> OFFLINE restores persisted toggles from settings.cfg.
+        modules.notify_sandbox_changed(ARK_SANDBOX_OFFLINE);
+        host.lua_host()->set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+        host.loader()->set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+        ARK_CHECK(capi->is_modifier_enabled("ark:autoplay"));
+        ARK_CHECK(capi->is_modifier_enabled("ark:hidden_plus"));
+
+        // Returning to STANDARD must prevent Hidden+/Sudden+ render transforms during gameplay.
+        modules.notify_sandbox_changed(ARK_SANDBOX_STANDARD);
+        host.lua_host()->set_sandbox_mode(ARK_SANDBOX_STANDARD);
+        host.loader()->set_sandbox_mode(ARK_SANDBOX_STANDARD);
+        MockNode* fake_gs = ops->alloc_node("GameScene");
+        const ArkNodeHandle gs_root = cocos->register_scene_root(fake_gs, "GameScene");
+        modules.events().publish(ChartReadyEvent{
+            RuntimeChartEvent{fake_gs, gs_root, "sayonarahatsukoi", 2, 1}});
+        ARK_CHECK(!input_pipe->status().autoplay_active);
+        ARK_CHECK(!note_pipe->has_render_work(nullptr));
+        {
+            const RuntimeSceneEvent sc{"GameScene", fake_gs, gs_root, true};
+            RuntimeGameExitEvent exit_ev{sc, nullptr, nullptr, nullptr, {}, 2};
+            modules.events().publish(SettleGameplayEvent{&exit_ev});
+        }
+
+        // Back in OFFLINE: both autoplay and Hidden+ execute in gameplay.
+        modules.notify_sandbox_changed(ARK_SANDBOX_OFFLINE);
+        host.lua_host()->set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+        host.loader()->set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+        modules.events().publish(ChartReadyEvent{
+            RuntimeChartEvent{fake_gs, gs_root, "sayonarahatsukoi", 2, 2}});
+        ARK_CHECK(input_pipe->status().autoplay_active);
+        ARK_CHECK(note_pipe->has_render_work(nullptr));
+
+        // Explicit storage state (ark.modes.dat) takes precedence over legacy settings.cfg on next boot.
+        auto* storage = modules.service<ModStorageService>();
+        ARK_CHECK(storage != nullptr);
+        ARK_CHECK(storage->set_bool("ark.modes", "builtin_autoplay", false));
+        ARK_CHECK(storage->set_bool("ark.modes", "builtin_hidden_plus", true));
+        ARK_CHECK(storage->save_mod("ark.modes"));
+        host.shutdown();
+    }
+
+    {
+        RuntimeHost host;
+        ARK_CHECK(host.start(make_replay_host_config(root)).error.empty());
+        const auto* capi = import_modes(host);
+        ARK_CHECK(capi != nullptr);
+        host.module_registry().notify_sandbox_changed(ARK_SANDBOX_OFFLINE);
+        host.lua_host()->set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+        host.loader()->set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+        ARK_CHECK(!capi->is_modifier_enabled("ark:autoplay"));
+        ARK_CHECK(capi->is_modifier_enabled("ark:hidden_plus"));
+        host.shutdown();
+    }
+
+    fs::remove_all(root, ec);
+}
+
+void test_modes_hidden_plus_disable_after_overlapping_relaunch() {
+    using namespace ark::runtime;
+
+    const fs::path root = fs::temp_directory_path() / "ark_test_modes_hidden_relaunch_ios17";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+
+    MockNodeOps* ops = nullptr;
+    RuntimeHost host;
+    ARK_CHECK(host.start(make_replay_host_config(root, &ops)).error.empty());
+
+    ArkModApiExport exp{};
+    ARK_CHECK(host.loader()->mod_bus().import_native_api("ark", "modes", ARK_MODES_API_VERSION, &exp));
+    const auto* capi = static_cast<const ArkModesAPI*>(exp.api_table);
+    auto& modules = host.module_registry();
+    auto* settings = modules.service<SettingsRegistry>();
+    auto* note_pipe = modules.service<NotePipelineService>();
+    auto* chart_pipe = modules.service<ChartCompilationService>();
+    auto* cocos = modules.service<CocosBridge>();
+    ARK_CHECK(capi && settings && note_pipe && chart_pipe && cocos && ops);
+
+    modules.notify_sandbox_changed(ARK_SANDBOX_OFFLINE);
+    host.lua_host()->set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+    host.loader()->set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+
+    // Enable Hidden+ through Mod Config toggle.
+    ARK_CHECK(settings->set_mod_option("ark.modes", "builtin_hidden_plus", 1));
+    ARK_CHECK(capi->is_modifier_enabled("ark:hidden_plus"));
+
+    // Scene #1 enters gameplay -> registers visibility transform.
+    MockNode* gs1 = ops->alloc_node("GameScene");
+    const ArkNodeHandle root1 = cocos->register_scene_root(gs1, "GameScene");
+    modules.events().publish(ChartReadyEvent{RuntimeChartEvent{gs1, root1, "sayonarahatsukoi", 2, 1}});
+    ARK_CHECK(note_pipe->has_render_work(nullptr));
+
+    // Simulate Practice relaunch overlap: Scene #2 enters BEFORE Scene #1 exits.
+    MockNode* gs2 = ops->alloc_node("GameScene");
+    const ArkNodeHandle root2 = cocos->register_scene_root(gs2, "GameScene");
+    modules.events().publish(ChartReadyEvent{RuntimeChartEvent{gs2, root2, "sayonarahatsukoi", 2, 2}});
+    ARK_CHECK(note_pipe->has_render_work(nullptr));
+
+    // Delayed exit of Scene #1 must NOT clear Scene #2's active Hidden+ transform.
+    {
+        const RuntimeSceneEvent sc1{"GameScene", gs1, root1, true};
+        RuntimeGameExitEvent exit1{sc1, nullptr, nullptr, nullptr, {}, 2};
+        modules.events().publish(SettleGameplayEvent{&exit1});
+    }
+    ARK_CHECK(note_pipe->has_render_work(nullptr));
+
+    // Scene #2 exits -> zero leaked transforms or opacity hooks remain.
+    {
+        const RuntimeSceneEvent sc2{"GameScene", gs2, root2, true};
+        RuntimeGameExitEvent exit2{sc2, nullptr, nullptr, nullptr, {}, 2};
+        modules.events().publish(SettleGameplayEvent{&exit2});
+    }
+    ARK_CHECK(!note_pipe->has_render_work(nullptr));
+    ARK_CHECK(chart_pipe->status().registered_opacity_hooks == 0u);
+
+    // Disable Hidden+ via Mod Config toggle, then enter Scene #3 -> must stay completely off.
+    ARK_CHECK(settings->set_mod_option("ark.modes", "builtin_hidden_plus", 0));
+    ARK_CHECK(!capi->is_modifier_enabled("ark:hidden_plus"));
+    MockNode* gs3 = ops->alloc_node("GameScene");
+    const ArkNodeHandle root3 = cocos->register_scene_root(gs3, "GameScene");
+    modules.events().publish(ChartReadyEvent{RuntimeChartEvent{gs3, root3, "sayonarahatsukoi", 2, 3}});
+    ARK_CHECK(!note_pipe->has_render_work(nullptr));
+    ARK_CHECK(chart_pipe->status().registered_opacity_hooks == 0u);
+
+    // Mutual-exclusion conflict sync + "reset_all_modifiers" keep Mod Config UI toggles in sync.
+    ARK_CHECK(settings->set_mod_option("ark.modes", "builtin_hidden_plus", 1));
+    ARK_CHECK(note_pipe->has_render_work(nullptr));
+    ARK_CHECK(settings->set_mod_option("ark.modes", "builtin_sudden_plus", 1));
+    ARK_CHECK(!capi->is_modifier_enabled("ark:hidden_plus"));
+    ARK_CHECK(capi->is_modifier_enabled("ark:sudden_plus"));
+    ARK_CHECK(settings->get_mod_option("ark.modes", "builtin_hidden_plus").value_or(-1) == 0);
+    ARK_CHECK(settings->get_mod_option("ark.modes", "builtin_sudden_plus").value_or(-1) == 1);
+
+    ARK_CHECK(settings->trigger_mod_action("ark.modes", "reset_all_modifiers"));
+    ARK_CHECK(!capi->is_modifier_enabled("ark:sudden_plus"));
+    ARK_CHECK(!note_pipe->has_render_work(nullptr));
+    ARK_CHECK(chart_pipe->status().registered_opacity_hooks == 0u);
+    ARK_CHECK(settings->get_mod_option("ark.modes", "builtin_sudden_plus").value_or(-1) == 0);
+
+    {
+        const RuntimeSceneEvent sc3{"GameScene", gs3, root3, true};
+        RuntimeGameExitEvent exit3{sc3, nullptr, nullptr, nullptr, {}, 2};
+        modules.events().publish(SettleGameplayEvent{&exit3});
+    }
+
+    host.shutdown();
+    fs::remove_all(root, ec);
+}
+
 ARK_REGISTER_TEST(extensions, test_replay_persistence_failure_and_retry);
+ARK_REGISTER_TEST(extensions, test_modes_restore_from_settings_cfg_and_offline_guard);
+ARK_REGISTER_TEST(extensions, test_modes_hidden_plus_disable_after_overlapping_relaunch);
 ARK_REGISTER_TEST(extensions, test_replay_recorder_playback_rewind_and_ghost_pace);
 ARK_REGISTER_TEST(extensions, test_lua_sdk_course_select_and_sample_mod_e2e);
 ARK_REGISTER_TEST(extensions, test_modifiers_aff_skyflip_sudden_and_replay_manager_ui);

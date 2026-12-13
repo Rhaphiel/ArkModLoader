@@ -16,10 +16,12 @@
 #include "ark/core/trampoline_slot_pool.hpp"
 #include "ark_graphics_media_api.h"
 #include "game/views/gameplay_views.hpp"
-#include "gameplay_service/gameplay_port.hpp"
-#include "ui_service/ui_bridge_port.hpp"
+#include "host/node_handle.hpp"
 
 namespace ark::runtime {
+
+class IGameplayPort;
+class IUiBridgePort;
 
 struct GraphicsMediaSignatureStatus {
     bool shader_core_ok = false;

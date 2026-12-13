@@ -369,6 +369,24 @@ private:
                        ? settings->clear_mod_items(mod_id, category ? category : "", submenu_id ? submenu_id : "")
                        : 0u;
         };
+        settings_ops.mod_get_option = [](void* ud, const char* mod_id, const char* item_id, int32_t* out) {
+            if (!ud || !mod_id || !item_id || !out) return false;
+            const auto value = static_cast<SettingsRegistry*>(ud)->get_mod_option(mod_id, item_id);
+            if (!value) return false;
+            *out = *value;
+            return true;
+        };
+        settings_ops.mod_get_float = [](void* ud, const char* mod_id, const char* item_id, float* out) {
+            if (!ud || !mod_id || !item_id || !out) return false;
+            const auto value = static_cast<SettingsRegistry*>(ud)->get_mod_float(mod_id, item_id);
+            if (!value) return false;
+            *out = *value;
+            return true;
+        };
+        settings_ops.mod_set_option = [](void* ud, const char* mod_id, const char* item_id, int32_t option_index) {
+            if (!ud || !mod_id || !item_id) return false;
+            return static_cast<SettingsRegistry*>(ud)->set_mod_option(mod_id, item_id, option_index);
+        };
         rs.register_settings_ops(settings_ops);
     }
 

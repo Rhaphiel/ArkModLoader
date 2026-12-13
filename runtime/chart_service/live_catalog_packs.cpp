@@ -1,0 +1,543 @@
+#include "chart_service/live_catalog_internal.hpp"
+
+#include <algorithm>
+
+#include "chart_service/catalog_port.hpp"
+#include "chart_service/live_catalog_json.hpp"
+#include "sandbox_service/isolation_port.hpp"
+
+namespace ark::runtime {
+
+using bindings::CatalogTreeAdapter;
+using bindings::HostPointerVector;
+using bindings::HostRbTree;
+using bindings::HostStringPtrPair;
+using live_catalog_detail::kMaxSessionSongs;
+using live_catalog_detail::ScopedListOverride;
+
+void LiveCatalogService::notify_pack_cover_changed() const {
+    std::function<void()> cb;
+    {
+        std::lock_guard lock(listeners_mutex_);
+        cb = invalidate_pack_cover_cache_;
+    }
+    if (cb) cb();
+}
+
+namespace {
+
+constexpr size_t kMaxSessionPacks = 128;
+
+bool valid_pack_position(const LivePackSpec& spec, std::string* out_error) {
+    if (spec.pack_id != spec.after_pack_id && spec.pack_id != spec.before_pack_id) return true;
+    if (out_error) *out_error = "Cannot position a pack relative to itself";
+    return false;
+}
+
+struct PackSlot {
+    size_t count = 0;
+    size_t index = 0;
+    void* node = nullptr;
+    void* pack = nullptr;
+};
+
+// An absent pack is valid for registration. An inconsistent pair of indices
+// must never be repaired by appending a second entry.
+std::optional<PackSlot> find_pack_slot(const HostPointerVector& order, const HostRbTree& by_id,
+                                       const bindings::ResolvedBindings& bindings,
+                                       const std::string& id, std::string* out_error) {
+    PackSlot slot;
+    if (!CatalogTreeAdapter::safe_vector_size(order, 4096, &slot.count)) {
+        if (out_error) *out_error = "Native packs_order layout mismatch";
+        return std::nullopt;
+    }
+    bool corrupt = false;
+    slot.node = CatalogTreeAdapter::rbtree_find_string(by_id, id, &corrupt);
+    if (corrupt) {
+        if (out_error) *out_error = "Native packs_by_id tree corrupt";
+        return std::nullopt;
+    }
+    slot.pack = CatalogTreeAdapter::rbtree_node_ptr_value(slot.node);
+    for (; slot.index < slot.count; ++slot.index) {
+        const auto current = bindings::PackView(order.begin[slot.index], bindings).id_view();
+        if (current && *current == id) break;
+    }
+    if (!slot.node && slot.index == slot.count) return slot;
+    if (slot.pack && slot.index < slot.count && order.begin[slot.index] == slot.pack) return slot;
+    if (out_error) *out_error = "Native pack order and index disagree";
+    return std::nullopt;
+}
+
+} // namespace
+
+bool LiveCatalogService::hot_register_pack(const LivePackSpec& spec, std::string* out_error) {
+    return run_on_gl_thread([this, spec](std::string* err) {
+        return hot_register_pack_gl(spec, err);
+    }, out_error);
+}
+
+std::unique_ptr<LiveCatalogService::TempCatalogue> LiveCatalogService::parse_native_pack(
+        const LivePackSpec& spec, void*& pack, std::string* out_error) {
+    {
+        std::lock_guard lock(data_mutex_);
+        if (retained_catalogues_.size() >= kMaxSessionSongs * 2 + kMaxSessionPacks) {
+            if (out_error) *out_error = "Session retained native catalogue budget reached";
+            return nullptr;
+        }
+    }
+    auto temp = std::make_unique<TempCatalogue>();
+    reinterpret_cast<void (*)(void*)>(native_helpers_.catalogue_ctor)(temp->bytes);
+    // normalize_live_pack_json always returns exactly one object.
+    const std::string doc = "{\"packs\":[" + spec.pack_json + "]}";
+    {
+        ScopedListOverride override_doc(temp_packlist_override(), doc);
+        reinterpret_cast<void (*)(void*)>(native_helpers_.pack_parser)(temp->bytes);
+    }
+    const auto& tree = CatalogTreeAdapter::packs_by_id(temp->bytes, bindings_.get());
+    pack = CatalogTreeAdapter::rbtree_node_ptr_value(CatalogTreeAdapter::rbtree_find_string(tree, spec.pack_id));
+    if (!pack) {
+        if (out_error) *out_error = "Native pack parser did not produce pack '" + spec.pack_id + "'";
+        return nullptr;
+    }
+    return temp;
+}
+
+bool LiveCatalogService::hot_register_pack_gl(const LivePackSpec& spec, std::string* out_error) {
+    if (spec.pack_id.empty() || !is_valid_custom_song_id(spec.pack_id)) {
+        if (out_error) *out_error = "Invalid pack_id";
+        return false;
+    }
+    if (!valid_pack_position(spec, out_error)) return false;
+    if (spec.pack_json.empty()) {
+        if (out_error) *out_error = "pack_json is required";
+        return false;
+    }
+
+    auto normalized_pack = normalize_live_pack_json(spec.pack_json, spec.pack_id, out_error);
+    if (!normalized_pack) {
+        return false;
+    }
+    LivePackSpec safe_spec = spec;
+    safe_spec.pack_json = std::move(*normalized_pack);
+    return commit_pack_gl(safe_spec, nullptr, out_error);
+}
+
+bool LiveCatalogService::hot_update_pack(const LivePackUpdateSpec& patch, std::string* out_error) {
+    return run_on_gl_thread([this, patch](std::string* err) {
+        return hot_update_pack_gl(patch, err);
+    }, out_error);
+}
+
+bool LiveCatalogService::hot_update_pack_gl(const LivePackUpdateSpec& patch, std::string* out_error) {
+    if (patch.pack_id.empty() || is_reserved_official_pack_id(patch.pack_id)) {
+        if (out_error) *out_error = "Refused: cannot update official or reserved pack_id";
+        return false;
+    }
+    LivePackSpec updated;
+    {
+        std::lock_guard lock(data_mutex_);
+        auto pit = registered_packs_.find(patch.pack_id);
+        if (pit == registered_packs_.end()) {
+            if (out_error) *out_error = "Custom pack '" + patch.pack_id + "' is not hot-registered";
+            return false;
+        }
+        if (!patch.owner_mod_id.empty() && !pit->second.owner_mod_id.empty() &&
+            pit->second.owner_mod_id != patch.owner_mod_id) {
+            if (out_error) *out_error = "Refused: pack '" + patch.pack_id + "' is owned by another mod";
+            return false;
+        }
+        updated = pit->second;
+    }
+
+    if (!patch.pack_json.empty()) {
+        auto normalized = normalize_live_pack_json(patch.pack_json, patch.pack_id, out_error);
+        if (!normalized) return false;
+        updated.pack_json = std::move(*normalized);
+    }
+    if (!patch.cover_path.empty()) updated.cover_path = patch.cover_path;
+    if (patch.custom_category) updated.custom_category = *patch.custom_category;
+    // A new position supersedes both old anchors, including the opposite one.
+    const bool reposition = !patch.after_pack_id.empty() || !patch.before_pack_id.empty();
+    if (reposition) {
+        updated.after_pack_id = patch.after_pack_id;
+        updated.before_pack_id = patch.before_pack_id;
+    }
+    if (!valid_pack_position(updated, out_error)) return false;
+    return commit_pack_gl(updated, &patch, out_error);
+}
+
+// Both full registrations and patches must replace a changed native object
+// before publishing its JSON. A null patch denotes a full registration.
+bool LiveCatalogService::commit_pack_gl(const LivePackSpec& spec, const LivePackUpdateSpec* patch,
+                                        std::string* out_error) {
+    const bool reserved = !patch && is_reserved_official_pack_id(spec.pack_id);
+    const bool reposition = !patch || !patch->after_pack_id.empty() || !patch->before_pack_id.empty();
+    void* list = current_native_catalogue();
+    const auto& b = bindings_.get();
+    std::optional<PackSlot> slot;
+    if (hooks_installed_ && file_utils_hooked_ && list) {
+        slot = find_pack_slot(CatalogTreeAdapter::packs_order(list, b),
+                              CatalogTreeAdapter::packs_by_id(list, b), b, spec.pack_id, out_error);
+        if (!slot) return false;
+        if (patch && !slot->pack) {
+            if (out_error) *out_error = "Pack missing from native catalogue, retry after restore";
+            return false;
+        }
+    }
+
+    bool replace = false;
+    bool cover_changed = false;
+    std::optional<std::string> previous_owner;
+    {
+        std::lock_guard lock(data_mutex_);
+        const auto it = registered_packs_.find(spec.pack_id);
+        const auto* old = it == registered_packs_.end() ? nullptr : &it->second;
+        if (!reserved && old && !old->owner_mod_id.empty() && spec.owner_mod_id != old->owner_mod_id) {
+            if (out_error) *out_error = "Refused: pack '" + spec.pack_id + "' is owned by another mod";
+            return false;
+        }
+        if (old) previous_owner = old->owner_mod_id;
+        cover_changed = old && old->cover_path != spec.cover_path;
+        if (slot && slot->pack && !reserved) {
+            const bool owned = created_custom_pack_ptrs_.contains(slot->pack);
+            const bool changed = !old || old->pack_json != spec.pack_json;
+            if (patch && !owned && (changed || reposition)) {
+                if (out_error) *out_error = "Native pack is not owned by the live catalogue";
+                return false;
+            }
+            replace = owned && changed;
+        }
+    }
+
+    // Parsing calls into the host. Keep the previous registration and all
+    // external resources intact until the new native object is available.
+    void* pack = slot ? slot->pack : nullptr;
+    std::unique_ptr<TempCatalogue> temp;
+    if (slot && (!pack || replace)) {
+        temp = parse_native_pack(spec, pack, out_error);
+        if (!temp) return false;
+        if (current_native_catalogue() != list) {
+            if (out_error) *out_error = "Native catalogue changed during pack parsing";
+            return false;
+        }
+        auto current = find_pack_slot(CatalogTreeAdapter::packs_order(list, b),
+                                      CatalogTreeAdapter::packs_by_id(list, b), b, spec.pack_id, out_error);
+        if (!current) return false;
+        if (current->pack != slot->pack) {
+            if (out_error) *out_error = "Pack changed during native parsing";
+            return false;
+        }
+        slot = current;
+    }
+    {
+        std::lock_guard lock(data_mutex_);
+        const auto it = registered_packs_.find(spec.pack_id);
+        if (previous_owner.has_value() != (it != registered_packs_.end()) ||
+            (previous_owner && it->second.owner_mod_id != *previous_owner)) {
+            if (out_error) *out_error = "Pack registration changed before commit";
+            return false;
+        }
+        if (temp) {
+            auto& order = CatalogTreeAdapter::packs_order(list, b);
+            auto& by_id = CatalogTreeAdapter::packs_by_id(list, b);
+            retained_catalogues_.push_back(std::move(temp));
+            if (!reserved) created_custom_pack_ptrs_.insert(pack);
+            if (replace) {
+                order.begin[slot->index] = pack;
+                CatalogTreeAdapter::set_rbtree_node_ptr_value(slot->node, pack);
+                for (const auto& [_, song] : active_songs_) {
+                    if (song && song->native_song && song->spec.pack_id == spec.pack_id) {
+                        bindings::SongView(song->native_song, b).set_pack(pack);
+                    }
+                }
+            } else {
+                CatalogTreeAdapter::append_pointer_retiring_old(
+                    order, slot->count, pack, host_operator_new_, retired_pack_buffers_);
+                HostStringPtrPair pair(spec.pack_id, pack);
+                reinterpret_cast<void* (*)(void*, const void*, const void*)>(
+                    native_helpers_.pack_id_insert)(&by_id, &pair, &pair);
+                ++slot->count;
+            }
+        }
+        if (slot && (reposition || replace)) {
+            auto& order = CatalogTreeAdapter::packs_order(list, b);
+            CatalogTreeAdapter::position_pack({order.begin, slot->count}, slot->index,
+                reposition ? std::string_view(spec.after_pack_id) : std::string_view{},
+                reposition ? std::string_view(spec.before_pack_id) : std::string_view{}, b);
+        }
+        registered_packs_.insert_or_assign(spec.pack_id, spec);
+        if (!reserved && (!slot || created_custom_pack_ptrs_.contains(pack))) {
+            custom_pack_ids_.insert(spec.pack_id);
+            if (pack) {
+                retained_custom_pack_ptrs_.insert(pack);
+                custom_pack_ptrs_by_id_[spec.pack_id].insert(pack);
+            }
+            refresh_custom_entry_flags_locked();
+        }
+    }
+    if (replace) {
+        std::lock_guard lock(view_mutex_);
+        if (selected_pack_ == slot->pack) selected_pack_ = pack;
+        if (last_view_.pack == slot->pack) last_view_.pack = pack;
+    }
+    if (reserved) return true;
+    const bool explicit_cover = patch && !patch->cover_path.empty();
+    if (cover_changed || explicit_cover || (!patch && !spec.cover_path.empty())) {
+        mount_pack_cover_vfs(spec.pack_id, spec.cover_path);
+    }
+    if (catalog_ && (!patch || patch->custom_category)) {
+        catalog_->set_custom_pack_category(spec.pack_id, spec.custom_category);
+    }
+    if (cover_changed || explicit_cover) notify_pack_cover_changed();
+    if (slot && (patch || replace)) (void)refresh_song_list_gl();
+    return true;
+}
+
+bool LiveCatalogService::hot_unregister_pack(std::string_view owner_mod_id,
+                                             std::string_view pack_id,
+                                             bool cascade_songs,
+                                             std::string* out_error) {
+    const std::string owner_copy(owner_mod_id);
+    const std::string pid_copy(pack_id);
+    return run_on_gl_thread([this, owner_copy, pid_copy, cascade_songs](std::string* err) {
+        return hot_unregister_pack_gl(owner_copy, pid_copy, cascade_songs, err);
+    }, out_error);
+}
+
+std::unordered_set<const void*> LiveCatalogService::forget_pack_locked(const std::string& id) {
+    std::unordered_set<const void*> pointers;
+    if (auto entry = custom_pack_ptrs_by_id_.extract(id)) {
+        pointers = std::move(entry.mapped());
+        for (const auto* p : pointers) retained_custom_pack_ptrs_.erase(p);
+    }
+    custom_pack_ids_.erase(id);
+    registered_packs_.erase(id);
+    refresh_custom_entry_flags_locked();
+    return pointers;
+}
+
+bool LiveCatalogService::hot_unregister_pack_gl(std::string_view owner_mod_id,
+                                                std::string_view pack_id,
+                                                bool cascade_songs,
+                                                std::string* out_error) {
+    if (pack_id.empty() || is_reserved_official_pack_id(pack_id)) {
+        if (out_error) *out_error = "Refused: cannot unregister official or reserved pack_id";
+        return false;
+    }
+    const std::string pid(pack_id);
+    std::vector<std::string> pack_songs;
+    std::vector<std::string> pending_songs;
+    {
+        std::lock_guard lock(data_mutex_);
+        auto pit = registered_packs_.find(pid);
+        if (pit == registered_packs_.end()) {
+            if (out_error) *out_error = "Custom pack '" + pid + "' is not hot-registered";
+            return false;
+        }
+        if (!owner_mod_id.empty() && !pit->second.owner_mod_id.empty() &&
+            pit->second.owner_mod_id != owner_mod_id) {
+            if (out_error) *out_error = "Refused: pack '" + pid + "' is owned by another mod";
+            return false;
+        }
+        for (const auto& [sid, rec] : active_songs_) {
+            if (rec && rec->spec.pack_id == pid) pack_songs.push_back(sid);
+        }
+        for (const auto& song : restore_queue_) {
+            if (song.pack_id == pid) pending_songs.push_back(song.song_id);
+        }
+    }
+    if ((!pack_songs.empty() || !pending_songs.empty()) && !cascade_songs) {
+        if (out_error) {
+            *out_error = "Pack '" + pid + "' still contains custom songs (pass cascade_songs=true to remove them)";
+        }
+        return false;
+    }
+    if (!pack_songs.empty()) {
+        const auto unreg = hot_unregister_songs_gl(pack_songs);
+        if (!unreg.failed.empty()) {
+            if (out_error) *out_error = unreg.failed.front().second;
+            return false;
+        }
+    }
+
+    std::unordered_set<const void*> pack_ptrs;
+    {
+        std::lock_guard lock(data_mutex_);
+        pack_ptrs = forget_pack_locked(pid);
+        std::erase_if(restore_queue_, [&](const LiveSongSpec& s) { return s.pack_id == pid; });
+        std::erase_if(pending_songs, [&](const auto& id) { return active_songs_.contains(id); });
+    }
+    for (const auto& id : pending_songs) unmount_song_vfs(id);
+    unmount_pack_cover_vfs(pid);
+    if (catalog_) catalog_->set_custom_pack_category(pid, "");
+
+    void* list = current_native_catalogue();
+    if (hooks_installed_ && file_utils_hooked_ && list) {
+        const auto& b = bindings_.get();
+        auto& packs_order = CatalogTreeAdapter::packs_order(list, b);
+        auto& packs_by_id = CatalogTreeAdapter::packs_by_id(list, b);
+        size_t pack_count = 0;
+        if (CatalogTreeAdapter::safe_vector_size(packs_order, 4096, &pack_count)) {
+            std::vector<void*> remaining;
+            remaining.reserve(pack_count);
+            for (size_t i = 0; i < pack_count; ++i) {
+                void* p = packs_order.begin[i];
+                // After a database rebuild a host pack can reuse a former custom ID.
+                if (pack_ptrs.contains(p)) continue;
+                remaining.push_back(p);
+            }
+            if (remaining.size() != pack_count) {
+                const HostPointerVector new_vec = CatalogTreeAdapter::alloc_pointer_vector(remaining, host_operator_new_);
+                HostRbTree new_pack_tree{};
+                for (size_t i = 0; i < remaining.size(); ++i) {
+                    bindings::PackView pv(remaining[i], b);
+                    pv.set_ordinal(static_cast<uint32_t>(i + 1));
+                    std::string rid;
+                    if (CatalogTreeAdapter::read_host_string(pv.id_ptr(), &rid)) {
+                        HostStringPtrPair pair(rid, remaining[i]);
+                        reinterpret_cast<void* (*)(void*, const void*, const void*)>(
+                            native_helpers_.pack_id_insert)(&new_pack_tree, &pair, &pair);
+                    }
+                }
+                std::lock_guard lock(data_mutex_);
+                auto old = std::unique_ptr<LiveCatalogService::RetiredIndices, LiveCatalogService::RetiredIndicesDeleter>(new RetiredIndices());
+                old->indices.order = packs_order;
+                CatalogTreeAdapter::move_rbtree(old->indices.ids, packs_by_id);
+                packs_order = new_vec;
+                CatalogTreeAdapter::move_rbtree(packs_by_id, new_pack_tree);
+                retired_indices_.push_back(std::move(old));
+                ++index_swaps_;
+            }
+        }
+        {
+            std::lock_guard lock(view_mutex_);
+            if (selected_pack_ && pack_ptrs.count(selected_pack_) != 0) {
+                selected_pack_ = nullptr;
+            }
+            if (last_view_.pack && pack_ptrs.count(last_view_.pack) != 0) {
+                last_view_.pack = nullptr;
+            }
+        }
+        (void)refresh_song_list_gl();
+    }
+    log(ARK_LOG_INFO, "Hot-unregistered live Pack '" + pid + "'");
+    return true;
+}
+
+bool LiveCatalogService::move_custom_song(std::string_view owner_mod_id,
+                                          std::string_view song_id,
+                                          std::string_view target_pack_id,
+                                          std::string* out_error) {
+    const std::string owner_copy(owner_mod_id);
+    const std::string sid_copy(song_id);
+    const std::string pid_copy(target_pack_id);
+    return run_on_gl_thread([this, owner_copy, sid_copy, pid_copy](std::string* err) {
+        return move_custom_song_gl(owner_copy, sid_copy, pid_copy, err);
+    }, out_error);
+}
+
+bool LiveCatalogService::move_custom_song_gl(std::string_view owner_mod_id,
+                                             std::string_view song_id,
+                                             std::string_view target_pack_id,
+                                             std::string* out_error) {
+    if (song_id.empty() || is_official_song_id(song_id)) {
+        if (out_error) *out_error = "Refused: cannot move an official song";
+        return false;
+    }
+    if (target_pack_id.empty() || is_reserved_official_pack_id(target_pack_id)) {
+        if (out_error) *out_error = "Refused: target pack must be a non-official custom pack";
+        return false;
+    }
+
+    const std::string sid(song_id);
+    const std::string tpid(target_pack_id);
+    std::shared_ptr<RetainedSong> rec;
+    {
+        std::lock_guard lock(data_mutex_);
+        auto sit = active_songs_.find(sid);
+        if (sit == active_songs_.end() || !sit->second) {
+            if (out_error) *out_error = "Song '" + sid + "' is not hot-registered";
+            return false;
+        }
+        if (!owner_mod_id.empty() && !sit->second->spec.owner_mod_id.empty() &&
+            sit->second->spec.owner_mod_id != owner_mod_id) {
+            if (out_error) *out_error = "Refused: song '" + sid + "' is owned by another mod";
+            return false;
+        }
+        if (registered_packs_.find(tpid) == registered_packs_.end()) {
+            if (out_error) *out_error = "Target custom pack '" + tpid + "' is not hot-registered";
+            return false;
+        }
+        rec = sit->second;
+    }
+
+    auto rewritten_json = rewrite_live_song_pack_json(rec->spec.song_json, sid, tpid, out_error);
+    if (!rewritten_json) return false;
+
+    void* list = current_native_catalogue();
+    if (hooks_installed_ && file_utils_hooked_ && list && rec->native_song) {
+        const auto& b = bindings_.get();
+        auto& packs_by_id = CatalogTreeAdapter::packs_by_id(list, b);
+        bool corrupt = false;
+        void* pack_node = CatalogTreeAdapter::rbtree_find_string(packs_by_id, tpid, &corrupt);
+        if (!pack_node || corrupt) {
+            if (out_error) *out_error = "Target custom pack '" + tpid + "' not present in live PackList";
+            return false;
+        }
+        void* target_pack_ptr = CatalogTreeAdapter::rbtree_node_ptr_value(pack_node);
+        bindings::SongView(rec->native_song, b).set_pack(target_pack_ptr);
+    }
+
+    {
+        std::lock_guard lock(data_mutex_);
+        rec->spec.pack_id = tpid;
+        rec->spec.song_json = std::move(*rewritten_json);
+    }
+    if (hooks_installed_ && list) {
+        (void)refresh_song_list_gl();
+    }
+    log(ARK_LOG_INFO, "Moved custom Song '" + sid + "' to Pack '" + tpid + "'");
+    return true;
+}
+
+bool LiveCatalogService::set_pack_cover(std::string_view owner_mod_id,
+                                        std::string_view pack_id,
+                                        std::string_view host_image_path,
+                                        std::string* out_error) {
+    const std::string owner_copy(owner_mod_id);
+    const std::string pid_copy(pack_id);
+    const std::string img_copy(host_image_path);
+    return run_on_gl_thread([this, owner_copy, pid_copy, img_copy](std::string* err) {
+        return set_pack_cover_gl(owner_copy, pid_copy, img_copy, err);
+    }, out_error);
+}
+
+bool LiveCatalogService::set_pack_cover_gl(std::string_view owner_mod_id,
+                                           std::string_view pack_id,
+                                           std::string_view host_image_path,
+                                           std::string* out_error) {
+    if (pack_id.empty() || is_reserved_official_pack_id(pack_id)) {
+        if (out_error) *out_error = "Refused: cannot override cover for official or reserved pack_id";
+        return false;
+    }
+    const std::string pid(pack_id);
+    {
+        std::lock_guard lock(data_mutex_);
+        auto pit = registered_packs_.find(pid);
+        if (pit == registered_packs_.end()) {
+            if (out_error) *out_error = "Custom pack '" + pid + "' is not hot-registered";
+            return false;
+        }
+        if (!owner_mod_id.empty() && !pit->second.owner_mod_id.empty() &&
+            pit->second.owner_mod_id != owner_mod_id) {
+            if (out_error) *out_error = "Refused: pack '" + pid + "' is owned by another mod";
+            return false;
+        }
+        pit->second.cover_path.assign(host_image_path);
+    }
+    mount_pack_cover_vfs(pid, host_image_path);
+    notify_pack_cover_changed();
+    return true;
+}
+
+} // namespace ark::runtime

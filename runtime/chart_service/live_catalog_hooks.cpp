@@ -68,39 +68,19 @@ const std::string*& tls_packlist_override() noexcept {
 
 struct GetStringTag {
     using Service = LiveCatalogService;
-    static GameStdString invoke(LiveCatalogService* svc, GetStringFn next,
+    static GameStdString invoke(LiveCatalogService*, GetStringFn next,
                                 const void* self, const GameStdString* path) {
         if (path) {
-            const std::string_view sv = path->view();
-            if (const std::string* tmp_songs = tls_songlist_override(); tmp_songs && sv == "songs/songlist") {
+            const auto sv = path->view();
+            const auto* override_text = sv == "songs/songlist" ? tls_songlist_override()
+                                      : sv == "songs/packlist" ? tls_packlist_override() : nullptr;
+            if (override_text) {
                 GameStdString out{};
-                std::memset(&out, 0, sizeof(out));
-                if (GameStdStringBridge::init_from_view(&out, *tmp_songs)) {
-                    return out;
-                }
-            }
-            if (const std::string* tmp_packs = tls_packlist_override(); tmp_packs && sv == "songs/packlist") {
-                GameStdString out{};
-                std::memset(&out, 0, sizeof(out));
-                if (GameStdStringBridge::init_from_view(&out, *tmp_packs)) {
-                    return out;
-                }
-            }
-            if (svc) {
-                std::string overridden;
-                if (svc->handle_get_string_override(sv, &overridden)) {
-                    GameStdString out{};
-                    std::memset(&out, 0, sizeof(out));
-                    if (GameStdStringBridge::init_from_view(&out, overridden)) {
-                        return out;
-                    }
-                }
+                if (GameStdStringBridge::init_from_view(&out, *override_text)) return out;
             }
         }
         if (next) return next(self, path);
-        GameStdString empty{};
-        std::memset(&empty, 0, sizeof(empty));
-        return empty;
+        return {};
     }
 };
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ArkModLoader VERSION 2.9.0 LANGUAGES C CXX)
+project(ArkModLoader VERSION 3.0.0 LANGUAGES C CXX)
 set(ARK_LOADER_VERSION_STRING "${PROJECT_VERSION}-beta")
 
 set(CMAKE_C_STANDARD 11)
@@ -249,24 +249,35 @@ endif()
 ark_apply_sanitizers(ark_arcaea_bindings)
 
 # -----------------------------------------------------------------------------
-# Built-in Protected Mods Bundle (`mods_builtin/` -> `generated/builtin_mod_bundle.{hpp,cpp}`)
+# Keep the large font translation unit independent of Lua/UI edits.
 # -----------------------------------------------------------------------------
-file(GLOB_RECURSE ARK_BUILTIN_MOD_FILES CONFIGURE_DEPENDS
-    ${CMAKE_CURRENT_SOURCE_DIR}/mods_builtin/*
-)
-set(ARK_BUILTIN_BUNDLE_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_mod_bundle.hpp)
-set(ARK_BUILTIN_BUNDLE_CPP ${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_mod_bundle.cpp)
-add_custom_command(
-    OUTPUT ${ARK_BUILTIN_BUNDLE_HEADER} ${ARK_BUILTIN_BUNDLE_CPP}
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/pack_builtin_mods.py
-            --src ${CMAKE_CURRENT_SOURCE_DIR}/mods_builtin
-            --out ${ARK_BUILTIN_BUNDLE_HEADER}
-            --out-cpp ${ARK_BUILTIN_BUNDLE_CPP}
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/pack_builtin_mods.py ${ARK_BUILTIN_MOD_FILES}
-    COMMENT "Packing built-in protected mods into builtin_mod_bundle.{hpp,cpp}"
-    VERBATIM
-)
-add_custom_target(ark_builtin_mods_bundle DEPENDS ${ARK_BUILTIN_BUNDLE_HEADER} ${ARK_BUILTIN_BUNDLE_CPP})
+set(ARK_BUILTIN_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/mods_builtin")
+file(GLOB_RECURSE ARK_BUILTIN_FILES CONFIGURE_DEPENDS "${ARK_BUILTIN_ROOT}/*")
+file(GLOB_RECURSE ARK_BUILTIN_FONTS CONFIGURE_DEPENDS "${ARK_BUILTIN_ROOT}/ark.mod_manager/assets/Fonts/*")
+if (ARK_BUILTIN_FONTS)
+    list(REMOVE_ITEM ARK_BUILTIN_FILES ${ARK_BUILTIN_FONTS})
+endif()
+
+function(ark_pack_builtin_group group output)
+    # The list is also a dependency so removing the last file regenerates an empty group.
+    set(manifest "${CMAKE_CURRENT_BINARY_DIR}/generated/${group}.txt")
+    list(JOIN ARGN "\n" paths)
+    file(CONFIGURE OUTPUT "${manifest}" CONTENT "@paths@" @ONLY)
+    add_custom_command(
+        OUTPUT "${output}"
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/pack_builtin_mods.py
+                --src "${ARK_BUILTIN_ROOT}" --files "${manifest}" --group "${group}" --out-cpp "${output}"
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/pack_builtin_mods.py "${manifest}" ${ARGN}
+        COMMENT "Packing ${group} for the built-in mod manager"
+        VERBATIM
+    )
+endfunction()
+
+set(ARK_BUILTIN_BUNDLE_CPP "${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_mod_files.cpp")
+set(ARK_BUILTIN_FONT_BLOB_CPP "${CMAKE_CURRENT_BINARY_DIR}/generated/builtin_font_blob.cpp")
+ark_pack_builtin_group(files "${ARK_BUILTIN_BUNDLE_CPP}" ${ARK_BUILTIN_FILES})
+ark_pack_builtin_group(fonts "${ARK_BUILTIN_FONT_BLOB_CPP}" ${ARK_BUILTIN_FONTS})
+add_custom_target(ark_builtin_mods_bundle DEPENDS ${ARK_BUILTIN_BUNDLE_CPP} ${ARK_BUILTIN_FONT_BLOB_CPP})
 
 # -----------------------------------------------------------------------------
 # Embedded Read-Only Lua Standard Library (`runtime/lua_stdlib/*.lua` -> C++ bundle)
@@ -417,6 +428,8 @@ endif()
 if (((ANDROID OR IOS OR ARK_MONOLITHIC_BUNDLE) AND ARK_EXT_PRESENTATION) OR ARK_HOST_EXTENSION_TESTS)
     ark_add_standalone_extension(ark_ext_live_art_plugin ark_live_art_ext live_art ${ARK_EXT_PRESENTATION}
         extensions/live_art/plugin.cpp
+        extensions/live_art/flipbook_runtime.cpp
+        extensions/live_art/sprite3d_runtime.cpp
         extensions/live_art/live_art_lua_bridge.cpp
     )
     ark_add_standalone_extension(ark_ext_world_plugin ark_world_ext world ${ARK_EXT_PRESENTATION}
@@ -429,6 +442,8 @@ if (((ANDROID OR IOS OR ARK_MONOLITHIC_BUNDLE) AND ARK_EXT_PRESENTATION) OR ARK_
     )
     ark_add_standalone_extension(ark_ext_story_plugin ark_story_ext story ${ARK_EXT_PRESENTATION}
         extensions/story/plugin.cpp
+        extensions/story/vn_script_hooks.cpp
+        extensions/story/story_graph_service.cpp
         extensions/story/story_native_extensions.cpp
         extensions/story/story_lua_bridge.cpp
     )
@@ -437,10 +452,16 @@ endif()
 if (((ANDROID OR IOS OR ARK_MONOLITHIC_BUNDLE) AND ARK_EXT_PLAY) OR ARK_HOST_EXTENSION_TESTS)
     ark_add_standalone_extension(ark_ext_modes_plugin ark_modes_ext modes ${ARK_EXT_PLAY}
         extensions/modes/plugin.cpp
+        extensions/modes/modifiers.cpp
+        extensions/modes/modifiers_aff.cpp
+        extensions/modes/course_engine.cpp
         extensions/modes/modes_lua_bridge.cpp
     )
     ark_add_standalone_extension(ark_ext_replay_plugin ark_replay_ext replay ${ARK_EXT_PLAY}
         extensions/replay/plugin.cpp
+        extensions/replay/replay_codec.cpp
+        extensions/replay/replay_engine.cpp
+        extensions/replay/replay_settings_ui.cpp
         extensions/replay/replay_lua_bridge.cpp
     )
 endif()
@@ -484,6 +505,8 @@ if (IOS)
         platforms/ios/ios_http.mm
         platforms/ios/ios_native_plugins.mm
         platforms/ios/ios_platform_bridge.mm
+        platforms/ios/ios_platform_dialogs.mm
+        platforms/ios/ios_platform_files.mm
         platforms/ios/ios_runtime_config.mm
         platforms/ios/bootstrap.mm
     )

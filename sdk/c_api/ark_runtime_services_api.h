@@ -14,7 +14,7 @@ extern "C" {
 
 #define ARK_RUNTIME_SERVICES_API_MOD_ID "ark"
 #define ARK_RUNTIME_SERVICES_API_NAME "runtime_services"
-#define ARK_RUNTIME_SERVICES_API_VERSION 0x00010007u
+#define ARK_RUNTIME_SERVICES_API_VERSION 0x00010008u
 
 typedef bool (*ArkPauseTimelineQueryFn)(int32_t* current_ms, int32_t* duration_ms, void* user_data);
 typedef bool (*ArkPauseTimelineSeekFn)(int32_t target_ms, void* user_data);
@@ -123,6 +123,9 @@ typedef struct ArkRuntimeServicesAPI {
     bool (*settings_ui_close)(void);
     uint64_t (*pause_add_timeline_button)(const char* mod_id, const char* item_id, const char* title, ArkPauseTimelineQueryFn query, ArkPauseTimelineSeekFn seek, void* user_data);
     bool (*pause_remove_timeline_button)(const char* mod_id, uint64_t handle);
+    bool (*settings_mod_get_option)(const char* mod_id, const char* item_id, int32_t* out_option);
+    bool (*settings_mod_get_float)(const char* mod_id, const char* item_id, float* out_value);
+    bool (*settings_mod_set_option)(const char* mod_id, const char* item_id, int32_t option_index);
 } ArkRuntimeServicesAPI;
 
 #ifdef __cplusplus

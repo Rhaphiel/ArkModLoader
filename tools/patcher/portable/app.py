@@ -333,7 +333,7 @@ class DesktopAPI:
             allow_unbootstrapped=bool(form.get("allow_unbootstrapped")), strip_plugins=bool(form.get("strip_plugins")),
             enable_file_sharing=bool(form.get("file_sharing", True)), updater_settings=self._updater_config(settings, android and form.get("update_export", True)),
             keystore=_path(form.get("keystore")), key_alias=form.get("key_alias", "arkdebug"), key_password=form.get("key_password", ""),
-            app_label=form.get("app_label", "AMLoader").strip() if android else "", app_icon=icon if android else None,
+            app_label=form.get("app_label", "AMLoader").strip(), app_icon=icon,
             strip_assets=bool(form.get("strip_assets", False)),
             external_resource_permission={"on": True, "off": False}.get(form.get("external_resource_permission")),
         )

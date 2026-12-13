@@ -2,6 +2,7 @@
 
 #include "script_host/lua_script_host.hpp"
 
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -75,18 +76,15 @@ inline void push_mod_cfunction(lua_State* L, lua_CFunction fn, int identity_ud_i
 }
 
 struct LuaRefGuard {
-    LuaScriptHost* host = nullptr;
-    std::weak_ptr<bool> vm_token;
-    int ref = LUA_NOREF;
+    std::weak_ptr<LuaVmToken> vm_token;
+    int ref;
 
-    LuaRefGuard(LuaScriptHost* h, std::shared_ptr<bool> token, int r)
-        : host(h), vm_token(std::move(token)), ref(r) {}
+    LuaRefGuard(const std::shared_ptr<LuaVmToken>& token, int r) : vm_token(token), ref(r) {}
+    LuaRefGuard(const LuaRefGuard&) = delete;
+    LuaRefGuard& operator=(const LuaRefGuard&) = delete;
 
     ~LuaRefGuard() {
-        if (ref == LUA_NOREF || !host) return;
-        if (auto alive = vm_token.lock()) {
-            host->release_registry_ref(alive, ref);
-        }
+        if (auto token = vm_token.lock()) token->retire(ref);
     }
 };
 
@@ -108,12 +106,21 @@ inline std::string string_field(lua_State* L, int table, const char* key) {
     return result;
 }
 
-inline int32_t int_field(lua_State* L, int table, const char* key, int32_t fallback) {
+// Missing, fractional and out-of-range fields leave the caller's default
+// intact. Strict fields also reject strings and integer-valued Lua floats.
+template <typename T>
+std::optional<T> integer_field(lua_State* L, int table, const char* key, bool strict = false) {
     lua_getfield(L, table, key);
     int valid = 0;
     const auto value = lua_tointegerx(L, -1, &valid);
+    const bool accepted = valid && (!strict || lua_isinteger(L, -1)) && std::in_range<T>(value);
     lua_pop(L, 1);
-    return valid && value >= INT32_MIN && value <= INT32_MAX ? static_cast<int32_t>(value) : fallback;
+    if (!accepted) return std::nullopt;
+    return static_cast<T>(value);
+}
+
+inline int32_t int_field(lua_State* L, int table, const char* key, int32_t fallback) {
+    return integer_field<int32_t>(L, table, key).value_or(fallback);
 }
 
 inline void subscribe_host_event(lua_State* L, LuaScriptHost& host, idl::LuaEventSlot slot) {
@@ -175,43 +182,7 @@ inline std::string_view arg_sv(lua_State* L, int idx) {
 
 inline std::shared_ptr<LuaRefGuard> retain_lua_ref(lua_State* L, LuaScriptHost* host, int idx) {
     lua_pushvalue(L, idx);
-    return std::make_shared<LuaRefGuard>(host, host->vm_token(), luaL_ref(L, LUA_REGISTRYINDEX));
-}
-
-template <typename PushArgsFn>
-inline void invoke_lua_callback(LuaScriptHost* host,
-                                const std::shared_ptr<LuaRefGuard>& fn_guard,
-                                const std::string& mod_id,
-                                const char* error_prefix,
-                                int nargs,
-                                PushArgsFn&& push_args,
-                                bool notify_error_cb = true) {
-    if (!host || !fn_guard) return;
-    auto tok = fn_guard->vm_token.lock();
-    if (!tok) return;
-    std::string err_msg;
-    LuaScriptHost::ModErrorCallback err_cb;
-    {
-        std::lock_guard lock(host->vm_mutex());
-        LuaScriptHost::ScopedVm selected(*host, tok);
-        lua_State* L = selected.state();
-        if (!L) return;
-        lua_rawgeti(L, LUA_REGISTRYINDEX, fn_guard->ref);
-        push_args(L);
-        host->reset_watchdog();
-        if (lua_pcall(L, nargs, 0, 0) != LUA_OK) {
-            const char* err = lua_tostring(L, -1);
-            err_msg = err ? err : error_prefix;
-            if (notify_error_cb) {
-                host->log(ARK_LOG_ERROR, std::string(error_prefix) + " (" + mod_id + "): " + err_msg);
-                err_cb = host->error_callback();
-            } else {
-                host->log(ARK_LOG_ERROR, std::string(error_prefix) + ": " + err_msg);
-            }
-            lua_pop(L, 1);
-        }
-    }
-    if (err_cb && !err_msg.empty()) err_cb(mod_id, err_msg, false);
+    return std::make_shared<LuaRefGuard>(host->vm_token(), luaL_ref(L, LUA_REGISTRYINDEX));
 }
 
 template <typename PushArgsFn, typename HandleResultFn>
@@ -234,25 +205,34 @@ inline void invoke_lua_callback_ret(LuaScriptHost* host,
         LuaScriptHost::ScopedVm selected(*host, tok);
         lua_State* L = selected.state();
         if (!L) return;
-        lua_rawgeti(L, LUA_REGISTRYINDEX, fn_guard->ref);
-        push_args(L);
         host->reset_watchdog();
-        if (lua_pcall(L, nargs, nresults, 0) != LUA_OK) {
-            const char* err = lua_tostring(L, -1);
-            err_msg = err ? err : error_prefix;
+        if (!protected_invoke(L, [&](lua_State* vm) {
+                lua_rawgeti(vm, LUA_REGISTRYINDEX, fn_guard->ref);
+                push_args(vm);
+                lua_call(vm, nargs, nresults);
+                handle_results(vm);
+            }, &err_msg)) {
             if (notify_error_cb) {
                 host->log(ARK_LOG_ERROR, std::string(error_prefix) + " (" + mod_id + "): " + err_msg);
                 err_cb = host->error_callback();
             } else {
                 host->log(ARK_LOG_ERROR, std::string(error_prefix) + ": " + err_msg);
             }
-            lua_pop(L, 1);
-        } else {
-            handle_results(L);
-            lua_pop(L, nresults);
         }
     }
     if (err_cb && !err_msg.empty()) err_cb(mod_id, err_msg, false);
+}
+
+template <typename PushArgsFn>
+inline void invoke_lua_callback(LuaScriptHost* host,
+                                const std::shared_ptr<LuaRefGuard>& fn_guard,
+                                const std::string& mod_id,
+                                const char* error_prefix,
+                                int nargs,
+                                PushArgsFn&& push_args,
+                                bool notify_error_cb = true) {
+    invoke_lua_callback_ret(host, fn_guard, mod_id, error_prefix, nargs, 0,
+                            std::forward<PushArgsFn>(push_args), [](lua_State*) {}, notify_error_cb);
 }
 
 } // namespace ark::runtime::lua_bind

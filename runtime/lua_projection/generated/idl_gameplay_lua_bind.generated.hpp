@@ -6,20 +6,14 @@ int lua_game_register_track_lane(lua_State* L);
 int lua_game_set_track_lane_mesh(lua_State* L);
 int lua_game_set_mesh_3d(lua_State* L);
 int lua_game_read_track_touches(lua_State* L);
-int lua_game_project_world_to_screen(lua_State* L);
 int lua_game_get_scene(lua_State* L);
 int lua_game_set_side(lua_State* L);
-int lua_game_set_background(lua_State* L);
-int lua_game_set_metadata(lua_State* L);
-int lua_game_get_chart_revision(lua_State* L);
-int lua_game_get_chart_aff(lua_State* L);
 int lua_game_get_chart_doc(lua_State* L);
 int lua_game_apply_chart_aff(lua_State* L);
 int lua_game_edit_chart(lua_State* L);
 int lua_game_add_note(lua_State* L);
 int lua_game_update_note(lua_State* L);
 int lua_game_remove_note(lua_State* L);
-int lua_game_get_scroll_speed(lua_State* L);
 int lua_game_set_scroll_speed(lua_State* L);
 int lua_game_set_bpm_base(lua_State* L);
 int lua_game_preview_seek(lua_State* L);
@@ -513,13 +507,41 @@ static int lua_game_get_track_lane_quad(lua_State* L) {
     return 1;
 }
 
+static int lua_game_project_world_to_screen(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    const auto arg1 = static_cast<float>(luaL_checknumber(L, 1));
+    const auto arg2 = static_cast<float>(luaL_checknumber(L, 2));
+    const auto arg3 = static_cast<float>(luaL_checknumber(L, 3));
+    auto* service = host ? host->service<IGameplayPort>() : nullptr;
+    if (!host || !host->flag("gameplay_camera_available") || !service) {
+        lua_pushnumber(L, static_cast<lua_Number>(0.0));
+        lua_pushnumber(L, static_cast<lua_Number>(0.0));
+        lua_pushboolean(L, static_cast<bool>(false));
+        lua_pushnumber(L, static_cast<lua_Number>(1.0));
+        return 4;
+    }
+    const auto value = service->project_world_to_screen(arg1, arg2, arg3);
+    if (!value) {
+        lua_pushnumber(L, static_cast<lua_Number>(0.0));
+        lua_pushnumber(L, static_cast<lua_Number>(0.0));
+        lua_pushboolean(L, static_cast<bool>(false));
+        lua_pushnumber(L, static_cast<lua_Number>(1.0));
+        return 4;
+    }
+    lua_pushnumber(L, static_cast<lua_Number>(value->x));
+    lua_pushnumber(L, static_cast<lua_Number>(value->y));
+    lua_pushboolean(L, static_cast<bool>(value->visible));
+    lua_pushnumber(L, static_cast<lua_Number>(value->ndc_z));
+    return 4;
+}
+
 static int lua_game_get_active_notes(lua_State* L) {
     const auto arg1 = static_cast<int32_t>(luaL_optinteger(L, 1, 200));
     const auto arg2 = static_cast<int32_t>(luaL_optinteger(L, 2, 1200));
     const auto arg3 = lua_toboolean(L, 3) != 0;
     const auto arg4 = lua_isnoneornil(L, 4) ? true : (lua_toboolean(L, 4) != 0);
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<ILiveChartPort>() : nullptr;
     if (!service) {
         lua_newtable(L);
         return 1;
@@ -540,7 +562,7 @@ static int lua_game_draw_hitboxes(lua_State* L) {
     const auto arg4 = static_cast<float>(luaL_optnumber(L, 4, 2.0));
     const auto arg5 = lua_isnoneornil(L, 5) ? true : (lua_toboolean(L, 5) != 0);
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<ILiveChartPort>() : nullptr;
     if (!service) {
         lua_pushinteger(L, static_cast<lua_Integer>(0));
         return 1;
@@ -571,7 +593,7 @@ static int lua_game_set_time_frozen(lua_State* L) {
     const auto arg1 = lua_toboolean(L, 1) != 0;
     const auto arg2 = luaL_optinteger(L, 2, -1);
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<IGameplaySandboxPort>() : nullptr;
     if (!service) {
         lua_pushboolean(L, static_cast<bool>(false));
         return 1;
@@ -586,7 +608,7 @@ static int lua_game_set_time_frozen(lua_State* L) {
 
 static int lua_game_is_time_frozen(lua_State* L) {
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<IGameplaySandboxPort>() : nullptr;
     if (!service) {
         lua_pushboolean(L, static_cast<bool>(false));
         return 1;
@@ -598,7 +620,7 @@ static int lua_game_is_time_frozen(lua_State* L) {
 static int lua_game_set_finish_suppressed(lua_State* L) {
     const auto arg1 = lua_toboolean(L, 1) != 0;
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<IGameplaySandboxPort>() : nullptr;
     if (!service) {
         lua_pushboolean(L, static_cast<bool>(false));
         return 1;
@@ -609,7 +631,7 @@ static int lua_game_set_finish_suppressed(lua_State* L) {
 
 static int lua_game_is_finish_suppressed(lua_State* L) {
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<IGameplaySandboxPort>() : nullptr;
     if (!service) {
         lua_pushboolean(L, static_cast<bool>(false));
         return 1;
@@ -621,7 +643,7 @@ static int lua_game_is_finish_suppressed(lua_State* L) {
 static int lua_game_set_blank_sandbox(lua_State* L) {
     const auto arg1 = lua_toboolean(L, 1) != 0;
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<IGameplaySandboxPort>() : nullptr;
     if (!service) {
         lua_pushboolean(L, static_cast<bool>(false));
         return 1;
@@ -632,7 +654,7 @@ static int lua_game_set_blank_sandbox(lua_State* L) {
 
 static int lua_game_is_blank_sandbox(lua_State* L) {
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<IGameplaySandboxPort>() : nullptr;
     if (!service) {
         lua_pushboolean(L, static_cast<bool>(false));
         return 1;
@@ -643,7 +665,7 @@ static int lua_game_is_blank_sandbox(lua_State* L) {
 
 static int lua_game_exit_sandbox(lua_State* L) {
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<IGameplaySandboxPort>() : nullptr;
     if (!service) {
         lua_pushboolean(L, static_cast<bool>(false));
         return 1;
@@ -654,7 +676,7 @@ static int lua_game_exit_sandbox(lua_State* L) {
 
 static int lua_game_spawn_sandbox(lua_State* L) {
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<IGameplaySandboxPort>() : nullptr;
     if (!service) {
         lua_pushboolean(L, false);
         lua_pushstring(L, "GameplayContext unavailable");
@@ -665,12 +687,8 @@ static int lua_game_spawn_sandbox(lua_State* L) {
         lua_getfield(L, 1, "song_id");
         if (const char* s_ = lua_tostring(L, -1)) arg1.song_id = s_;
         lua_pop(L, 1);
-        lua_getfield(L, 1, "difficulty");
-        if ((lua_isinteger(L, -1) || lua_isnumber(L, -1))) arg1.difficulty = static_cast<int32_t>(lua_tointeger(L, -1));
-        lua_pop(L, 1);
-        lua_getfield(L, 1, "side");
-        if ((lua_isinteger(L, -1) || lua_isnumber(L, -1))) arg1.side = static_cast<int32_t>(lua_tointeger(L, -1));
-        lua_pop(L, 1);
+        if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "difficulty")) arg1.difficulty = *v_;
+        if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "side")) arg1.side = *v_;
         lua_getfield(L, 1, "track_texture");
         if (const char* s_ = lua_tostring(L, -1)) arg1.track_texture = s_;
         lua_pop(L, 1);
@@ -695,12 +713,7 @@ static int lua_game_spawn_sandbox(lua_State* L) {
         lua_getfield(L, 1, "suppress_finish");
         if (lua_isboolean(L, -1)) arg1.suppress_finish = (lua_toboolean(L, -1) != 0);
         lua_pop(L, 1);
-        lua_getfield(L, 1, "frozen_ms");
-        if (lua_isnumber(L, -1)) {
-            const auto iv_ = lua_tointeger(L, -1);
-            if (std::in_range<int32_t>(iv_)) arg1.frozen_ms = static_cast<int32_t>(iv_);
-        }
-        lua_pop(L, 1);
+        if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "frozen_ms")) arg1.frozen_ms = *v_;
     }
     std::string error;
     const bool ok = service->spawn_sandbox(std::move(arg1), &error);
@@ -714,7 +727,7 @@ static int lua_game_spawn_sandbox(lua_State* L) {
 
 static int lua_game_has_pending_sandbox(lua_State* L) {
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<IGameplaySandboxPort>() : nullptr;
     if (!service) {
         lua_pushboolean(L, static_cast<bool>(false));
         return 1;
@@ -723,12 +736,85 @@ static int lua_game_has_pending_sandbox(lua_State* L) {
     return 1;
 }
 
+static int lua_game_set_background(lua_State* L) {
+    const auto arg1 = luaL_checkstring(L, 1);
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<IGameplayPort>() : nullptr;
+    if (!service || (!lua_isnoneornil(L, 2) && lua_bind::check_handle(L, 2) != service->scene_handle())) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    lua_pushboolean(L, static_cast<bool>(service->set_background_texture(arg1)));
+    return 1;
+}
+
+static int lua_game_set_metadata(lua_State* L) {
+    const auto arg1 = luaL_optstring(L, 1, "");
+    const auto arg2 = luaL_optstring(L, 2, "");
+    const auto arg3 = luaL_optstring(L, 3, "");
+    const auto arg4 = luaL_optstring(L, 4, "");
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<IGameplayPort>() : nullptr;
+    if (!service || (!lua_isnoneornil(L, 5) && lua_bind::check_handle(L, 5) != service->scene_handle())) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    lua_pushboolean(L, static_cast<bool>(service->set_song_metadata(arg1, arg2, arg3, arg4)));
+    return 1;
+}
+
+static int lua_game_get_chart_revision(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<IGameplayPort>() : nullptr;
+    if (!service || (!lua_isnoneornil(L, 1) && lua_bind::check_handle(L, 1) != service->scene_handle())) {
+        lua_pushinteger(L, static_cast<lua_Integer>(0));
+        return 1;
+    }
+    lua_pushinteger(L, static_cast<lua_Integer>(service->chart_revision()));
+    return 1;
+}
+
+static int lua_game_get_chart_aff(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<ILiveChartPort>() : nullptr;
+    if (!service || (!lua_isnoneornil(L, 1) && lua_bind::check_handle(L, 1) != service->scene_handle())) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const auto value = service->get_live_aff_text();
+    if (!value) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushlstring(L, (*value).data(), (*value).size());
+    return 1;
+}
+
+static int lua_game_get_scroll_speed(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<IGameplayPort>() : nullptr;
+    if (!service || (!lua_isnoneornil(L, 1) && lua_bind::check_handle(L, 1) != service->scene_handle())) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const auto value = service->read_scroll_timing_state();
+    if (!value.active) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushnumber(L, static_cast<lua_Number>(value.scroll_speed));
+    lua_pushnumber(L, static_cast<lua_Number>(value.scroll_factor));
+    lua_pushnumber(L, static_cast<lua_Number>(value.current_raw_bpm));
+    lua_pushnumber(L, static_cast<lua_Number>(value.current_effective_bpm));
+    return 4;
+}
+
 static int lua_game_get_track_depth_at(lua_State* L) {
     const auto arg1 = luaL_checkinteger(L, 1);
     const auto arg2 = luaL_checkinteger(L, 2);
     const auto arg3 = luaL_checkinteger(L, 3);
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<ILiveChartPort>() : nullptr;
     if (!service) {
         lua_pushnil(L);
         return 1;
@@ -748,7 +834,7 @@ static int lua_game_get_track_depth_at(lua_State* L) {
 
 static int lua_game_has_hot_rebuild(lua_State* L) {
     auto* host = lua_bind::get_host(L);
-    auto* service = host ? host->service<GameplayContext>() : nullptr;
+    auto* service = host ? host->service<ILiveChartPort>() : nullptr;
     if (!service) {
         lua_pushboolean(L, static_cast<bool>(false));
         return 1;
@@ -904,9 +990,7 @@ static int lua_game_prepare_segment(lua_State* L) {
     const auto arg1 = static_cast<int32_t>(luaL_checkinteger(L, 1));
     PrepareSegmentOptions arg2{};
     if (lua_istable(L, 2)) {
-        lua_getfield(L, 2, "lead_real_ms");
-        if ((lua_isinteger(L, -1) || lua_isnumber(L, -1))) arg2.lead_real_ms = static_cast<int32_t>(lua_tointeger(L, -1));
-        lua_pop(L, 1);
+        if (auto v_ = lua_bind::integer_field<int32_t>(L, 2, "lead_real_ms")) arg2.lead_real_ms = *v_;
         lua_getfield(L, 2, "freeze_enwiden");
         if (lua_isboolean(L, -1)) arg2.freeze_enwiden = (lua_toboolean(L, -1) != 0);
         lua_pop(L, 1);
@@ -919,12 +1003,7 @@ static int lua_game_prepare_segment(lua_State* L) {
         lua_getfield(L, 2, "keep_combo");
         if (lua_isboolean(L, -1)) arg2.keep_combo = (lua_toboolean(L, -1) != 0);
         lua_pop(L, 1);
-        lua_getfield(L, 2, "strict_end_ms");
-        if (lua_isnumber(L, -1)) {
-            const auto iv_ = lua_tointeger(L, -1);
-            if (std::in_range<int32_t>(iv_)) arg2.strict_end_ms = static_cast<int32_t>(iv_);
-        }
-        lua_pop(L, 1);
+        if (auto v_ = lua_bind::integer_field<int32_t>(L, 2, "strict_end_ms")) arg2.strict_end_ms = *v_;
     }
     auto* host = lua_bind::get_host(L);
     auto* service = host ? host->service<IGameplayPort>() : nullptr;

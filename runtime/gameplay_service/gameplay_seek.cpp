@@ -14,6 +14,8 @@
 #include <span>
 #include <utility>
 
+#include "audio_service/audio_port.hpp"
+#include "sandbox_service/isolation_port.hpp"
 #include "ark/core/shadow_vtable_manager.hpp"
 #include "game/platform_bindings.hpp"
 #include "game/targets.hpp"
@@ -1410,7 +1412,10 @@ bool GameplayContext::set_blank_sandbox_mode(bool enabled) {
     const auto timeline = gm ? gm.timeline() : bindings::GameTimelineView(nullptr, b);
     if (!gm || !timeline) return false;
     auto notes = collect_chart_notes(gm.raw());
-    if (!notes) return false;
+    if (!notes) {
+        if (logger_) logger_->log(ARK_LOG_WARN, "GameplayContext", "Blank sandbox received invalid chart note ranges");
+        return false;
+    }
 
     decltype(native_game_model_set_paused_) gm_set_paused = nullptr;
     {
@@ -1438,7 +1443,10 @@ bool GameplayContext::set_blank_sandbox_mode(bool enabled) {
         }
         blank_was_frozen_ = is_time_frozen();
         blank_was_suppressed_ = is_finish_suppressed();
-        if (!telemetry_->set_finish_suppressed(scene, true)) return false;
+        if (!telemetry_->set_finish_suppressed(scene, true)) {
+            if (logger_) logger_->log(ARK_LOG_WARN, "GameplayContext", "Blank sandbox needs the GameScene finish hook");
+            return false;
+        }
 
         // Freeze GameModel + GameTimeline silently (NO GameScene::setPaused -> NO PauseOverlay!).
         set_silent_timeline_freeze(true);
@@ -1675,14 +1683,20 @@ bool GameplayContext::tick_pending_sandbox() {
         pending_sandbox_.reset();
         return false;
     }
-    // Loading may attach the GameScene before GameModel is available.
-    if (!bindings::GameSceneView(scene, bindings_.get()).game_model()) return false;
-    if (apply_sandbox_options_on_active_scene(*opts)) {
+    // Wait for the model and clock, then consume this launch once. Applying
+    // the options can run callbacks that enqueue another launch.
+    const auto model = bindings::GameSceneView(scene, bindings_.get()).game_model();
+    if (!model || (opts->blank && !model.timeline())) return false;
+    {
         std::lock_guard lock(mutex_);
-        pending_sandbox_.reset();
-        return true;
+        if (scene != active_scene_ || !pending_sandbox_) return false;
+        opts = std::exchange(pending_sandbox_, std::nullopt);
     }
-    return false;
+    const bool applied = apply_sandbox_options_on_active_scene(*opts);
+    if (!applied && logger_) {
+        logger_->log(ARK_LOG_WARN, "GameplayContext", "Sandbox launch rejected by active GameScene");
+    }
+    return applied;
 }
 
 bool GameplayContext::has_pending_sandbox() const {

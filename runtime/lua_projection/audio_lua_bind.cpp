@@ -35,38 +35,10 @@ static void latch_gameplay_audio_mutation(ISandboxIsolationPort* isolator,
     }
 }
 
-int lua_audio_get_length_ms(lua_State* L) {
-    auto* host = get_host(L);
-    auto* audio = host ? host->service<FmodAudioService>() : nullptr;
-    int32_t len = 0;
-    if (audio && lua_isnoneornil(L, 1)) {
-        len = audio->active_bgm_length_ms();
-    } else if (audio) {
-        const char* id = luaL_checkstring(L, 1);
-        if (is_valid_custom_song_id(id)) len = audio->loaded_song_length_ms(id);
-    }
-    lua_pushinteger(L, static_cast<lua_Integer>(len));
-    return 1;
-}
-
-int lua_audio_add_sfx_resolver(lua_State* L) {
-    auto* host = get_host(L);
-    luaL_checktype(L, 1, LUA_TFUNCTION);
-    auto* audio = host ? host->service<FmodAudioService>() : nullptr;
-    if (!audio) { lua_pushinteger(L, 0); return 1; }
-    auto g = retain_lua_ref(L, host, 1);
-    const std::string mod_id = caller_mod_id(L);
-    lua_pushinteger(L, static_cast<lua_Integer>(audio->add_sfx_path_resolver(
-        mod_id, [host, g, mod_id](std::string_view raw_path) {
-            std::optional<std::string> out;
-            invoke_lua_callback_ret(host, g, mod_id, "SFX resolver error", 1, 1,
-                [raw_path](lua_State* vm) { lua_pushlstring(vm, raw_path.data(), raw_path.size()); },
-                [&out](lua_State* vm) {
-                    if (lua_isstring(vm, -1)) { size_t n = 0; if (const char* s = lua_tolstring(vm, -1, &n); s && n > 0) out.emplace(s, n); }
-                });
-            return out;
-        }, static_cast<int32_t>(luaL_optinteger(L, 2, 0)))));
-    return 1;
+static int32_t audio_get_length_ms_lua(FmodAudioService& audio, lua_State* L) {
+    if (lua_isnoneornil(L, 1)) return audio.active_bgm_length_ms();
+    const char* id = luaL_checkstring(L, 1);
+    return is_valid_custom_song_id(id) ? audio.loaded_song_length_ms(id) : 0;
 }
 
 template <typename Method, typename... Args>
@@ -106,21 +78,17 @@ int lua_audio_extract_waveform(lua_State* L) {
     luaL_checktype(L, cb_idx, LUA_TFUNCTION);
     auto* audio = host ? host->service<FmodAudioService>() : nullptr;
     if (!audio) { lua_pushnil(L); lua_pushliteral(L, "FmodAudioService unavailable"); return 2; }
-
     const std::string song_id = lua_bind::string_field(L, 1, "song_id");
     const int32_t diff = lua_bind::int_field(L, 1, "difficulty", -1);
     std::optional<std::string> custom_audio;
     if (!song_id.empty()) {
-        if (auto* live = host->service<LiveCatalogService>()) {
-            custom_audio = live->resolve_custom_audio_path(song_id, diff, false);
-        }
+        if (auto* live = host->service<LiveCatalogService>()) custom_audio = live->resolve_custom_audio_path(song_id, diff, false);
     }
     auto* vfs = host->service<IVfsPort>();
     const std::string resolved = FmodAudioService::resolve_waveform_source_path(
         song_id, diff, lua_bind::string_field(L, 1, "path"), custom_audio,
         [vfs](std::string_view p) { return vfs ? vfs->resolve_host_path(p) : std::nullopt; });
     if (resolved.empty()) { lua_pushnil(L); lua_pushliteral(L, "Unable to resolve audio source path"); return 2; }
-
     WaveformRequest req{};
     req.resolved_path = resolved;
     if (!song_id.empty()) req.cache_key_hint = song_id + ":" + std::to_string(diff) + ":" + resolved;

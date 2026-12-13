@@ -660,7 +660,9 @@ function M.open_panel(skip_intro_anim, initial_scroll, host_root_override)
     local function on_reload()
         state.pending_delete_id = nil
         local res = ark.manager.reload_all()
-        if res and res.safe_mode then
+        if res and res.busy then
+            state.status_text = "其他操作正在进行，本次未重载，请稍后重试"
+        elseif res and res.safe_mode then
             state.status_text = res.safe_mode_exit_scheduled
                 and "当前仍处于安全模式，请重启游戏以完成退出并加载 Mod"
                 or "当前处于安全模式，用户 Mod 已暂停；请先退出安全模式并重启"
@@ -679,7 +681,11 @@ function M.open_panel(skip_intro_anim, initial_scroll, host_root_override)
     local function on_exit_safe()
         state.pending_delete_id = nil
         local res = ark.manager.exit_safe_mode()
-        if res and res.requires_restart then
+        if not res then
+            state.status_text = "未收到退出安全模式的结果"
+        elseif res.busy then
+            state.status_text = "其他操作正在进行，未退出安全模式，请稍后重试"
+        elseif res.requires_restart then
             state.status_text = "已计划下次启动退出安全模式，请重启游戏生效（已隔离 Mod 仍保持隔离）"
         else
             state.status_text = "已重置安全模式状态并重新加载用户 Mod"

@@ -305,6 +305,31 @@ private:
         std::filesystem::path source_dir;
     };
 
+    enum class LifecycleOp : uint8_t {
+        None = 0,
+        Reload,
+        Install,
+        Delete,
+        Restore,
+        Export,
+        Toggle,
+        Quarantine,
+    };
+
+    class LifecycleGate {
+    public:
+        LifecycleGate(const HotReloadManager& owner, LifecycleOp op, std::string* busy_error = nullptr);
+        ~LifecycleGate();
+        LifecycleGate(const LifecycleGate&) = delete;
+        LifecycleGate& operator=(const LifecycleGate&) = delete;
+        [[nodiscard]] explicit operator bool() const noexcept { return owner_ != nullptr; }
+
+    private:
+        const HotReloadManager* owner_ = nullptr;
+    };
+
+    static const char* busy_message(LifecycleOp op) noexcept;
+    ReloadSummary reload_after_mutation();
     ReloadSummary reload_internal(bool include_protected_system_mods, bool native_startup = false);
     void evaluate_manifest_gate(const core::ModManifest& m,
                                 uint32_t granted_mask,
@@ -333,17 +358,16 @@ private:
     void mount_mod_assets(const core::ModManifest& mod);
     SingleReloadResult reload_mod_impl(std::string_view mod_id,
                                        const std::vector<core::ModManifest>* pre_scanned);
-    bool apply_saved_change(const std::string& id, bool enabling, std::string* error);
-    void recover_interrupted_installs();
-    [[nodiscard]] bool recover_interrupted_installs_locked();
+    bool apply_saved_change_gated(const std::string& id, bool enabling, std::string* error);
+    [[nodiscard]] bool recover_interrupted_installs_gated();
     static std::string derive_mod_dir(const core::ModManifest& m);
     static bool is_safe_mod_folder_name(std::string_view id) noexcept;
 
     HotReloadConfig b_;
-    mutable std::mutex install_mutex_;
     std::atomic<bool> restore_recovery_pending_ = false;
     bool pending_committed_install_ = false;
     mutable std::mutex mutex_;
+    mutable LifecycleOp active_op_ = LifecycleOp::None;
     std::unordered_map<std::string, bool> toggle_overrides_;
     std::unordered_map<std::string, uint32_t> granted_consents_;
     std::unordered_map<std::string, std::string> state_write_errors_;

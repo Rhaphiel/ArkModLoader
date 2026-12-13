@@ -446,7 +446,17 @@ lua:
               - [cstr, 1]
               - [cstr, 2]
               - [cstr, 3, OK]
-              - [move, [call_fn, make_lua_dialog_cb, [lua_state], [host], [constant, 4]]]
+              - - lua_cb
+                - 4
+                - optional: true
+                  cpp_type: PlatformBridgeService::DialogCallback
+                  error_label: "platform dialog"
+                  params:
+                    - [uint64_t, req_id]
+                    - [bool, accepted, bool]
+                    - ["const std::string&", text, string]
+                  extra_pushes:
+                    - [param, req_id, integer]
             capability_guard: [ARK_CAP_PLATFORM_UI, "missing required capability 'platform_ui'"]
             missing_nil_error: "platform_bridge unavailable"
             result: integer
@@ -469,7 +479,17 @@ lua:
               - [cstr, 2]
               - [cstr, 3, OK]
               - [cstr, 4, Cancel]
-              - [move, [call_fn, make_lua_dialog_cb, [lua_state], [host], [constant, 5]]]
+              - - lua_cb
+                - 5
+                - optional: true
+                  cpp_type: PlatformBridgeService::DialogCallback
+                  error_label: "platform dialog"
+                  params:
+                    - [uint64_t, req_id]
+                    - [bool, accepted, bool]
+                    - ["const std::string&", text, string]
+                  extra_pushes:
+                    - [param, req_id, integer]
             capability_guard: [ARK_CAP_PLATFORM_UI, "missing required capability 'platform_ui'"]
             missing_nil_error: "platform_bridge unavailable"
             result: integer
@@ -493,7 +513,17 @@ lua:
               - [cstr, 3, ""]
               - [cstr, 4, OK]
               - [cstr, 5, Cancel]
-              - [move, [call_fn, make_lua_dialog_cb, [lua_state], [host], [constant, 6]]]
+              - - lua_cb
+                - 6
+                - optional: true
+                  cpp_type: PlatformBridgeService::DialogCallback
+                  error_label: "platform dialog"
+                  params:
+                    - [uint64_t, req_id]
+                    - [bool, accepted, bool]
+                    - ["const std::string&", text, string]
+                  extra_pushes:
+                    - [param, req_id, integer]
             capability_guard: [ARK_CAP_PLATFORM_UI, "missing required capability 'platform_ui'"]
             missing_nil_error: "platform_bridge unavailable"
             result: integer
@@ -565,6 +595,19 @@ lua:
           source_file: runtime/lua_projection/platform_lua_bind.cpp
           c_equiv: ArkPlatformBridgeAPI.pick_file
         - name: extract_zip_secure
+          bind:
+            function: extract_zip_secure_lua
+            args:
+              - [host]
+              - [mod_id]
+              - [cstr, 1]
+              - [cstr, 2]
+            before_service: 0
+            capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'"]
+            result: ok_fields_or_err
+            ok_values:
+              - [integer, file_count]
+              - [integer, total_bytes]
           c_fn: lua_platform_extract_zip_secure
           capability: ARK_CAP_PLATFORM_UI
           tier: privileged
@@ -620,6 +663,16 @@ lua:
           source_file: runtime/lua_projection/platform_lua_bind.cpp
           c_equiv: ArkPlatformBridgeAPI.store_commit
         - name: store_get
+          bind:
+            service: PlatformBridgeService
+            method: store_get
+            args:
+              - [cstr, 1]
+              - [cstr, 2]
+            capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'"]
+            service_pred_guard: [is_privileged_store_caller, [mod_id, [cstr, 1]], "store namespace must match active mod id", nil]
+            result: optional_encoder
+            encoder: push_asset_record
           c_fn: lua_platform_store_get
           capability: ARK_CAP_PLATFORM_UI
           tier: privileged
@@ -630,6 +683,15 @@ lua:
           source_file: runtime/lua_projection/platform_lua_bind.cpp
           c_equiv: ArkPlatformBridgeAPI.store_get
         - name: store_list
+          bind:
+            service: PlatformBridgeService
+            method: store_list
+            args:
+              - [cstr, 1]
+            capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'"]
+            service_pred_guard: [is_privileged_store_caller, [mod_id, [cstr, 1]], "store namespace must match active mod id", nil]
+            result: array
+            encoder: push_asset_record
           c_fn: lua_platform_store_list
           capability: ARK_CAP_PLATFORM_UI
           tier: privileged
@@ -660,6 +722,15 @@ lua:
           source_file: runtime/lua_projection/platform_lua_bind.cpp
           c_equiv: ArkPlatformBridgeAPI.store_delete
         - name: store_gc
+          bind:
+            service: PlatformBridgeService
+            method: store_gc
+            args:
+              - [cstr, 1]
+              - [cstr, 2]
+            capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'"]
+            service_pred_guard: [is_privileged_store_caller, [mod_id, [cstr, 1]], "store namespace must match active mod id", zero]
+            result: integer
           c_fn: lua_platform_store_gc
           capability: ARK_CAP_PLATFORM_UI
           tier: privileged
@@ -697,7 +768,16 @@ lua:
               - [host]
               - [mod_id]
               - [decoder, 3, decode_image_process_spec]
-              - [lua_state]
+              - - lua_cb
+                - 4
+                - optional: true
+                  cpp_type: PlatformBridgeService::ImageCallback
+                  error_label: "platform image"
+                  params:
+                    - [uint64_t, rid]
+                    - ["const ImageProcessResult&", res, [encoder, encode_image_process_result]]
+                  extra_pushes:
+                    - [param, rid, integer]
             capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'"]
             missing: "platform_bridge unavailable"
             result: nil_error
@@ -721,7 +801,16 @@ lua:
               - [host]
               - [mod_id]
               - [decoder, 2, decode_placeholder_cover_spec]
-              - [lua_state]
+              - - lua_cb
+                - 3
+                - optional: true
+                  cpp_type: PlatformBridgeService::ImageCallback
+                  error_label: "platform image"
+                  params:
+                    - [uint64_t, rid]
+                    - ["const ImageProcessResult&", res, [encoder, encode_image_process_result]]
+                  extra_pushes:
+                    - [param, rid, integer]
             capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'"]
             missing: "platform_bridge unavailable"
             result: nil_error
@@ -898,6 +987,12 @@ lua:
           stability: stable
           auto_gate: false
         - name: data_dir
+          bind:
+            service: ModStorageService
+            function: storage_data_dir_lua
+            args:
+              - [mod_id]
+            result: optional_string
           c_fn: lua_storage_data_dir
           capability: ARK_CAP_NONE
           tier: standard

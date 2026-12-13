@@ -34,7 +34,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 
-from gen_binding_profile import DEFAULT_PROFILE_JSON, PROFILES_DIR, binding_declarations, require_reviewed_profile  # noqa: E402
+from gen_binding_profile import DEFAULT_PROFILE_JSON, PROFILES_DIR, binding_declarations, platform_specific_symbols, require_reviewed_profile  # noqa: E402
 from rtti_dumper.binding_relocation import RelocationImage, verify_game_model_delegate_thunks  # noqa: E402
 from rtti_dumper.dump_rtti import open_binary_analyzer  # noqa: E402
 
@@ -335,7 +335,7 @@ def verify_facts_dict(
     decls = binding_declarations()
     declared_symbols = {sym for _, _, sym in decls}
     profile_symbols = profile.get("symbols", {})
-    profile_specific_symbols = {name for name in profile_symbols if name.startswith("CommunityMode::")}
+    profile_specific_symbols = platform_specific_symbols(profile)
     enabled_symbols = {name: entry for name, entry in profile_symbols.items() if not entry.get("disabled")}
     fact_symbols = set(fact_entries)
     if declared_symbols != set(profile_symbols) - profile_specific_symbols or set(enabled_symbols) != fact_symbols:

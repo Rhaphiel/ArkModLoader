@@ -389,6 +389,17 @@ private:
 /* Global active extension pointer owned by plugin.cpp */
 StandaloneReplayExtension* active_extension() noexcept;
 
+/* Shared internal helpers across replay translation units (implemented in replay_codec.cpp) */
+bool fail(std::string* out_error, std::string_view msg);
+void copy_cstr(char* dst, size_t cap, std::string_view src) noexcept;
+int32_t compute_ex_score(int32_t max_pure, int32_t pure) noexcept;
+bool has_recorded_gauge_context(const ReplaySummary& s) noexcept;
+std::string pb_key(std::string_view song_id, int32_t difficulty);
+bool validate_recording_ids(std::string_view song_id,
+                            const std::vector<std::string>& modifiers,
+                            std::string* out_error = nullptr);
+ReplayCheckpoint sample_checkpoint_at(const std::vector<ReplayCheckpoint>& cps, int32_t time_ms) noexcept;
+
 /* Native-to-Lua Bridge registration & table encoders in replay_lua_bridge.cpp */
 bool register_replay_lua_namespace(const ArkModContext* ctx, const ArkHostLuaBridgeAPI* lua);
 void unregister_replay_lua_namespace(const ArkModContext* ctx, const ArkHostLuaBridgeAPI* lua);

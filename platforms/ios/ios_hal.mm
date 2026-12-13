@@ -262,6 +262,11 @@ public:
             (slot_vaddr + sizeof(uintptr_t)) > (relro_.vaddr + relro_.size)) {
             return std::nullopt;
         }
+        if (static_bridge_ && static_bridge_->valid()) {
+            if (auto pristine = static_bridge_->read_pristine_vtable_slot(slot_vaddr)) {
+                return pristine;
+            }
+        }
         uintptr_t val = 0;
         std::memcpy(&val, reinterpret_cast<const void*>(slot_vaddr), sizeof(val));
         return val;
@@ -288,9 +293,9 @@ public:
 
 private:
     void discover_main_executable() {
-        const auto* header = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(0));
+        const char* name = nullptr;
+        const auto* header = find_ios_main_executable(&name);
         if (!header || header->magic != MH_MAGIC_64) return;
-        const char* name = _dyld_get_image_name(0);
         image_name_ = name ? name : "Arc-mobile";
         base_addr_ = reinterpret_cast<uintptr_t>(header);
         uuid_ = extract_macho_uuid(header);
@@ -395,13 +400,21 @@ public:
         if (!vtable_slot_addr || !replacement_fn) return {};
 
         std::lock_guard lock(mutex_);
+        const uintptr_t slot_addr = reinterpret_cast<uintptr_t>(vtable_slot_addr);
+        if (static_bridge_ && static_bridge_->valid() && static_bridge_->covers_vtable_slot(slot_addr)) {
+            const auto orig = static_bridge_->install_vtable_slot(vtable_slot_addr, replacement_fn);
+            if (!orig) return {};
+            const uint64_t id = next_id_.fetch_add(1, std::memory_order_relaxed);
+            records_.emplace(id, HookRecord{vtable_slot_addr, *orig, /*is_static_bridge=*/true});
+            return core::HookHandle{id, core::HookStrategy::VTableSlot, *orig};
+        }
         if (!make_data_page_writable(vtable_slot_addr)) {
             return {};
         }
 
         void* orig = __atomic_exchange_n(vtable_slot_addr, replacement_fn, __ATOMIC_ACQ_REL);
         const uint64_t id = next_id_.fetch_add(1, std::memory_order_relaxed);
-        records_.emplace(id, HookRecord{vtable_slot_addr, orig});
+        records_.emplace(id, HookRecord{vtable_slot_addr, orig, /*is_static_bridge=*/false});
         return core::HookHandle{id, core::HookStrategy::VTableSlot, orig};
     }
 
@@ -493,6 +506,10 @@ public:
     bool patch_vtable_slot_value(void** vtable_slot_addr, void* new_fn) override {
         if (!vtable_slot_addr || !new_fn) return false;
         std::lock_guard lock(mutex_);
+        const uintptr_t slot_addr = reinterpret_cast<uintptr_t>(vtable_slot_addr);
+        if (static_bridge_ && static_bridge_->valid() && static_bridge_->covers_vtable_slot(slot_addr)) {
+            return static_bridge_->patch_vtable_slot(vtable_slot_addr, new_fn);
+        }
         if (!make_data_page_writable(vtable_slot_addr)) {
             return false;
         }
@@ -528,6 +545,13 @@ public:
         const auto it = records_.find(handle.id);
         if (it == records_.end()) return false;
         const HookRecord rec = it->second;
+        if (rec.is_static_bridge) {
+            if (!static_bridge_ || !static_bridge_->valid() || !static_bridge_->clear_vtable_slot(rec.slot)) {
+                return false;
+            }
+            records_.erase(it);
+            return true;
+        }
         if (!make_data_page_writable(rec.slot)) {
             return false;
         }
@@ -540,6 +564,7 @@ private:
     struct HookRecord {
         void** slot = nullptr;
         void* original_fn = nullptr;
+        bool is_static_bridge = false;
     };
 
     struct InlineHookRecord {
@@ -763,12 +788,58 @@ private:
         const vm_address_t page =
             static_cast<vm_address_t>(reinterpret_cast<uintptr_t>(addr) & ~(page_size_ - 1u));
         const vm_size_t len = page_size_;
-        kern_return_t kr = vm_protect(mach_task_self(), page, len, FALSE, VM_PROT_READ | VM_PROT_WRITE);
-        if (kr == KERN_SUCCESS) return true;
-        // Fallback for strict __DATA_CONST mappings: copy-on-write data remap (still W^X: never X).
-        kr = vm_protect(mach_task_self(), page, len, FALSE,
-                        VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-        return kr == KERN_SUCCESS;
+        const kern_return_t kr1 = vm_protect(mach_task_self(), page, len, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+        if (kr1 == KERN_SUCCESS) return true;
+        // Fallback 1: copy-on-write data remap (still W^X: never X).
+        const kern_return_t kr2 = vm_protect(mach_task_self(), page, len, FALSE,
+                                             VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+        if (kr2 == KERN_SUCCESS) return true;
+
+        // Fallback 2: remap read-only __DATA_CONST data page with a private RW copy via vm_remap.
+        // Pure data-only RW page (never VM_PROT_EXECUTE) — W^X compliant and handles iOS 15+
+        // dyld4 __DATA_CONST regions whose max_protection was reduced to VM_PROT_READ.
+        kern_return_t kr_remap = KERN_FAILURE;
+        vm_address_t copy_page = 0;
+        const kern_return_t kr_alloc = vm_allocate(mach_task_self(), &copy_page, len, VM_FLAGS_ANYWHERE);
+        if (kr_alloc == KERN_SUCCESS && copy_page != 0) {
+            std::memcpy(reinterpret_cast<void*>(copy_page), reinterpret_cast<const void*>(page), len);
+            vm_address_t target_page = page;
+            vm_prot_t cur_prot = VM_PROT_NONE;
+            vm_prot_t max_prot = VM_PROT_NONE;
+            kr_remap = vm_remap(
+                mach_task_self(),
+                &target_page,
+                len,
+                0,
+                VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+                mach_task_self(),
+                copy_page,
+                FALSE,
+                &cur_prot,
+                &max_prot,
+                VM_INHERIT_DEFAULT);
+            (void)vm_deallocate(mach_task_self(), copy_page, len);
+            if (kr_remap == KERN_SUCCESS) {
+                const kern_return_t kr_post =
+                    vm_protect(mach_task_self(), page, len, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+                if (kr_post == KERN_SUCCESS || (cur_prot & VM_PROT_WRITE) != 0) {
+                    return true;
+                }
+            }
+        }
+
+        static std::atomic<bool> logged_once{false};
+        if (!logged_once.exchange(true, std::memory_order_relaxed)) {
+            os_log_error(
+                OS_LOG_DEFAULT,
+                "[ArkModLoader/iOS] make_data_page_writable failed (addr=0x%llx kr_rw=%d kr_copy=%d kr_remap=%d); "
+                "re-patch IPA with AOT Static VTable Bridge for TPRO __DATA_CONST devices",
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(addr)),
+                static_cast<int>(kr1),
+                static_cast<int>(kr2),
+                static_cast<int>(kr_remap));
+        }
+        return false;
     }
 
     std::shared_ptr<core::StaticBridgeTable> static_bridge_;
@@ -882,8 +953,56 @@ core::IosAdaptivePolicy evaluate_ios_adaptive_policy(
     return core::IosAdaptivePolicy::evaluate(probe, aot_bound, allow_adaptive_dynamic);
 }
 
+const struct mach_header_64* find_ios_main_executable(const char** out_name) noexcept {
+    const uint32_t count = _dyld_image_count();
+    const mach_header_64* main_exec = nullptr;
+    const char* main_exec_name = nullptr;
+    const mach_header_64* bridged_img = nullptr;
+    const char* bridged_name = nullptr;
+    const mach_header_64* fallback_img = nullptr;
+    const char* fallback_name = nullptr;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto* hdr = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(i));
+        if (!hdr || hdr->magic != MH_MAGIC_64) continue;
+        const char* name = _dyld_get_image_name(i);
+        if (!fallback_img) {
+            fallback_img = hdr;
+            fallback_name = name;
+        }
+        unsigned long bridge_sz = 0;
+        const bool has_bridge =
+            getsectiondata(hdr, "__ARK_DATA", "__ark_bridge", &bridge_sz) != nullptr &&
+            bridge_sz >= sizeof(core::ArkStaticBridgeHeaderV1);
+        if (hdr->filetype == MH_EXECUTE) {
+            if (has_bridge) {
+                if (out_name) *out_name = name;
+                return hdr;
+            }
+            if (!main_exec) {
+                main_exec = hdr;
+                main_exec_name = name;
+            }
+        } else if (has_bridge && !bridged_img) {
+            bridged_img = hdr;
+            bridged_name = name;
+        }
+    }
+
+    if (bridged_img) {
+        if (out_name) *out_name = bridged_name;
+        return bridged_img;
+    }
+    if (main_exec) {
+        if (out_name) *out_name = main_exec_name;
+        return main_exec;
+    }
+    if (out_name) *out_name = fallback_name;
+    return fallback_img;
+}
+
 std::shared_ptr<core::StaticBridgeTable> discover_ios_static_bridge() {
-    const auto* header = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(0));
+    const auto* header = find_ios_main_executable();
     if (!header || header->magic != MH_MAGIC_64) return nullptr;
 
     unsigned long sz = 0;
@@ -907,10 +1026,11 @@ std::shared_ptr<core::StaticBridgeTable> discover_ios_static_bridge() {
     }
 
     os_log(OS_LOG_DEFAULT,
-           "[ArkModLoader/iOS] AOT Static Bridge active (W^X-safe): inline=%zu gates=%zu imm=%zu",
+           "[ArkModLoader/iOS] AOT Static Bridge active (W^X-safe): inline=%zu gates=%zu imm=%zu vtable=%zu",
            table->inline_count(),
            table->gate_count(),
-           table->imm_count());
+           table->imm_count(),
+           table->vtable_count());
     return table;
 }
 

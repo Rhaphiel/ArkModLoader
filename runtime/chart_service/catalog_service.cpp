@@ -526,17 +526,17 @@ bool CatalogService::define_custom_category(CatalogCustomCategory cat, std::stri
         cat.title_localized["en"] = cat.title_fallback;
     }
     std::lock_guard lock(mutex_);
-    for (auto& existing : custom_categories_) {
-        if (existing.id == cat.id) {
-            if (existing.owner_mod_id != cat.owner_mod_id) {
-                if (out_error) *out_error = "Custom category id belongs to another mod";
-                return false;
-            }
-            existing = std::move(cat);
-            return true;
+    auto existing = std::find_if(custom_categories_.begin(), custom_categories_.end(),
+                                 [&](const auto& item) { return item.id == cat.id; });
+    if (existing == custom_categories_.end()) {
+        custom_categories_.push_back(std::move(cat));
+    } else {
+        if (existing->owner_mod_id != cat.owner_mod_id) {
+            if (out_error) *out_error = "Custom category id belongs to another mod";
+            return false;
         }
+        *existing = std::move(cat);
     }
-    custom_categories_.push_back(std::move(cat));
     std::stable_sort(custom_categories_.begin(), custom_categories_.end(),
                      [](const CatalogCustomCategory& a, const CatalogCustomCategory& b) {
                          if (a.order != b.order) return a.order < b.order;

@@ -377,6 +377,12 @@ lua:
           stability: stable
           auto_gate: false
         - name: get_length_ms
+          bind:
+            service: FmodAudioService
+            function: audio_get_length_ms_lua
+            args:
+              - [lua_state]
+            result: integer
           c_fn: lua_audio_get_length_ms
           capability: ARK_CAP_AUDIO_CONTROL
           tier: standard
@@ -385,6 +391,12 @@ lua:
           stability: stable
           auto_gate: false
         - name: get_song_length_ms
+          bind:
+            service: FmodAudioService
+            function: audio_get_length_ms_lua
+            args:
+              - [lua_state]
+            result: integer
           c_fn: lua_audio_get_length_ms
           capability: ARK_CAP_AUDIO_CONTROL
           tier: standard
@@ -393,6 +405,23 @@ lua:
           stability: stable
           auto_gate: false
         - name: add_sfx_resolver
+          bind:
+            service: FmodAudioService
+            method: add_sfx_path_resolver
+            args:
+              - [mod_id]
+              - - lua_cb
+                - 1
+                - owner: mod_id
+                  error_label: "SFX resolver error"
+                  params:
+                    - [std::string_view, raw_path, string]
+                  ret:
+                    kind: opt_nonempty_string
+              - [i32, 2, 0]
+            read_order: [3, 1, 2]
+            before_service: 1
+            result: integer
           c_fn: lua_audio_add_sfx_resolver
           capability: ARK_CAP_AUDIO_CONTROL
           tier: standard
@@ -525,6 +554,19 @@ lua:
           stability: experimental
       functions:
         - name: start_server
+          bind:
+            service: IpcBridgeService
+            function: start_ipc_server_lua
+            args:
+              - [mod_id]
+              - [integer, 1, "cpp:IpcBridgeService::kDefaultPort"]
+            read_order: [2, 1]
+            before_service: 1
+            capability_guard: [ARK_CAP_LOCAL_IPC, "Permission denied: requires ARK_CAP_LOCAL_IPC ('local_ipc') capability in mod.json", bool]
+            missing: "IpcBridgeService unavailable"
+            result: ok_fields_or_err
+            ok_values:
+              - [integer, port]
           c_fn: lua_ipc_start_server
           capability: ARK_CAP_LOCAL_IPC
           tier: privileged
@@ -617,6 +659,25 @@ lua:
           stability: experimental
           auto_gate: false
         - name: on_message
+          bind:
+            service: IpcBridgeService
+            method: subscribe_message
+            args:
+              - [mod_id]
+              - - lua_cb
+                - 1
+                - owner: mod_id
+                  error_label: "ark.ipc on_message error"
+                  params:
+                    - - "const IpcInboundMessage&"
+                      - m
+                      - - fields
+                        - - [integer, client_id]
+                          - [string, payload]
+                          - [bool, is_websocket]
+            capability_guard: [ARK_CAP_LOCAL_IPC, "Permission denied or IpcBridgeService unavailable (requires 'local_ipc')"]
+            missing_nil_error: "Permission denied or IpcBridgeService unavailable (requires 'local_ipc')"
+            result: integer
           c_fn: lua_ipc_on_message
           capability: ARK_CAP_LOCAL_IPC
           tier: privileged
@@ -625,6 +686,25 @@ lua:
           stability: experimental
           auto_gate: false
         - name: on_client
+          bind:
+            service: IpcBridgeService
+            method: subscribe_client_event
+            args:
+              - [mod_id]
+              - - lua_cb
+                - 1
+                - owner: mod_id
+                  error_label: "ark.ipc on_client error"
+                  params:
+                    - - "const IpcClientEvent&"
+                      - ev
+                      - - fields
+                        - - [integer, client_id]
+                          - [bool, connected]
+                          - [bool, is_websocket]
+            capability_guard: [ARK_CAP_LOCAL_IPC, "Permission denied or IpcBridgeService unavailable (requires 'local_ipc')"]
+            missing_nil_error: "Permission denied or IpcBridgeService unavailable (requires 'local_ipc')"
+            result: integer
           c_fn: lua_ipc_on_client
           capability: ARK_CAP_LOCAL_IPC
           tier: privileged
@@ -690,6 +770,16 @@ lua:
           signature: "(method: string) -> boolean"
           doc: "Unregister a previously registered custom JSON-RPC 2.0 method owned by the calling mod"
         - name: notify
+          bind:
+            service: IpcBridgeService
+            method: send_rpc_notification
+            args:
+              - [cstr, 1]
+              - [move, [lua_json, 2]]
+              - [opt_nonneg_u64, 3]
+            before_service: 1
+            capability_guard: [ARK_CAP_LOCAL_IPC]
+            result: integer
           c_fn: lua_ipc_notify
           capability: ARK_CAP_LOCAL_IPC
           tier: privileged
@@ -700,6 +790,22 @@ lua:
           signature: "(method: string, params?: any, client_id?: integer) -> integer"
           doc: "Send a JSON-RPC 2.0 notification to a specific client or broadcast to all connected clients"
         - name: pairing_info
+          bind:
+            service: IpcBridgeService
+            function: build_ipc_pairing_info
+            service_pred_guard: [is_ipc_pairing_privileged_caller, [host, service, mod_id], "Permission denied: pairing token is restricted to ark.mod_manager or the IPC server owner", nil]
+            missing_nil_error: "IpcBridgeService unavailable"
+            result: record
+            fields:
+              - [bool, running, running]
+              - [integer, port, port]
+              - [string, token, token]
+              - [string, token_short, token_short]
+              - [string, token_file, token_file]
+              - [bool, developer_mode, developer_mode]
+              - [string, owner_mod_id, owner_mod_id]
+              - [integer, paired_clients, paired_clients]
+              - [string_array, allowed_mod_scopes, allowed_mod_scopes]
           c_fn: lua_ipc_pairing_info
           capability: ARK_CAP_NONE
           tier: privileged
@@ -710,6 +816,13 @@ lua:
           signature: "() -> table?, string?"
           doc: "Return active IPC session pairing token, file path, developer mode, and authorized mod scopes (restricted to ark.mod_manager or server owner)"
         - name: rotate_token
+          bind:
+            service: IpcBridgeService
+            function: rotate_ipc_token_lua
+            service_pred_guard: [is_ipc_pairing_privileged_caller, [host, service, mod_id], "Permission denied: token rotation is restricted to ark.mod_manager or the IPC server owner", nil]
+            missing: "IpcBridgeService unavailable"
+            result: nil_error
+            nil_error_kind: string
           c_fn: lua_ipc_rotate_token
           capability: ARK_CAP_NONE
           tier: privileged
@@ -720,6 +833,15 @@ lua:
           signature: "() -> string?, string?"
           doc: "Rotate the random IPC session pairing token and revoke all existing paired sessions (restricted to ark.mod_manager or server owner)"
         - name: set_developer_mode
+          bind:
+            service: IpcBridgeService
+            method: set_developer_mode
+            args:
+              - [bool, 1]
+            before_service: 1
+            service_pred_guard: [is_ipc_pairing_privileged_caller, [host, service, mod_id], "Permission denied: developer mode is restricted to ark.mod_manager or the IPC server owner", bool]
+            missing_error: "IpcBridgeService unavailable"
+            result: success
           c_fn: lua_ipc_set_developer_mode
           capability: ARK_CAP_NONE
           tier: privileged
@@ -730,6 +852,15 @@ lua:
           signature: "(enabled: boolean) -> boolean, string?"
           doc: "Explicitly enable or disable IPC developer mode gating ark.eval and dap.* (restricted to ark.mod_manager or server owner)"
         - name: set_dev_mod_scope
+          bind:
+            service: IpcBridgeService
+            function: set_ipc_dev_mod_scope_lua
+            args:
+              - [mod_id]
+              - [move, [string_or_array, 1, "Expected string or string[] of mod IDs"]]
+            service_pred_guard: [is_ipc_pairing_privileged_caller, [host, service, mod_id], "Permission denied: mod scope changes are restricted to ark.mod_manager or the IPC server owner", bool]
+            missing: "IpcBridgeService unavailable"
+            result: bool_error
           c_fn: lua_ipc_set_dev_mod_scope
           capability: ARK_CAP_NONE
           tier: privileged
@@ -1030,6 +1161,14 @@ lua:
           stability: stable
           auto_gate: false
         - name: get_visible_packs
+          bind:
+            service: SongSelectService
+            method: get_visible_packs
+            result: array
+            fields:
+              - [extend_encoder, push_pack_table, pack]
+              - [integer, visible_song_count, visible_song_count]
+              - [integer, cleared_song_count, cleared_song_count]
           c_fn: lua_song_select_get_visible_packs
           capability: ARK_CAP_SONG_SELECT
           tier: standard
@@ -1038,6 +1177,25 @@ lua:
           stability: stable
           auto_gate: false
         - name: get_visible_songs
+          bind:
+            service: SongSelectService
+            method: get_visible_songs
+            args:
+              - [cstr, 1, ""]
+              - [i32, 2, -1]
+            before_service: 2
+            result: array
+            fields:
+              - [extend_encoder, push_song_table, song]
+              - [string, display_title, display_title]
+              - [string, display_artist, display_artist]
+              - [string, display_jacket, display_jacket]
+              - [integer, best_score, best_score]
+              - [convert, best_lamp, history_clear_lamp_name, best_lamp, cstr]
+              - [string, best_grade, best_grade]
+              - [integer, play_count, play_count]
+              - [bool, unlocked, unlocked]
+              - [string, lock_hint, lock_hint]
           c_fn: lua_song_select_get_visible_songs
           capability: ARK_CAP_SONG_SELECT
           tier: standard
@@ -1089,6 +1247,19 @@ lua:
           stability: stable
           auto_gate: false
         - name: on_selection_changed
+          bind:
+            service: SongSelectService
+            method: add_selection_listener
+            args:
+              - [mod_id]
+              - - lua_cb
+                - 1
+                - owner: mod_id
+                  error_label: "song_select on_selection_changed error"
+                  notify_error: false
+                  params:
+                    - ["const SongSelectionState&", sel, [encoder, push_song_selection_table]]
+            result: integer
           c_fn: lua_song_select_on_selection_changed
           capability: ARK_CAP_SONG_SELECT
           tier: standard
@@ -1107,6 +1278,16 @@ lua:
           source: runtime/lua_projection/song_select_lua_bind.cpp
       functions:
         - name: launch
+          bind:
+            service: SongSelectService
+            method: launch_song_with_options
+            args:
+              - [cstr, 1]
+              - [i32, 2, 2]
+              - [call_fn, decode_play_launch_options, [lua_state]]
+            before_service: 2
+            missing: "SongSelectService unavailable"
+            result: bool_error
           c_fn: lua_play_launch
           capability: ARK_CAP_SONG_SELECT
           tier: standard
@@ -1129,6 +1310,21 @@ lua:
           stability: stable
           auto_gate: false
         - name: on_before_launch
+          bind:
+            service: SongSelectService
+            method: add_before_launch_listener
+            args:
+              - [mod_id]
+              - - lua_cb
+                - 1
+                - owner: mod_id
+                  error_label: "play on_before_launch error"
+                  notify_error: false
+                  params:
+                    - ["const PlayLaunchRequest&", req, [encoder, encode_play_launch_request]]
+                  ret:
+                    kind: bool_default_true
+            result: integer
           c_fn: lua_play_on_before_launch
           capability: ARK_CAP_SONG_SELECT
           tier: standard
@@ -1137,6 +1333,27 @@ lua:
           stability: stable
           auto_gate: false
         - name: on_intro_cutscene
+          bind:
+            service: SongSelectService
+            method: add_intro_cutscene_listener
+            args:
+              - [mod_id]
+              - - lua_cb
+                - 1
+                - owner: mod_id
+                  error_label: "play on_intro_cutscene error"
+                  notify_error: false
+                  params:
+                    - - "const IntroCutsceneContext&"
+                      - ctx
+                      - - record
+                        - - [string, layer, layer_name]
+                          - [integer, root, root]
+                          - [string, song_id, song_id]
+                          - [integer, difficulty, difficulty]
+                  ret:
+                    kind: bool_default_true
+            result: integer
           c_fn: lua_play_on_intro_cutscene
           capability: ARK_CAP_SONG_SELECT
           tier: standard
@@ -1145,6 +1362,19 @@ lua:
           stability: stable
           auto_gate: false
         - name: on_result
+          bind:
+            service: SongSelectService
+            method: add_result_listener
+            args:
+              - [mod_id]
+              - - lua_cb
+                - 1
+                - owner: mod_id
+                  error_label: "play on_result error"
+                  notify_error: false
+                  params:
+                    - ["const PlayResultInfo&", r, [encoder, push_play_result_hook_table]]
+            result: integer
           c_fn: lua_play_on_result
           capability: ARK_CAP_SONG_SELECT
           tier: standard
@@ -1198,6 +1428,12 @@ lua:
           stability: experimental
           auto_gate: false
         - name: get_last_run
+          bind:
+            function: get_last_completed_run_lua
+            args:
+              - [host]
+            result: optional_custom
+            pusher: push_completed_run_table
           c_fn: lua_results_get_last_run
           capability: ARK_CAP_NONE
           tier: standard
