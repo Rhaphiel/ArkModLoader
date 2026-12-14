@@ -43,6 +43,8 @@
 ---@field modes ark.modes
 ---@field net ark.net
 ---@field notes ark.notes
+---@field object ark.object
+---@field parser ark.parser
 ---@field partners ark.partners
 ---@field platform ark.platform
 ---@field play ark.play
@@ -90,15 +92,17 @@ function ark.get_version() end
 ---@class ark.aff
 ark.aff = {}
 
+---Parse AFF with warnings, source_line and inclusive one-based byte ranges source_start..source_end for headers, group declarations and events, raw arc arctype and editable headers. Keep source_headers and source_arctype intact for round trips.
 ---[stability=stable, tier=standard, thread=main_gl, since=0.1]
----@param ... any
----@return any
-function ark.aff.parse(...) end
+---@param text string
+---@return table
+function ark.aff.parse(text) end
 
+---Serialize normalized AFF. Edited arctype takes precedence over is_skyline. Editing headers updates the last occurrence, removing a key removes all its occurrences.
 ---[stability=stable, tier=standard, thread=main_gl, since=0.1]
----@param ... any
----@return any
-function ark.aff.serialize(...) end
+---@param doc table
+---@return string
+function ark.aff.serialize(doc) end
 
 ---SpecialSceneModifier policies and timeline events (since 0.1)
 ---@class ark.anomaly
@@ -239,7 +243,7 @@ function ark.audio.set_pitch_preserve(enabled) end
 ---@return boolean
 function ark.audio.is_pitch_preserve() end
 
----Return active playback rate, PitchShift DSP stage count, and rollback diagnostic code if dual-stage 2.01x-2.50x DSP failed
+---Return requested and applied timeline rates, source_override, source_rate (source ms per media ms), PitchShift stages and fallback diagnostics
 ---[stability=stable, tier=standard, thread=main_gl, since=2.3, cap=ARK_CAP_AUDIO_CONTROL]
 ---@return table
 function ark.audio.get_rate_status() end
@@ -302,6 +306,13 @@ function ark.catalog.get_jacket_path(...) end
 ---@param ... any
 ---@return any
 function ark.catalog.get_audio_path(...) end
+
+---Read a complete normalized song or pack JSON object, including extension fields. Live registrations take precedence over the indexed catalog.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param kind string
+---@param id string
+---@return string?
+function ark.catalog.read_record_json(kind, id) end
 
 ---[stability=stable, tier=standard, thread=main_gl, since=0.1]
 ---@param ... any
@@ -392,6 +403,43 @@ function ark.catalog.set_pack_cover(pack_id, host_image_path) end
 ---@return any
 function ark.catalog.hot_register_song(...) end
 
+---Atomically update a hot-registered custom song's JSON metadata, pack assignment, or mounted assets in place, preserving prior state on failure.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param song_id string
+---@param patch table
+---@return boolean
+---@return string?
+function ark.catalog.hot_update_song(song_id, patch) end
+
+---Return the current monotonic catalog revision for optimistic concurrency checks.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@return integer
+function ark.catalog.get_revision() end
+
+---Invalidate catalog metadata, cover texture caches, mounted assets, and song-select pointer/list caches by dependency scope.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param opts? table
+---@return table
+function ark.catalog.invalidate(opts) end
+
+---Dry-run validate a batch of catalog insert/update/patch/remove operations, reporting duplicate IDs, difficulty errors, pack_parent cycles, dangling refs, media checks, and JSON pointer paths without mutating state.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param request table
+---@return table
+function ark.catalog.validate_changes(request) end
+
+---Atomically validate and commit multi-record custom song/pack changes with optimistic revision conflict detection, automatic rollback on failure, and undo journal recording.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param request table
+---@return table
+function ark.catalog.apply_changes(request) end
+
+---Undo the caller's most recent committed catalog transaction (or a specific committed revision), restoring prior records and VFS mounts atomically.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param opts? integer|table
+---@return table
+function ark.catalog.undo_changes(opts) end
+
 ---[stability=stable, tier=standard, thread=main_gl, since=0.1]
 ---@param ... any
 ---@return any
@@ -461,10 +509,10 @@ ark.chart_pipeline = {}
 ---@return any
 function ark.chart_pipeline.is_ready(...) end
 
+---Inspect installed stages, aff_parse_hooked, ast_parse_hooked, arc_mesh_hooked, arc_material_hooked and scene_control/camera_control/authored_arctap gate availability independently of requested rules.
 ---[stability=stable, tier=offline, thread=main_gl, since=0.5, cap=ARK_CAP_CUSTOM_CHART]
----@param ... any
----@return any
-function ark.chart_pipeline.status(...) end
+---@return table
+function ark.chart_pipeline.status() end
 
 ---[stability=experimental, tier=offline, thread=main_gl, since=0.5, cap=ARK_CAP_CUSTOM_CHART]
 ---@param ... any
@@ -501,10 +549,12 @@ function ark.chart_pipeline.on_timinggroup_attrs(...) end
 ---@return any
 function ark.chart_pipeline.on_chart_build(...) end
 
+---Register fn(text, context) returning replacement text or nil. Context has origin and pass_id. song_id, difficulty, scene_generation, revision and parse_mode are present only when known.
 ---[stability=experimental, tier=offline, thread=main_gl, since=0.5, cap=ARK_CAP_CUSTOM_CHART]
----@param ... any
----@return any
-function ark.chart_pipeline.on_aff_preprocess(...) end
+---@param fn function
+---@param priority? integer
+---@return integer
+function ark.chart_pipeline.on_aff_preprocess(fn, priority) end
 
 ---[stability=experimental, tier=offline, thread=main_gl, since=0.5, cap=ARK_CAP_CUSTOM_CHART]
 ---@param ... any
@@ -546,7 +596,7 @@ function ark.diagnostics.status(...) end
 ---@return any
 function ark.diagnostics.record(...) end
 
----Exports previous and current launch logs atomically and copies/notifies the exported file.
+---Exports previous and current launch logs atomically to dest_dir (or configured/default directory) and copies/notifies the exported file.
 ---[stability=stable, tier=standard, thread=any, since=1.2, cap=ARK_CAP_PLATFORM_UI]
 ---@param ... any
 ---@return any
@@ -569,6 +619,24 @@ function ark.diagnostics.upload_now(...) end
 ---@param ... any
 ---@return any
 function ark.diagnostics.queue_report(...) end
+
+---Configures a persistent custom directory for diagnostic log exports (empty string resets to OS directory picker/default).
+---[stability=stable, tier=standard, thread=any, since=1.3, cap=ARK_CAP_PLATFORM_UI]
+---@param ... any
+---@return any
+function ark.diagnostics.set_export_dir(...) end
+
+---Returns the configured custom diagnostic log export directory (empty string if using OS directory picker/default).
+---[stability=stable, tier=standard, thread=any, since=1.3]
+---@param ... any
+---@return any
+function ark.diagnostics.get_export_dir(...) end
+
+---Snapshots logs and opens the OS directory picker (Android SAF / iOS Files) so the user can choose an accessible export folder.
+---[stability=stable, tier=standard, thread=any, since=1.3, cap=ARK_CAP_PLATFORM_UI]
+---@param ... any
+---@return any
+function ark.diagnostics.export_logs_to_picked_dir(...) end
 
 ---Synchronous JSON request and response between Mods (since 2.1)
 ---@class ark.dispatch
@@ -1008,7 +1076,7 @@ function ark.game.is_relaunching(...) end
 ---@return boolean
 function ark.game.prepare_segment(start_ms, opts) end
 
----Configure playback-rate device-offset scaling and 32ms-throttled smooth audio drift synchronization
+---Patch clock policy: sample_interval_ms (-1 auto, 0 every tick), deadband_ms, max_step_ms, hard_sync_ms, reject_drift_ms (0 disabled), sample_at_unity (read-only at 1x), scale_device_offset and smooth_audio_sync.
 ---[stability=stable, tier=offline, thread=main_gl, since=1.1, cap=ARK_CAP_TIMELINE_CONTROL]
 ---@param opts table
 ---@return boolean
@@ -1036,6 +1104,11 @@ function ark.game.quit_to_song_select() end
 ---@param opts? table
 ---@return boolean
 function ark.game.set_judgement_suppressed(enabled, opts) end
+
+---Read the last cached audio clock observation without polling. Reports sequence, monotonic_ms, chart_ms, audio_ms, audio_origin_ms, drift_ms, correction_ms and rejected. Nil until sampled or after reset.
+---[stability=stable, tier=offline, thread=main_gl, since=1.3, cap=ARK_CAP_TIMELINE_CONTROL]
+---@return table?
+function ark.game.get_clock_sample() end
 
 ---Query the active GameplayTimingService offset scaling and smooth audio sync policy
 ---[stability=stable, tier=offline, thread=main_gl, since=1.1, cap=ARK_CAP_TIMELINE_CONTROL]
@@ -2113,6 +2186,259 @@ function ark.notes.remove_render_transform(...) end
 ---@return any
 function ark.notes.is_live(...) end
 
+---Controlled managed/native object handle lifecycle (create, get/set field, construct, validate, atomic publish, release, inspect) (since 1.3)
+---@class ark.object
+ark.object = {}
+
+---Create a managed draft object handle (song, pack, aff, or unlock_rule) from fields or Unified IR without raw pointers.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param kind string
+---@param opts? table
+---@return integer?
+---@return string?
+function ark.object.create(kind, opts) end
+
+---Read a field or nested path from a valid managed object handle, honoring registered field defaults.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param handle integer
+---@param path string|string[]
+---@return any?
+---@return string?
+function ark.object.get_field(handle, path) end
+
+---Write a validated field value on a caller-owned draft/constructed object handle (published handles are read-only).
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param handle integer
+---@param path string|string[]
+---@param value any
+---@return boolean
+---@return string?
+function ark.object.set_field(handle, path, value) end
+
+---Build and normalize Unified IR and explicit refs directly from the object's fields without re-parsing native text.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param handle integer
+---@return boolean
+---@return string?
+function ark.object.construct(handle) end
+
+---Validate a managed object handle against schema rules, registered validators, and target backend checks.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param handle integer
+---@return table
+function ark.object.validate(handle) end
+
+---Atomically publish a constructed object into runtime services with rollback on failure and invalidation of prior handles.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param handle integer
+---@param opts? table
+---@return table
+function ark.object.publish(handle, opts) end
+
+---Release an unpublished draft/constructed object handle owned by the caller.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param handle integer
+---@return boolean
+function ark.object.release(handle) end
+
+---Inspect handle validity, lifecycle state (draft/constructed/published/invalidated/released), generation, revision, fields, and IR.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param handle integer
+---@return table
+function ark.object.inspect(handle) end
+
+---Universal parser takeover (observe/transform/extend/replace), Unified IR, extension fields, validators & diagnostics (since 1.3)
+---@class ark.parser
+ark.parser = {}
+
+---List supported parser targets, active handlers, decoders, grammars, fields, and registered types.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target? string
+---@return table
+function ark.parser.list(target) end
+
+---Return the 7-layer capability matrix, supported input formats, replaceability, and honest limitations for a target.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target string
+---@return table?
+---@return string?
+function ark.parser.describe(target) end
+
+---Register a parser handler in observe, transform, extend, or replace mode.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target_or_spec string|table
+---@param mode_or_cb? string|function
+---@param cb? function
+---@param opts? table|integer
+---@return integer?
+---@return string?
+function ark.parser.register(target_or_spec, mode_or_cb, cb, opts) end
+
+---Explicitly register a replace-mode parser for a target; refuses unsupported targets instead of silently downgrading.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target_or_spec string|table
+---@param cb? function
+---@param opts? table|integer
+---@return integer?
+---@return string?
+function ark.parser.replace(target_or_spec, cb, opts) end
+
+---Explicitly invoke the built-in/native parser inside an active pass (recursion-guarded).
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param pass_id_or_ctx integer|table
+---@param override_input? string
+---@return table
+function ark.parser.call_original(pass_id_or_ctx, override_input) end
+
+---Delegate to the next lower-priority handler in the active chain (duplicate-call guarded; never falls back to native silently in replace mode).
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param pass_id_or_ctx integer|table
+---@param override_input? string
+---@return table
+function ark.parser.call_next(pass_id_or_ctx, override_input) end
+
+---Restore one parser handler by handle or all caller-owned handlers for a target.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param handle_or_target integer|string
+---@return boolean
+---@return integer?
+function ark.parser.restore(handle_or_target) end
+
+---Unregister any caller-owned parser hook, decoder, grammar, validator, or consumer by handle.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param handle integer
+---@return boolean
+function ark.parser.unregister(handle) end
+
+---Run the full parser pipeline (decoders, before_parse, mode dispatch, field migration, after_parse, validators, observe) returning Unified IR and diagnostics.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target string
+---@param input string
+---@param opts? table
+---@return table
+function ark.parser.parse(target, input, opts) end
+
+---Run registered validators against a Unified IR table or JSON string.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target string
+---@param ir table|string
+---@param opts? table
+---@return table
+function ark.parser.validate(target, ir, opts) end
+
+---Register a pre-lex format decoder that converts alternative source formats into normalized text or Unified IR.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param format_or_spec string|table
+---@param cb? function
+---@param opts? table|string
+---@return integer?
+---@return string?
+function ark.parser.register_decoder(format_or_spec, cb, opts) end
+
+---Register a tokenization hook executed during extend-mode parsing.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target string
+---@param cb function
+---@param priority? integer
+---@return integer
+function ark.parser.on_tokenize(target, cb, priority) end
+
+---Register a statement-level hook for custom AFF statements in extend mode.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target string
+---@param cb function
+---@param priority? integer
+---@return integer
+function ark.parser.on_statement(target, cb, priority) end
+
+---Register an explicit disposition hook (keep/transform/reject/delegate) for unknown fields or statements.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target string
+---@param cb function
+---@param priority? integer
+---@return integer
+function ark.parser.on_unknown(target, cb, priority) end
+
+---Subscribe to structured parser diagnostics (stage, line, path, message) without silent swallowing.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target string
+---@param cb function
+---@param priority? integer
+---@return integer
+function ark.parser.on_error(target, cb, priority) end
+
+---Register custom syntax keywords with explicit conflict policy (reject, override, or priority).
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param spec table
+---@return integer?
+---@return string?
+function ark.parser.register_grammar(spec) end
+
+---Register a pre-parse source transform hook with safe fallback on callback error.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target string
+---@param cb function
+---@param priority? integer
+---@return integer
+function ark.parser.on_before_parse(target, cb, priority) end
+
+---Register a post-parse Unified IR transform hook with automatic re-validation and rollback on invalid mutations.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target string
+---@param cb function
+---@param priority? integer
+---@return integer
+function ark.parser.on_after_parse(target, cb, priority) end
+
+---Register an extension field schema with default value, constraints, rename_from migration, and optional migrate callback.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target_or_spec string|table
+---@param key? string
+---@param spec? table
+---@return boolean
+---@return string?
+function ark.parser.register_field(target_or_spec, key, spec) end
+
+---Register a semantic extension type declaring required host capabilities and consumer stage.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target_or_spec string|table
+---@param name? string
+---@param spec? table
+---@return boolean
+---@return string?
+function ark.parser.register_type(target_or_spec, name, spec) end
+
+---Register a composable IR validator returning structured diagnostics.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target string
+---@param cb function
+---@param priority? integer
+---@return integer
+function ark.parser.register_validator(target, cb, priority) end
+
+---Subscribe to managed object publish/creation events with generation-tracked handles.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target string
+---@param cb function
+---@param priority? integer
+---@return integer
+function ark.parser.on_object_created(target, cb, priority) end
+
+---Attach a real runtime consumer callback (song_select_display, before_launch, song_cell_update, chart_build) for an extension field.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param target_or_spec string|table
+---@param key? string
+---@param stage? string
+---@param cb? function
+---@param priority? integer
+---@return integer
+function ark.parser.on_field_apply(target_or_spec, key, stage, cb, priority) end
+
+---Return parser diagnostics: native_parse_calls, replace_bypass_calls, 7-layer targets, conflicts, unconsumed_fields, unmet_types, and recent failures.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@return table
+function ark.parser.get_diagnostics() end
+
 ---Custom partners, stat overrides, and polymorphic CharacterAbility hooks (since 0.6)
 ---@class ark.partners
 ark.partners = {}
@@ -2225,10 +2551,13 @@ ark.platform = {}
 ---@return any
 function ark.platform.import_entries(...) end
 
+---Read authorized text. UTF-16 LE/BE with BOM is converted to UTF-8. NUL is rejected. Input and output limit: 2 MiB, or 16 MiB for .aff.
 ---[stability=stable, tier=privileged, thread=main_gl, since=0.6, cap=ARK_CAP_FILE_IMPORT]
----@param ... any
----@return any
-function ark.platform.read_import_text(...) end
+---@param directory string
+---@param relative string
+---@return string?
+---@return string?
+function ark.platform.read_import_text(directory, relative) end
 
 ---[stability=stable, tier=privileged, thread=main_gl, since=0.6, cap=ARK_CAP_FILE_IMPORT]
 ---@param ... any
@@ -2350,6 +2679,36 @@ function ark.platform.render_placeholder_cover(dst_path, spec, callback) end
 ---[stability=stable, tier=standard, thread=main_gl, since=1.5]
 ---@return table
 function ark.platform.get_safe_area_insets() end
+
+---Open the OS directory picker (Android SAF / iOS Files) and export a local file into the user-selected directory
+---[stability=stable, tier=privileged, thread=main_gl, since=1.3, cap=ARK_CAP_PLATFORM_UI]
+---@param src_path string
+---@param suggested_name? string
+---@param mime_type? string
+---@param callback function
+---@return integer?
+---@return string?
+function ark.platform.export_file_to_directory(src_path, suggested_name, mime_type, callback) end
+
+---Observe coalesced external file additions, modifications, and removals within the caller mod's authorized store, staging, or data scope; automatically unregisters on mod unload and deduplicates on hot reload
+---[stability=stable, tier=standard, thread=main_gl, since=1.3, cap=ARK_CAP_FILE_IMPORT]
+---@param opts_or_cb table|function
+---@param callback? function
+---@return integer?
+---@return string?
+function ark.platform.watch_store(opts_or_cb, callback) end
+
+---Cancel an active store watch registered by the caller mod
+---[stability=stable, tier=standard, thread=main_gl, since=1.3, cap=ARK_CAP_FILE_IMPORT]
+---@param watch_id integer
+---@return boolean
+function ark.platform.unwatch_store(watch_id) end
+
+---Force an immediate coalesced scan of active store watches owned by the caller mod and return how many watches detected changes
+---[stability=stable, tier=standard, thread=main_gl, since=1.3, cap=ARK_CAP_FILE_IMPORT]
+---@param watch_id? integer
+---@return integer
+function ark.platform.poll_store_watches(watch_id) end
 
 ---Programmatic play launch, intro cutscene hooks, and result listeners (since 0.1)
 ---@class ark.play
@@ -3373,6 +3732,13 @@ function ark.theme.bind_song(...) end
 ---@return any
 function ark.theme.unbind_song(...) end
 
+---Restore base/scoped theme mounts and rewrite rules, purge VFS and TextureCache, clear optional caller VFS scopes, and report synchronized 4K/6K extra lane and judgement line asset states
+---[stability=stable, tier=standard, thread=main_gl, since=1.3, cap=ARK_CAP_HUD_OVERLAY]
+---@param opts? table|string
+---@return table?
+---@return string?
+function ark.theme.restore(opts) end
+
 ---Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing (since 0.1)
 ---@class ark.ui
 ---@field csb ark.ui.csb
@@ -4018,25 +4384,42 @@ function ark.ui.tree.force_do_layout(...) end
 ---@class ark.unlocks
 ark.unlocks = {}
 
+---Register a custom content rule. Optional rating_class gates one difficulty, target_rating_class filters progress. Both default to -1 (any).
 ---[stability=stable, tier=standard, thread=main_gl, since=0.1]
----@param ... any
----@return any
-function ark.unlocks.register_rule(...) end
+---@param rule table
+---@return boolean
+---@return string?
+function ark.unlocks.register_rule(rule) end
 
+---Evaluate song-wide rules and rules for the specified difficulty. Omitting difficulty checks only song-wide rules.
 ---[stability=stable, tier=standard, thread=main_gl, since=0.1]
----@param ... any
----@return any
-function ark.unlocks.evaluate(...) end
+---@param song_id string
+---@param difficulty? integer
+---@return boolean
+---@return string?
+function ark.unlocks.evaluate(song_id, difficulty) end
 
----[stability=stable, tier=standard, thread=main_gl, since=0.1]
----@param ... any
----@return any
-function ark.unlocks.set_unlocked(...) end
+---Unregister one rule owned by this mod. Retain its saved unlock flag for later registration.
+---[stability=stable, tier=standard, thread=main_gl, since=1.3]
+---@param id string
+---@return boolean
+function ark.unlocks.remove_rule(id) end
 
+---Update a registered custom rule owned by the caller.
 ---[stability=stable, tier=standard, thread=main_gl, since=0.1]
----@param ... any
----@return any
-function ark.unlocks.record_progress(...) end
+---@param id string
+---@param unlocked boolean
+---@return boolean
+function ark.unlocks.set_unlocked(id, unlocked) end
+
+---Apply progress to the caller's rules. A difficulty-specific condition requires a matching difficulty.
+---[stability=stable, tier=standard, thread=main_gl, since=0.1]
+---@param song_id string
+---@param score integer
+---@param cleared boolean
+---@param difficulty? integer
+---@return boolean
+function ark.unlocks.record_progress(song_id, score, cleared, difficulty) end
 
 ---[stability=stable, tier=standard, thread=main_gl, since=0.1]
 ---@param ... any
@@ -4136,10 +4519,13 @@ function ark.vfs.unmount_dir(virtual_prefix) end
 ---@return any
 function ark.vfs.resolve_host_path(...) end
 
+---Read authorized text. UTF-16 LE/BE with BOM is converted to UTF-8. NUL is rejected. Input and output limit: 2 MiB.
 ---[stability=stable, tier=standard, thread=main_gl, since=0.6, cap=ARK_CAP_VFS_OVERLAY]
----@param ... any
----@return any
-function ark.vfs.read_song_text(...) end
+---@param song_id string
+---@param filename string
+---@return string?
+---@return string?
+function ark.vfs.read_song_text(song_id, filename) end
 
 ---[stability=stable, tier=standard, thread=main_gl, since=0.6, cap=ARK_CAP_VFS_OVERLAY]
 ---@param ... any
@@ -4174,6 +4560,21 @@ function ark.vfs.clear_rewrite_scope(scope) end
 ---@param opts? table
 ---@return string[]
 function ark.vfs.list_assets(virtual_prefix, opts) end
+
+---Query canonical provenance, source layer, file metadata, and authorized host path for a virtual asset path
+---[stability=stable, tier=standard, thread=main_gl, since=1.3, cap=ARK_CAP_VFS_OVERLAY]
+---@param virtual_path string
+---@return table?
+---@return string?
+function ark.vfs.describe_asset(virtual_path) end
+
+---Invalidate VFS resolution caches, optional scoped mounts/rewrites, FileUtils path cache, and Cocos2d-x TextureCache for the caller mod
+---[stability=stable, tier=standard, thread=main_gl, since=1.3, cap=ARK_CAP_VFS_OVERLAY]
+---@param scope? string
+---@param opts? table
+---@return table?
+---@return string?
+function ark.vfs.invalidate_scope(scope, opts) end
 
 ---Call a metered export in this Mod's WebAssembly instance with an optional binary payload (since 2.5)
 ---@class ark.wasm

@@ -257,14 +257,11 @@ void ChartCompilationService::init_exported_api_table() {
 
 ChartCompilationStatus ChartCompilationService::status() const {
     std::lock_guard lock(mutex_);
-    ChartCompilationStatus s{};
-    s.installed = installed_;
-    s.parser_stage_hooked = parser_stage_hooked_;
-    s.timinggroup_stage_hooked = timinggroup_stage_hooked_;
-    s.logic_stage_hooked = logic_stage_hooked_;
-    s.render_stage_hooked = render_stage_hooked_;
+    ChartCompilationStatus s{hooks_};
     s.extended_ast_mode_active = !extended_ast_requesters_.empty();
-    s.arc_group_hooked = arc_group_hooked_;
+    s.scene_control_gate_available = scene_control_gate_patch_.has_value();
+    s.camera_control_gate_available = camera_control_gate_patch_.has_value();
+    s.authored_arctap_gate_available = authored_arctap_gate_patch_.has_value();
     s.registered_directives = directives_.size();
     s.registered_note_parsers = note_parsers_.size();
     s.registered_timinggroup_hooks = timinggroup_hooks_.size();
@@ -288,7 +285,7 @@ bool ChartCompilationService::is_extended_ast_mode_active() const {
 }
 
 bool ChartCompilationService::set_authored_arctap_spans(std::string_view mod_id, bool enabled) {
-    if (mod_id.empty() || (enabled && (!authored_arctap_gate_ || !logic_stage_hooked_ || !render_stage_hooked_))) {
+    if (mod_id.empty() || (enabled && (!authored_arctap_gate_ || !hooks_.logic_stage_hooked || !hooks_.render_stage_hooked))) {
         return false;
     }
     std::lock_guard lock(mutex_);
@@ -482,7 +479,8 @@ uint64_t ChartCompilationService::register_native_aff_preprocessor(std::string_v
                                                                    ArkAffPreprocessFn fn,
                                                                    void* user_data) {
     if (mod_id.empty() || !fn) return 0;
-    return register_aff_preprocess(mod_id, priority, [fn, user_data](std::string_view input) -> std::optional<std::string> {
+    return register_aff_preprocess(mod_id, priority, [fn, user_data](
+        std::string_view input, const AffPreprocessContext&) -> std::optional<std::string> {
         std::string out;
         bool wrote = false;
         struct WriteCtx {
@@ -597,14 +595,18 @@ uint64_t ChartCompilationService::register_aff_preprocess(std::string_view mod_i
 }
 
 bool ChartCompilationService::run_aff_preprocessors(std::string_view input,
-                                                    std::string& out_transformed) const {
+                                                    std::string& out_transformed,
+                                                    AffPreprocessContext context) const {
     if (sandbox_mode() != ARK_SANDBOX_OFFLINE || input.empty() || !has_aff_preprocessors()) return false;
     std::vector<AffPreprocessEntry> snapshot;
     {
         std::lock_guard lock(mutex_);
         snapshot = aff_preprocess_hooks_;
+        context.pass_id = next_aff_pass_id_++;
     }
-    if (snapshot.empty()) return false;
+    auto* pext = parser_ext_.load(std::memory_order_acquire);
+    const bool run_parser_ext = pext && pext->has_hooks_for("aff");
+    if (snapshot.empty() && !run_parser_ext) return false;
 
     std::string current;
     bool modified = false;
@@ -612,9 +614,26 @@ bool ChartCompilationService::run_aff_preprocessors(std::string_view input,
         if (!entry.fn) continue;
         if (isolator_ && !isolator_->allows_playfield_mutation(entry.owner_mod_id)) continue;
         const std::string_view view = modified ? std::string_view(current) : input;
-        auto res = entry.fn(view);
+        auto res = entry.fn(view, context);
         if (res && !res->empty() && *res != view) {
             current = std::move(*res);
+            modified = true;
+        }
+    }
+    if (run_parser_ext) {
+        ParserSourceContext pctx;
+        pctx.target = "aff";
+        pctx.origin = context.origin.empty() ? "native_parse" : context.origin;
+        pctx.format = "aff";
+        pctx.record_id = context.song_id;
+        pctx.difficulty = context.difficulty;
+        pctx.scene_generation = context.scene_generation;
+        pctx.revision = context.revision;
+        pctx.parse_mode = context.parse_mode;
+        const std::string_view view = modified ? std::string_view(current) : input;
+        auto pres = pext->process_source("aff", view, pctx);
+        if (pres.ok && pres.modified && !pres.text.empty() && pres.text != view) {
+            current = std::move(pres.text);
             modified = true;
         }
     }

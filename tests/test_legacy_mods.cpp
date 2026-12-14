@@ -505,6 +505,8 @@ void test_legacy_import_assets_and_deletion_recovery() {
     PlatformBridgeService platform((root / "store").string(), stage.parent_path().string());
     ModStorageService storage((root / "storage").string());
     ark::tests::TestLuaBindings bindings;
+    ark::core::VirtualFileSystem vfs;
+    bindings.vfs = &vfs;
     bindings.platform_bridge = &platform;
     bindings.storage = &storage;
     ark::tests::TestLuaHost lua(std::move(bindings));
@@ -537,6 +539,14 @@ void test_legacy_import_assets_and_deletion_recovery() {
         std::ofstream out(p, std::ios::binary);
         out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     };
+    write_bytes(stage / "le.txt", {0xff,0xfe,0x41,0,0x2d,0x4e,0x3d,0xd8,0,0xde});
+    write_bytes(stage / "be.txt", {0xfe,0xff,0,0x41,0x4e,0x2d,0xd8,0x3d,0xde,0});
+    write_bytes(stage / "odd.txt", {0xff,0xfe,0x41});
+    write_bytes(stage / "unpaired.txt", {0xfe,0xff,0xdc,0});
+    write_bytes(stage / "truncated.txt", {0xff,0xfe,0,0xd8});
+    write_bytes(stage / "nul.txt", {0xff,0xfe,0,0});
+    ARK_CHECK(vfs.mount_file(std::string(owner), 1, "songs/custom_text/meta.txt",
+                             (stage / "be.txt").generic_string()));
     // Valid OGG Vorbis page + identification header (BOS flag, 2ch, 44100 Hz, framing bit)
     std::vector<uint8_t> valid_ogg(58, 0);
     std::memcpy(valid_ogg.data(), "OggS", 4);
@@ -586,6 +596,14 @@ void test_legacy_import_assets_and_deletion_recovery() {
         assert(ark.platform.import_entries(path)["fixture.txt"] == "file")
         assert(ark.platform.read_import_text(path, "fixture.txt") == "old")
         assert(not ark.platform.read_import_text(path, "../fixture.txt"))
+        local unicode = utf8.char(65, 0x4e2d, 0x1f600)
+        assert(ark.platform.read_import_text(path, "le.txt") == unicode)
+        assert(ark.platform.read_import_text(path, "be.txt") == unicode)
+        assert(ark.vfs.read_song_text("custom_text", "meta.txt") == unicode)
+        for _, file in ipairs({"odd.txt", "unpaired.txt", "truncated.txt", "nul.txt"}) do
+            local value, reason = ark.platform.read_import_text(path, file)
+            assert(not value and reason:find("UTF-16", 1, true))
+        end
         assert(not ark.platform.import_entries(path .. "/../.."))
 
         local ogg = assert(ark.platform.validate_import_media(path, "good.ogg", "ogg"))

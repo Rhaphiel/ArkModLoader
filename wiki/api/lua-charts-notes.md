@@ -1,20 +1,22 @@
-# Lua SDK：曲库、谱面与自定义音符
+# Lua SDK：曲库、谱面、解析器扩展与自定义音符
 
-> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，接口细节仍可能调整）。本页包含 **7 个命名空间 / 83 个 Lua 函数**。
+> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，接口细节仍可能调整）。本页包含 **9 个命名空间 / 123 个 Lua 函数**。
 
-涵盖曲库/曲包查询与热注册（`ark.catalog`）、自制曲注册（`ark.charts`）、AFF 谱面 AST 解析与序列化（`ark.aff`）、4 阶段谱面编译钩子（`ark.chart_pipeline`）、自定义音符管线（`ark.notes`）、选曲视图控制（`ark.song_select`）及自制曲解锁规则（`ark.unlocks`）。
+涵盖曲库/曲包查询与热注册（`ark.catalog`）、自制曲注册（`ark.charts`）、AFF 谱面 AST 解析与序列化（`ark.aff`）、通用解析器接管与统一 IR（`ark.parser`）、受控对象生命周期（`ark.object`）、4 阶段谱面编译钩子（`ark.chart_pipeline`）、自定义音符管线（`ark.notes`）、选曲视图控制（`ark.song_select`）及自制曲解锁规则（`ark.unlocks`）。
 
 ## 本页命名空间速览
 
 | 命名空间 | 函数数 | 引入版本 | 功能简介 |
 | :--- | :---: | :---: | :--- |
-| [`ark.catalog`](#arkcatalog) | 34 | `0.1` | Song/pack catalog lookup and hot registration |
+| [`ark.catalog`](#arkcatalog) | 41 | `0.1` | Song/pack catalog lookup and hot registration |
 | [`ark.charts`](#arkcharts) | 1 | `0.1` | Custom chart registration and offline isolation |
 | [`ark.aff`](#arkaff) | 2 | `0.1` | AFF chart parsing, mutation, and serialization |
+| [`ark.parser`](#arkparser) | 24 | `1.3` | Universal parser takeover (observe/transform/extend/replace), Unified IR, extension fields, validators & diagnostics |
+| [`ark.object`](#arkobject) | 8 | `1.3` | Controlled managed/native object handle lifecycle (create, get/set field, construct, validate, atomic publish, release, inspect) |
 | [`ark.chart_pipeline`](#arkchart_pipeline) | 13 | `0.5` | 4-stage native chart compilation pipeline hooks |
 | [`ark.notes`](#arknotes) | 5 | `0.4` | Composable custom AFF keywords, note types, and render transforms |
 | [`ark.song_select`](#arksong_select) | 23 | `0.1` | SongSelect view model, sorting, filtering, and presentation takeover |
-| [`ark.unlocks`](#arkunlocks) | 5 | `0.1` | Custom song unlock rules (never bypasses official DRM) |
+| [`ark.unlocks`](#arkunlocks) | 6 | `0.1` | Custom song unlock rules (never bypasses official DRM) |
 
 ## 常用代码示例
 
@@ -35,7 +37,7 @@ ark.log("info", "Loaded songs: " .. tostring(songs and #songs or 0))
 
 ## `ark.catalog`
 
-Song/pack catalog lookup and hot registration *（引入版本：`0.1`，所属契约域：`live_catalog`，共 34 个函数）*
+Song/pack catalog lookup and hot registration *（引入版本：`0.1`，所属契约域：`live_catalog`，共 41 个函数）*
 
 | 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
@@ -47,6 +49,7 @@ Song/pack catalog lookup and hot registration *（引入版本：`0.1`，所属�
 | `ark.catalog.get_chart_path` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
 | `ark.catalog.get_jacket_path` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
 | `ark.catalog.get_audio_path` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
+| `ark.catalog.read_record_json` | `(kind: string, id: string) -> string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Read a complete normalized song or pack JSON object, including extension fields. Live registrations take precedence over the indexed catalog. |
 | `ark.catalog.read_aff` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
 | `ark.catalog.resolve_bg_path` | `(song_id: string, difficulty?: integer, opts?: table) -> string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Resolve final canonical background VFS path honoring difficulty bg, bg_daynight, bg_inverse, and song bg |
 | `ark.catalog.define_custom_category` | `(category_id: string, spec: table) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Define or update a custom category metadata record for custom packs |
@@ -61,6 +64,12 @@ Song/pack catalog lookup and hot registration *（引入版本：`0.1`，所属�
 | `ark.catalog.move_custom_song` | `(song_id: string, target_pack_id: string) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkLiveCatalogAPI.move_custom_song` | Move a mod-owned custom song between custom packs (refuses official songs and packs) |
 | `ark.catalog.set_pack_cover` | `(pack_id: string, host_image_path: string) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkLiveCatalogAPI.set_pack_cover` | Attach or replace a custom pack's cover image via scoped VFS routing |
 | `ark.catalog.hot_register_song` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkLiveCatalogAPI.hot_register_song` | - |
+| `ark.catalog.hot_update_song` | `(song_id: string, patch: table) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Atomically update a hot-registered custom song's JSON metadata, pack assignment, or mounted assets in place, preserving prior state on failure. |
+| `ark.catalog.get_revision` | `() -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Return the current monotonic catalog revision for optimistic concurrency checks. |
+| `ark.catalog.invalidate` | `(opts?: table) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Invalidate catalog metadata, cover texture caches, mounted assets, and song-select pointer/list caches by dependency scope. |
+| `ark.catalog.validate_changes` | `(request: table) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Dry-run validate a batch of catalog insert/update/patch/remove operations, reporting duplicate IDs, difficulty errors, pack_parent cycles, dangling refs, media checks, and JSON pointer paths without mutating state. |
+| `ark.catalog.apply_changes` | `(request: table) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Atomically validate and commit multi-record custom song/pack changes with optimistic revision conflict detection, automatic rollback on failure, and undo journal recording. |
+| `ark.catalog.undo_changes` | `(opts?: integer\|table) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Undo the caller's most recent committed catalog transaction (or a specific committed revision), restoring prior records and VFS mounts atomically. |
 | `ark.catalog.hot_register_songs` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
 | `ark.catalog.hot_unregister_song` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkLiveCatalogAPI.hot_unregister_song` | - |
 | `ark.catalog.hot_unregister_songs` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
@@ -92,8 +101,58 @@ AFF chart parsing, mutation, and serialization *（引入版本：`0.1`，所属
 
 | 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
-| `ark.aff.parse` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
-| `ark.aff.serialize` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
+| `ark.aff.parse` | `(text: string) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Parse AFF with warnings, source_line and inclusive one-based byte ranges source_start..source_end for headers, group declarations and events, raw arc arctype and editable headers. Keep source_headers and source_arctype intact for round trips. |
+| `ark.aff.serialize` | `(doc: table) -> string` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Serialize normalized AFF. Edited arctype takes precedence over is_skyline. Editing headers updates the last occurrence, removing a key removes all its occurrences. |
+
+---
+
+## `ark.parser`
+
+Universal parser takeover (observe/transform/extend/replace), Unified IR, extension fields, validators & diagnostics *（引入版本：`1.3`，所属契约域：`chart_pipeline`，共 24 个函数）*
+
+| 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
+| `ark.parser.list` | `(target?: string) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | List supported parser targets, active handlers, decoders, grammars, fields, and registered types. |
+| `ark.parser.describe` | `(target: string) -> table?, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Return the 7-layer capability matrix, supported input formats, replaceability, and honest limitations for a target. |
+| `ark.parser.register` | `(target_or_spec: string\|table, mode_or_cb?: string\|function, cb?: function, opts?: table\|integer) -> integer?, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register a parser handler in observe, transform, extend, or replace mode. |
+| `ark.parser.replace` | `(target_or_spec: string\|table, cb?: function, opts?: table\|integer) -> integer?, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Explicitly register a replace-mode parser for a target; refuses unsupported targets instead of silently downgrading. |
+| `ark.parser.call_original` | `(pass_id_or_ctx: integer\|table, override_input?: string) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Explicitly invoke the built-in/native parser inside an active pass (recursion-guarded). |
+| `ark.parser.call_next` | `(pass_id_or_ctx: integer\|table, override_input?: string) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Delegate to the next lower-priority handler in the active chain (duplicate-call guarded; never falls back to native silently in replace mode). |
+| `ark.parser.restore` | `(handle_or_target: integer\|string) -> boolean, integer?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Restore one parser handler by handle or all caller-owned handlers for a target. |
+| `ark.parser.unregister` | `(handle: integer) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Unregister any caller-owned parser hook, decoder, grammar, validator, or consumer by handle. |
+| `ark.parser.parse` | `(target: string, input: string, opts?: table) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Run the full parser pipeline (decoders, before_parse, mode dispatch, field migration, after_parse, validators, observe) returning Unified IR and diagnostics. |
+| `ark.parser.validate` | `(target: string, ir: table\|string, opts?: table) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Run registered validators against a Unified IR table or JSON string. |
+| `ark.parser.register_decoder` | `(format_or_spec: string\|table, cb?: function, opts?: table\|string) -> integer?, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register a pre-lex format decoder that converts alternative source formats into normalized text or Unified IR. |
+| `ark.parser.on_tokenize` | `(target: string, cb: function, priority?: integer) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register a tokenization hook executed during extend-mode parsing. |
+| `ark.parser.on_statement` | `(target: string, cb: function, priority?: integer) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register a statement-level hook for custom AFF statements in extend mode. |
+| `ark.parser.on_unknown` | `(target: string, cb: function, priority?: integer) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register an explicit disposition hook (keep/transform/reject/delegate) for unknown fields or statements. |
+| `ark.parser.on_error` | `(target: string, cb: function, priority?: integer) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Subscribe to structured parser diagnostics (stage, line, path, message) without silent swallowing. |
+| `ark.parser.register_grammar` | `(spec: table) -> integer?, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register custom syntax keywords with explicit conflict policy (reject, override, or priority). |
+| `ark.parser.on_before_parse` | `(target: string, cb: function, priority?: integer) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register a pre-parse source transform hook with safe fallback on callback error. |
+| `ark.parser.on_after_parse` | `(target: string, cb: function, priority?: integer) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register a post-parse Unified IR transform hook with automatic re-validation and rollback on invalid mutations. |
+| `ark.parser.register_field` | `(target_or_spec: string\|table, key?: string, spec?: table) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register an extension field schema with default value, constraints, rename_from migration, and optional migrate callback. |
+| `ark.parser.register_type` | `(target_or_spec: string\|table, name?: string, spec?: table) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register a semantic extension type declaring required host capabilities and consumer stage. |
+| `ark.parser.register_validator` | `(target: string, cb: function, priority?: integer) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register a composable IR validator returning structured diagnostics. |
+| `ark.parser.on_object_created` | `(target: string, cb: function, priority?: integer) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Subscribe to managed object publish/creation events with generation-tracked handles. |
+| `ark.parser.on_field_apply` | `(target_or_spec: string\|table, key?: string, stage?: string, cb?: function, priority?: integer) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Attach a real runtime consumer callback (song_select_display, before_launch, song_cell_update, chart_build) for an extension field. |
+| `ark.parser.get_diagnostics` | `() -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Return parser diagnostics: native_parse_calls, replace_bypass_calls, 7-layer targets, conflicts, unconsumed_fields, unmet_types, and recent failures. |
+
+---
+
+## `ark.object`
+
+Controlled managed/native object handle lifecycle (create, get/set field, construct, validate, atomic publish, release, inspect) *（引入版本：`1.3`，所属契约域：`chart_pipeline`，共 8 个函数）*
+
+| 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
+| `ark.object.create` | `(kind: string, opts?: table) -> integer?, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Create a managed draft object handle (song, pack, aff, or unlock_rule) from fields or Unified IR without raw pointers. |
+| `ark.object.get_field` | `(handle: integer, path: string\|string[]) -> any?, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Read a field or nested path from a valid managed object handle, honoring registered field defaults. |
+| `ark.object.set_field` | `(handle: integer, path: string\|string[], value: any) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Write a validated field value on a caller-owned draft/constructed object handle (published handles are read-only). |
+| `ark.object.construct` | `(handle: integer) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Build and normalize Unified IR and explicit refs directly from the object's fields without re-parsing native text. |
+| `ark.object.validate` | `(handle: integer) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Validate a managed object handle against schema rules, registered validators, and target backend checks. |
+| `ark.object.publish` | `(handle: integer, opts?: table) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Atomically publish a constructed object into runtime services with rollback on failure and invalidation of prior handles. |
+| `ark.object.release` | `(handle: integer) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Release an unpublished draft/constructed object handle owned by the caller. |
+| `ark.object.inspect` | `(handle: integer) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Inspect handle validity, lifecycle state (draft/constructed/published/invalidated/released), generation, revision, fields, and IR. |
 
 ---
 
@@ -104,7 +163,7 @@ AFF chart parsing, mutation, and serialization *（引入版本：`0.1`，所属
 | 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
 | `ark.chart_pipeline.is_ready` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | `ArkChartPipelineAPI.is_ready` | - |
-| `ark.chart_pipeline.status` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | - | - |
+| `ark.chart_pipeline.status` | `() -> table` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | - | Inspect installed stages, aff_parse_hooked, ast_parse_hooked, arc_mesh_hooked, arc_material_hooked and scene_control/camera_control/authored_arctap gate availability independently of requested rules. |
 | `ark.chart_pipeline.set_extended_ast_mode` | `(...)` | <span class="ark-badge ark-badge-experimental">experimental</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | `ArkChartPipelineAPI.set_extended_ast_mode` | - |
 | `ark.chart_pipeline.set_authored_arctap_spans` | `(...)` | <span class="ark-badge ark-badge-experimental">experimental</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | - | - |
 | `ark.chart_pipeline.set_extended_chart_rules` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | - | - |
@@ -112,7 +171,7 @@ AFF chart parsing, mutation, and serialization *（引入版本：`0.1`，所属
 | `ark.chart_pipeline.register_directive` | `(...)` | <span class="ark-badge ark-badge-experimental">experimental</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | `ArkChartPipelineAPI.register_directive` | - |
 | `ark.chart_pipeline.on_timinggroup_attrs` | `(...)` | <span class="ark-badge ark-badge-experimental">experimental</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | - | - |
 | `ark.chart_pipeline.on_chart_build` | `(...)` | <span class="ark-badge ark-badge-experimental">experimental</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | - | - |
-| `ark.chart_pipeline.on_aff_preprocess` | `(...)` | <span class="ark-badge ark-badge-experimental">experimental</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | `ArkChartPipelineAPI.register_aff_preprocessor` | - |
+| `ark.chart_pipeline.on_aff_preprocess` | `(fn: function, priority?: integer) -> integer` | <span class="ark-badge ark-badge-experimental">experimental</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | `ArkChartPipelineAPI.register_aff_preprocessor` | Register fn(text, context) returning replacement text or nil. Context has origin and pass_id. song_id, difficulty, scene_generation, revision and parse_mode are present only when known. |
 | `ark.chart_pipeline.sky_ranges` | `(...)` | <span class="ark-badge ark-badge-experimental">experimental</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | `ArkChartPipelineAPI.register_sky_ranges` | - |
 | `ark.chart_pipeline.parse_timinggroup_attrs` | `(...)` | <span class="ark-badge ark-badge-experimental">experimental</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | - | - |
 | `ark.chart_pipeline.unregister` | `(...)` | <span class="ark-badge ark-badge-experimental">experimental</span> | <span class="ark-badge ark-badge-offline">offline</span> | `custom_chart` | `main_gl` | - | - |
@@ -167,13 +226,14 @@ SongSelect view model, sorting, filtering, and presentation takeover *（引入�
 
 ## `ark.unlocks`
 
-Custom song unlock rules (never bypasses official DRM) *（引入版本：`0.1`，所属契约域：`chart_pipeline`，共 5 个函数）*
+Custom song unlock rules (never bypasses official DRM) *（引入版本：`0.1`，所属契约域：`chart_pipeline`，共 6 个函数）*
 
 | 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
-| `ark.unlocks.register_rule` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
-| `ark.unlocks.evaluate` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
-| `ark.unlocks.set_unlocked` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
-| `ark.unlocks.record_progress` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
+| `ark.unlocks.register_rule` | `(rule: table) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Register a custom content rule. Optional rating_class gates one difficulty, target_rating_class filters progress. Both default to -1 (any). |
+| `ark.unlocks.evaluate` | `(song_id: string, difficulty?: integer) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Evaluate song-wide rules and rules for the specified difficulty. Omitting difficulty checks only song-wide rules. |
+| `ark.unlocks.remove_rule` | `(id: string) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Unregister one rule owned by this mod. Retain its saved unlock flag for later registration. |
+| `ark.unlocks.set_unlocked` | `(id: string, unlocked: boolean) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Update a registered custom rule owned by the caller. |
+| `ark.unlocks.record_progress` | `(song_id: string, score: integer, cleared: boolean, difficulty?: integer) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Apply progress to the caller's rules. A difficulty-specific condition requires a matching difficulty. |
 | `ark.unlocks.list_rules` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
 

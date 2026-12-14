@@ -2,14 +2,22 @@
 
 ArkModLoader 的公开接口由 **`sdk/idl/*.yaml`**（29 个契约域）统一描述，并通过脚本同步生成 **Lua 5.4.7 SDK**、**原生 C-ABI v2.2 / C++20 头文件**与本 Wiki 文档。
 
-::: warning Beta 测试版说明（`3.0.0-beta`）
-以下统计反映仓库 `3.0.0-beta` IDL 中的基线定义；部分接口（尤其是新增扩展域与 `experimental` 接口）的实际运行表现仍可能随反馈微调。
-- **Lua SDK（`loader_api 1.2.0`）**：46 个命名空间、767 个函数、17 个根常量（另附内置只读 `ark_stdlib` 6 模块）
-- **原生 C-ABI（`v2.2`，严格兼容 `v2.0`）**：30 张接口表、513 个 C 函数、20 个枚举
+::: warning Beta 测试版说明（`3.1.0-beta`）
+以下统计反映仓库 `3.1.0-beta` IDL 中的基线定义；部分接口（尤其是新增扩展域与 `experimental` 接口）的实际运行表现仍可能随反馈微调。
+- **Lua SDK（`loader_api 1.2.0`）**：48 个命名空间、818 个函数、17 个根常量（另附内置只读 `ark_stdlib` 9 模块）
+- **原生 C-ABI（`v2.2`，严格兼容 `v2.0`）**：30 张接口表、517 个 C 函数、20 个枚举
 - **领域事件目录**：23 个跨 C++ / C ModBus / Lua 事件
 :::
 
 ---
+
+### 3.1.0-beta 曲库原子事务、解析器接管/统一 IR、授权资源监听、自选目录导出与模拟器自动化套件
+
+- **数据编辑与原子事务（E1）**：新增 `ark.catalog.{get_revision,hot_update_song,validate_changes,apply_changes,undo_changes,invalidate}` 与内置只读标准库 `ark_stdlib.data`（`open`/`schema`/`query`/`begin_transaction`/`patch` 配合 `data.DELETE` 与 `data.NULL`/`commit`/`undo`/`recover`），支持父包环检测、精确 JSON Pointer 校验、失败全量回滚与原生 `Song*` 安全原地更新。
+- **解析器完整接管、统一 IR 与受控对象（E2）**：新增 `ark.parser.*`（24 个函数，覆盖 `observe`/`transform`/`extend`/`replace` 四种模式、`call_next`/`call_original`/防递归与 7 层诚实能力诊断）、`ark.object.*`（8 个函数，代次句柄生命周期管理）及内置只读标准库 `ark_stdlib.parser_kit`，接入 `LiveCatalogService`、`SongSelectService`、`ark.play.launch` 与 `ChartCompilationService` 真实消费端。
+- **授权资源监听、资产来源与主题/6K 缓存失效（E3）**：新增 `ark.platform.{watch_store,unwatch_store,poll_store_watches}`（授权目录边界隔离、按 `key` 热重载去重、Mod 卸载自动注销）、`ark.vfs.{describe_asset,invalidate_scope}`（资产来源/脱敏与作用域 `FileUtils`/`TextureCache` 刷新），以及主题切换/恢复自动 `TextureCache` 失效与 `ark.theme.restore`（同步校验并还原 4K/6K 附加轨道与判定线）。
+- **自选目录日志导出修复**：[`ArkPlatformBridgeAPI`](/api/c-abi-runtime#arkplatformbridgeapi) 升级至 **v1.5**（`export_file_to_directory`）、[`ArkDiagnosticsAPI`](/api/c-abi-extensions#arkdiagnosticsapi) 升级至 **v1.1**（`export_logs_to_dir` / `set_export_dir` / `get_export_dir`），C-ABI v2.2 共 30 张接口表 / **517** 个 C 函数。Android 通过 SAF（`ACTION_OPEN_DOCUMENT_TREE` + `ACTION_CREATE_DOCUMENT` 回退，零清单修改）、iOS 通过 `UIDocumentPickerViewController` 导出模式，同时覆盖诊断拓展、安全恢复面板与内置管理器工具箱，绕开受限系统禁止访问 `Android/data` 或 `/data/data` 的问题。
+- **跨端模拟器自动化验证**：新增模块化测试 Mod（`tests/fixtures/sdk_310_emulator_test_mod/`）与 Android (`adb`) / iOS (`xcrun simctl`) 自动化测试脚本（`tools/run_emulator_test_suite.py`），宿主机 CTest 增至 **263** 项（250 独立用例 + 13 同进程套件），并在 Android 15 模拟器（Arcaea 7.3.1c）上通过全部 5 阶段（`boot` / `gl_ready` / `main_menu` / `song_select` / `gameplay`）**18/18** 实测（0 失败 / 0 崩溃）。
 
 ### 3.0.0-beta 初步的 iOS 可用性、静态音频引擎、`ArkRuntimeServicesAPI` v1.8 与运行时加固
 
@@ -75,7 +83,7 @@ ArkModLoader 的公开接口由 **`sdk/idl/*.yaml`**（29 个契约域）统一�
 ### 2.2.0-alpha 受控引擎反射 (`ark.reflect`)、内置 `ark_stdlib` 与薄机制内核冻结
 
 - **`ark.reflect` 白名单反射与 Shadow VTable 钩子**：新增 `engine_reflect`（`ARK_CAP_ENGINE_REFLECT` / `ark.CAP_ENGINE_REFLECT`）权限与 `ark.reflect.{classes,describe,wrap,hook_vmethod,unhook}`；编译期彻底排除所有 `reflect(forbidden)` 类（`UserData` / `ScorePolicy` / `HttpClient`），托管 `ReflectRef` 不暴露裸指针地址；任何字段写入、变更方法调用或虚函数 Hook 均强锁 `ARK_SANDBOX_OFFLINE` + 不可逆 `NOT SAVED` + `OnlineSyncIsolator` 物理阻断 `*.lowiro.com`。
-- **内置只读 `ark_stdlib`**：沙盒 `require("ark_stdlib.*")` 提供 `event_helpers`、`layout_presets`、`ui_components`、`theme_kit`、`practice_kit` 五个纯 Lua 组合库及主入口 `ark_stdlib`（递归只读代理保护）；内核 `runtime/` 模块数量冻结于 `<= 27`。
+- **内置只读 `ark_stdlib`**：沙盒 `require("ark_stdlib.*")` 提供 `event_helpers`、`layout_presets`、`ui_components`、`theme_kit`、`practice_kit`、`text_edits` 六个纯 Lua 组合库及主入口 `ark_stdlib`（递归只读代理保护）；内核 `runtime/` 模块数量冻结于 `<= 27`。
 - **6 个 `examples/` 示例升级**：全部示例升级至 `2.0.0` v2.x 范式（声明式 `mod.json` `settings`、`ark_stdlib`、`ark.node-ids`、`Safe Area`、`ark.ui.fields`、`Event v2`、`ark.dispatch` RPC 及 `.plist` 图集）。
 
 ### 2.1.0-alpha 节点字段、Event v2 与 Dispatch
@@ -170,7 +178,7 @@ ArkModLoader 的公开接口由 **`sdk/idl/*.yaml`**（29 个契约域）统一�
 ### 4. 运行时能力探测示例
 
 ```lua
-local ver = ark.get_version()         -- "3.0.0-beta"
+local ver = ark.get_version()         -- "3.1.0-beta"
 local bid = ark.get_build_id()
 local mode = ark.get_sandbox_mode()   -- "standard" 或 "offline"
 

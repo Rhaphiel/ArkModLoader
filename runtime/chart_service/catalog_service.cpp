@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 
+#include "ark/core/crypto.hpp"
 #include "data/json.hpp"
 
 namespace ark::runtime {
@@ -11,6 +12,18 @@ namespace ark::runtime {
 namespace {
 
 using json::JsonVal;
+
+// Bound the storage key independently of the lengths of the mod and rule IDs.
+std::string unlock_key(const CustomUnlockRule& rule) {
+    const auto name = rule.owner_mod_id + '\0' + rule.id;
+    return "owned:" + core::crypto::sha256_hex(name.data(), name.size());
+}
+
+void persist_unlock(IModStoragePort* storage, const CustomUnlockState& st) {
+    if (storage && storage->set_bool("__ark_unlocks", unlock_key(st.rule), st.unlocked)) {
+        storage->save_mod("__ark_unlocks");
+    }
+}
 
 void read_localized_map(const JsonVal* obj_val, std::unordered_map<std::string, std::string>& dst) {
     if (!obj_val || !obj_val->is_obj()) return;
@@ -185,6 +198,65 @@ bool CatalogService::reload() {
     return loaded_;
 }
 
+void CatalogService::upsert_live_record(CatalogRecordKind kind,
+                                        std::string_view id,
+                                        std::string_view normalized_json,
+                                        std::string_view owner_mod_id,
+                                        std::string_view custom_category) {
+    if (id.empty() || normalized_json.empty()) return;
+    std::lock_guard lock(mutex_);
+    auto& list = kind == CatalogRecordKind::Song ? live_songs_ : live_packs_;
+    auto it = std::find_if(list.begin(), list.end(),
+                           [&](const LiveOverlayRecord& r) { return r.id == id; });
+    if (it != list.end()) {
+        it->json.assign(normalized_json);
+        if (!owner_mod_id.empty()) it->owner_mod_id.assign(owner_mod_id);
+        it->custom_category.assign(custom_category);
+    } else {
+        list.push_back(LiveOverlayRecord{
+            std::string(id),
+            std::string(normalized_json),
+            std::string(owner_mod_id),
+            std::string(custom_category),
+        });
+    }
+    if (loaded_) {
+        load_locked();
+    } else {
+        ++catalog_revision_;
+    }
+}
+
+void CatalogService::remove_live_record(CatalogRecordKind kind, std::string_view id) {
+    if (id.empty()) return;
+    std::lock_guard lock(mutex_);
+    auto& list = kind == CatalogRecordKind::Song ? live_songs_ : live_packs_;
+    const size_t removed = std::erase_if(list, [&](const LiveOverlayRecord& r) { return r.id == id; });
+    if (removed == 0) return;
+    if (loaded_) {
+        load_locked();
+    } else {
+        ++catalog_revision_;
+    }
+}
+
+void CatalogService::clear_live_records() {
+    std::lock_guard lock(mutex_);
+    if (live_packs_.empty() && live_songs_.empty()) return;
+    live_packs_.clear();
+    live_songs_.clear();
+    if (loaded_) {
+        load_locked();
+    } else {
+        ++catalog_revision_;
+    }
+}
+
+uint64_t CatalogService::catalog_revision() const {
+    std::lock_guard lock(mutex_);
+    return catalog_revision_;
+}
+
 void CatalogService::ensure_loaded_locked() const {
     if (!loaded_) {
         load_locked();
@@ -197,20 +269,13 @@ void CatalogService::load_locked() const {
     pack_index_.clear();
     song_index_.clear();
 
-    auto upsert_pack = [&](CatalogPack p) {
-        if (auto it = pack_index_.find(p.id); it != pack_index_.end()) {
-            packs_[it->second] = std::move(p);
+    const auto upsert = [](auto& rows, auto& index, auto record, const JsonVal& raw) {
+        auto [it, inserted] = index.try_emplace(record.id, RecordIndex{rows.size(), {}});
+        it->second.json = json::serialize(raw);
+        if (inserted) {
+            rows.push_back(std::move(record));
         } else {
-            pack_index_[p.id] = packs_.size();
-            packs_.push_back(std::move(p));
-        }
-    };
-    auto upsert_song = [&](CatalogSong s) {
-        if (auto it = song_index_.find(s.id); it != song_index_.end()) {
-            songs_[it->second] = std::move(s);
-        } else {
-            song_index_[s.id] = songs_.size();
-            songs_.push_back(std::move(s));
+            rows[it->second.position] = std::move(record);
         }
     };
 
@@ -220,7 +285,7 @@ void CatalogService::load_locked() const {
             if (auto root = json::parse(*pack_json); root && root->is_obj()) {
                 if (const auto* arr = root->find("packs"); arr && arr->is_arr()) {
                     for (const auto& item : *arr->as_arr()) {
-                        if (auto p = parse_pack_object(item, false)) upsert_pack(std::move(*p));
+                        if (auto p = parse_pack_object(item, false)) upsert(packs_, pack_index_, std::move(*p), item);
                     }
                 }
             }
@@ -229,7 +294,7 @@ void CatalogService::load_locked() const {
             if (auto root = json::parse(*song_json); root && root->is_obj()) {
                 if (const auto* arr = root->find("songs"); arr && arr->is_arr()) {
                     for (const auto& item : *arr->as_arr()) {
-                        if (auto s = parse_song_object(item, false)) upsert_song(std::move(*s));
+                        if (auto s = parse_song_object(item, false)) upsert(songs_, song_index_, std::move(*s), item);
                     }
                 }
             }
@@ -241,16 +306,33 @@ void CatalogService::load_locked() const {
         for (const auto& entry : custom_charts_->charts()) {
             if (!entry.pack_json_object.empty()) {
                 if (auto pv = json::parse(entry.pack_json_object)) {
-                    if (auto p = parse_pack_object(*pv, true)) upsert_pack(std::move(*p));
+                    if (auto p = parse_pack_object(*pv, true)) upsert(packs_, pack_index_, std::move(*p), *pv);
                 }
             }
             if (!entry.song_json_object.empty()) {
                 if (auto sv = json::parse(entry.song_json_object)) {
                     if (auto s = parse_song_object(*sv, true)) {
                         if (s->pack_id.empty()) s->pack_id = entry.pack_id;
-                        upsert_song(std::move(*s));
+                        upsert(songs_, song_index_, std::move(*s), *sv);
                     }
                 }
+            }
+        }
+    }
+
+    // 2.5. Overlay live hot-registered packs & songs (marked is_custom = true)
+    for (const auto& entry : live_packs_) {
+        if (auto pv = json::parse(entry.json)) {
+            if (auto p = parse_pack_object(*pv, true)) {
+                if (!entry.custom_category.empty()) p->custom_category = entry.custom_category;
+                upsert(packs_, pack_index_, std::move(*p), *pv);
+            }
+        }
+    }
+    for (const auto& entry : live_songs_) {
+        if (auto sv = json::parse(entry.json)) {
+            if (auto s = parse_song_object(*sv, true)) {
+                upsert(songs_, song_index_, std::move(*s), *sv);
             }
         }
     }
@@ -266,11 +348,12 @@ void CatalogService::load_locked() const {
     }
     for (const auto& s : songs_) {
         if (auto it = pack_index_.find(s.pack_id); it != pack_index_.end()) {
-            packs_[it->second].song_ids.push_back(s.id);
+            packs_[it->second.position].song_ids.push_back(s.id);
         }
     }
 
     loaded_ = true;
+    ++catalog_revision_;
     if (logger_) {
         logger_->log(ARK_LOG_INFO, "CatalogService",
                      "Indexed " + std::to_string(packs_.size()) + " pack(s) and " +
@@ -284,12 +367,21 @@ std::vector<CatalogPack> CatalogService::list_packs() const {
     return packs_;
 }
 
+std::optional<std::string> CatalogService::read_record_json(CatalogRecordKind kind, std::string_view id) const {
+    std::lock_guard lock(mutex_);
+    ensure_loaded_locked();
+    const auto& index = kind == CatalogRecordKind::Song ? song_index_ : pack_index_;
+    const auto it = index.find(std::string(id));
+    if (it == index.end()) return std::nullopt;
+    return it->second.json;
+}
+
 std::optional<CatalogPack> CatalogService::get_pack(std::string_view pack_id) const {
     std::lock_guard lock(mutex_);
     ensure_loaded_locked();
     auto it = pack_index_.find(std::string(pack_id));
     if (it == pack_index_.end()) return std::nullopt;
-    return packs_[it->second];
+    return packs_[it->second.position];
 }
 
 std::vector<CatalogSong> CatalogService::list_songs(const CatalogSongFilter& filter) const {
@@ -363,7 +455,7 @@ std::optional<CatalogSong> CatalogService::get_song(std::string_view song_id) co
     ensure_loaded_locked();
     auto it = song_index_.find(std::string(song_id));
     if (it == song_index_.end()) return std::nullopt;
-    return songs_[it->second];
+    return songs_[it->second.position];
 }
 
 std::optional<CatalogSong> CatalogService::get_local_custom_song(std::string_view song_id) const {
@@ -579,8 +671,8 @@ bool CatalogService::set_custom_pack_category(std::string_view pack_id, std::str
     } else {
         custom_pack_categories_[std::string(pack_id)] = std::string(category_id);
     }
-    if (auto it = pack_index_.find(std::string(pack_id)); it != pack_index_.end() && packs_[it->second].is_custom) {
-        packs_[it->second].custom_category.assign(category_id);
+    if (auto it = pack_index_.find(std::string(pack_id)); it != pack_index_.end() && packs_[it->second.position].is_custom) {
+        packs_[it->second.position].custom_category.assign(category_id);
     }
     return true;
 }
@@ -610,13 +702,21 @@ bool CatalogService::is_allowed_custom_song_id_locked(std::string_view song_id) 
             if (c.song_id == song_id) return true;
         }
     }
+    for (const auto& s : live_songs_) {
+        if (s.id == song_id) return true;
+    }
     if (auto it = song_index_.find(std::string(song_id)); it != song_index_.end()) {
-        return songs_[it->second].is_custom;
+        return songs_[it->second.position].is_custom;
     }
     return song_id.rfind("custom_", 0) == 0;
 }
 
 bool CatalogService::register_unlock_rule(CustomUnlockRule rule, std::string* out_error) {
+    if (rule.rating_class < -1 || rule.rating_class > 4 ||
+        rule.target_rating_class < -1 || rule.target_rating_class > 4) {
+        if (out_error) *out_error = "Difficulty must be -1 or 0..4";
+        return false;
+    }
     if (rule.id.empty() || rule.song_id.empty()) {
         if (out_error) *out_error = "Unlock rule id and song_id are required";
         return false;
@@ -632,13 +732,6 @@ bool CatalogService::register_unlock_rule(CustomUnlockRule rule, std::string* ou
 
     if (rule.condition_type.empty()) rule.condition_type = "manual";
 
-    bool persisted_unlocked = false;
-    if (storage_) {
-        if (auto b = storage_->get_bool("__ark_unlocks", "rule:" + rule.id)) {
-            persisted_unlocked = *b;
-        }
-    }
-
     for (auto& existing : unlock_rules_) {
         if (existing.rule.id == rule.id) {
             if (existing.rule.owner_mod_id != rule.owner_mod_id) {
@@ -647,6 +740,20 @@ bool CatalogService::register_unlock_rule(CustomUnlockRule rule, std::string* ou
             }
             existing.rule = std::move(rule);
             return true;
+        }
+    }
+    bool persisted_unlocked = false;
+    if (storage_) {
+        const auto key = unlock_key(rule);
+        const auto legacy = "rule:" + rule.id;
+        if (auto saved = storage_->get_bool("__ark_unlocks", key)) {
+            persisted_unlocked = *saved;
+        } else if (auto previous = storage_->get_bool("__ark_unlocks", legacy)) {
+            persisted_unlocked = *previous;
+            if (storage_->set_bool("__ark_unlocks", key, *previous)) {
+                storage_->remove_key("__ark_unlocks", legacy);
+                storage_->save_mod("__ark_unlocks");
+            }
         }
     }
     unlock_rules_.push_back(CustomUnlockState{std::move(rule), persisted_unlocked, 0, 0});
@@ -679,26 +786,33 @@ void CatalogService::unregister_mod(std::string_view mod_id) {
     loaded_ = false;
 }
 
-bool CatalogService::set_rule_unlocked(std::string_view rule_id, bool unlocked) {
+bool CatalogService::remove_unlock_rule(std::string_view owner, std::string_view rule_id) {
+    if (owner.empty()) return false;
+    std::lock_guard lock(mutex_);
+    return std::erase_if(unlock_rules_, [&](const CustomUnlockState& st) {
+        return st.rule.owner_mod_id == owner && st.rule.id == rule_id;
+    }) != 0;
+}
+
+bool CatalogService::set_rule_unlocked(std::string_view rule_id, bool unlocked, std::string_view owner) {
     std::lock_guard lock(mutex_);
     for (auto& st : unlock_rules_) {
-        if (st.rule.id == rule_id) {
+        if (st.rule.id == rule_id && (owner.empty() || owner == st.rule.owner_mod_id)) {
             st.unlocked = unlocked;
-            if (storage_) {
-                storage_->set_bool("__ark_unlocks", "rule:" + st.rule.id, unlocked);
-                storage_->save_mod("__ark_unlocks");
-            }
+            persist_unlock(storage_, st);
             return true;
         }
     }
     return false;
 }
 
-bool CatalogService::record_play_progress(std::string_view played_song_id, int32_t score, bool cleared) {
+bool CatalogService::record_play_progress(std::string_view played_song_id, int32_t score, bool cleared,
+                                          int32_t difficulty, std::string_view owner) {
     bool any_unlocked = false;
     std::lock_guard lock(mutex_);
     for (auto& st : unlock_rules_) {
-        if (st.unlocked) continue;
+        if (st.unlocked || (!owner.empty() && owner != st.rule.owner_mod_id)) continue;
+        if (st.rule.target_rating_class >= 0 && st.rule.target_rating_class != difficulty) continue;
         if (!st.rule.target_song_id.empty() && st.rule.target_song_id != played_song_id) continue;
 
         ++st.progress_plays;
@@ -716,18 +830,18 @@ bool CatalogService::record_play_progress(std::string_view played_song_id, int32
         if (satisfied) {
             st.unlocked = true;
             any_unlocked = true;
-            if (storage_) {
-                storage_->set_bool("__ark_unlocks", "rule:" + st.rule.id, true);
-                storage_->save_mod("__ark_unlocks");
-            }
+            persist_unlock(storage_, st);
         }
     }
     return any_unlocked;
 }
 
-bool CatalogService::evaluate_song_unlocked(std::string_view song_id, std::string* out_hint) const {
+bool CatalogService::evaluate_chart_unlocked(std::string_view song_id, int32_t difficulty,
+                                             std::string* out_hint) const {
+    if (difficulty < -1 || difficulty > 4) return false;
     std::lock_guard lock(mutex_);
     for (const auto& st : unlock_rules_) {
+        if (st.rule.rating_class >= 0 && st.rule.rating_class != difficulty) continue;
         if (st.rule.song_id == song_id && !st.unlocked) {
             if (out_hint) *out_hint = st.rule.hint;
             return false;

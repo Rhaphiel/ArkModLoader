@@ -44,6 +44,21 @@ std::vector<ChartTimeRange> read_chart_ranges(lua_State* L, int value) {
     return ranges;
 }
 
+void push_aff_context(lua_State* L, const AffPreprocessContext& ctx) {
+    lua_createtable(L, 0, 7);
+    set_string_field(L, "origin", ctx.origin);
+    auto integer = [L](const char* key, uint64_t value) {
+        lua_pushinteger(L, static_cast<lua_Integer>(value));
+        lua_setfield(L, -2, key);
+    };
+    integer("pass_id", ctx.pass_id);
+    if (!ctx.song_id.empty()) set_string_field(L, "song_id", ctx.song_id);
+    if (ctx.difficulty >= 0) integer("difficulty", static_cast<uint64_t>(ctx.difficulty));
+    if (ctx.scene_generation) integer("scene_generation", ctx.scene_generation);
+    if (ctx.revision) integer("revision", ctx.revision);
+    if (ctx.parse_mode) integer("parse_mode", *ctx.parse_mode);
+}
+
 void push_timinggroup_props(lua_State* L, const ArkTimingGroupProps& p) {
     lua_pushinteger(L, p.anglex_tenths); lua_setfield(L, -2, "anglex");
     lua_pushinteger(L, p.angley_tenths); lua_setfield(L, -2, "angley");

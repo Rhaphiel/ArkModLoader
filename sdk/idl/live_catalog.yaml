@@ -193,6 +193,7 @@ lua:
           - [integer, retired_index_bytes, retired_index_bytes]
           - [integer, collision_count, collision_count]
           - [integer, index_swaps, index_swaps]
+          - [integer, revision, revision]
     decoders:
       - name: decode_live_song_spec
         source: runtime/lua_projection/live_catalog_lua_bind.cpp
@@ -352,6 +353,24 @@ lua:
           since: "0.1"
           stability: stable
           auto_gate: false
+        - name: read_record_json
+          bind:
+            service: ICatalogPort
+            function: read_record_json_lua
+            args:
+              - [host]
+              - [cstr, 1]
+              - [cstr, 2]
+            result: optional_string
+          c_fn: lua_catalog_read_record_json
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "(kind: string, id: string) -> string?"
+          doc: "Read a complete normalized song or pack JSON object, including extension fields. Live registrations take precedence over the indexed catalog."
         - name: read_aff
           bind:
             service: "ICatalogPort"
@@ -641,6 +660,73 @@ lua:
           stability: stable
           auto_gate: false
           c_equiv: ArkLiveCatalogAPI.hot_register_song
+        - name: hot_update_song
+          c_fn: lua_catalog_hot_update_song
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "(song_id: string, patch: table) -> boolean, string?"
+          doc: "Atomically update a hot-registered custom song's JSON metadata, pack assignment, or mounted assets in place, preserving prior state on failure."
+        - name: get_revision
+          bind:
+            service: ICatalogPort
+            function: get_catalog_revision_lua
+            args:
+              - [host]
+            missing: 0
+            result: integer
+          c_fn: lua_catalog_get_revision
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "() -> integer"
+          doc: "Return the current monotonic catalog revision for optimistic concurrency checks."
+        - name: invalidate
+          c_fn: lua_catalog_invalidate
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "(opts?: table) -> table"
+          doc: "Invalidate catalog metadata, cover texture caches, mounted assets, and song-select pointer/list caches by dependency scope."
+        - name: validate_changes
+          c_fn: lua_catalog_validate_changes
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "(request: table) -> table"
+          doc: "Dry-run validate a batch of catalog insert/update/patch/remove operations, reporting duplicate IDs, difficulty errors, pack_parent cycles, dangling refs, media checks, and JSON pointer paths without mutating state."
+        - name: apply_changes
+          c_fn: lua_catalog_apply_changes
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "(request: table) -> table"
+          doc: "Atomically validate and commit multi-record custom song/pack changes with optimistic revision conflict detection, automatic rollback on failure, and undo journal recording."
+        - name: undo_changes
+          c_fn: lua_catalog_undo_changes
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "(opts?: integer|table) -> table"
+          doc: "Undo the caller's most recent committed catalog transaction (or a specific committed revision), restoring prior records and VFS mounts atomically."
         - name: hot_register_songs
           bind:
             service: LiveCatalogService

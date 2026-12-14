@@ -223,7 +223,7 @@ public:
     void on_load_bgm_post(void* provider, const char* path, int slot);
     void set_sandbox_mode(ArkSandboxMode mode) noexcept { sandbox_mode_.store(mode, std::memory_order_release); }
     [[nodiscard]] bool bgm_override_active() const noexcept {
-        return bgm_override_active_.load(std::memory_order_acquire);
+        return bgm_override_rate_.load(std::memory_order_acquire) > 0.0f;
     }
     void on_play_bgm_post(void* provider, bool loop, int start_ms, int slot);
 
@@ -248,8 +248,9 @@ public:
                                       int32_t difficulty, float rate, std::string_view host_audio_path);
     [[nodiscard]] std::optional<std::string> find_bgm_source_override(std::string_view song_id,
                                                                       int32_t difficulty,
-                                                                      float rate) const;
-    [[nodiscard]] std::string resolve_bgm_override_for_path(std::string_view raw_path) const;
+                                                                      float rate, float* matched_rate = nullptr) const;
+    [[nodiscard]] std::string resolve_bgm_override_for_path(std::string_view raw_path,
+                                                           float* matched_rate = nullptr) const;
 
     /**
      * Unwraps a ChannelGroup handle (or returns raw Channel unchanged) with stale-handle recovery.
@@ -304,6 +305,8 @@ private:
         std::string host_audio_path;
     };
 
+    [[nodiscard]] float source_rate(int slot = 0) const noexcept;
+    bool apply_channel_rate(void* channel_or_group, float rate, float rendered_rate);
     void invalidate_channel();
     void record_scheduled_sfx(void* provider, size_t first, const std::vector<int32_t>& times);
     [[nodiscard]] bool has_scheduled_sfx(void* provider, void* channel) const;
@@ -355,8 +358,8 @@ private:
     mutable std::mutex rate_diag_mutex_;
     std::string last_rate_diag_code_;
     std::atomic<int> sandbox_mode_{ARK_SANDBOX_STANDARD};
-    std::atomic<bool> bgm_override_active_{false};
-    std::atomic<float> bgm_override_rate_{1.0f};
+    // Zero means no replacement. A 1x replacement is still an active override.
+    std::atomic<float> bgm_override_rate_{0.0f};
 
     std::atomic<void*> cached_group_{nullptr};
     std::atomic<void*> cached_channel_{nullptr};

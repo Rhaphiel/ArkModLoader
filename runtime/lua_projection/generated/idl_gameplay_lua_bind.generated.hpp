@@ -1024,6 +1024,14 @@ static int lua_game_set_timing_policy(lua_State* L) {
     lua_getfield(L, 1, "smooth_audio_sync");
     if (lua_isboolean(L, -1)) arg3.smooth_audio_sync = (lua_toboolean(L, -1) != 0);
     lua_pop(L, 1);
+    if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "sample_interval_ms")) arg3.sample_interval_ms = *v_;
+    if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "deadband_ms")) arg3.deadband_ms = *v_;
+    if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "max_step_ms")) arg3.max_step_ms = *v_;
+    if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "hard_sync_ms")) arg3.hard_sync_ms = *v_;
+    if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "reject_drift_ms")) arg3.reject_drift_ms = *v_;
+    lua_getfield(L, 1, "sample_at_unity");
+    if (lua_isboolean(L, -1)) arg3.sample_at_unity = (lua_toboolean(L, -1) != 0);
+    lua_pop(L, 1);
     auto* host = lua_bind::get_host(L);
     auto* service = host ? host->service<IGameplayTimingPort>() : nullptr;
     if (!service) {
@@ -1094,24 +1102,80 @@ static int lua_game_set_judgement_suppressed(lua_State* L) {
     return 1;
 }
 
+static int lua_game_get_clock_sample(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<IGameplayTimingPort>() : nullptr;
+    if (!service) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const auto value = service->clock_sample();
+    if (!value) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, 0, 8);
+    lua_pushinteger(L, static_cast<lua_Integer>((*value).sequence));
+    lua_setfield(L, -2, "sequence");
+    lua_pushinteger(L, static_cast<lua_Integer>((*value).monotonic_ms));
+    lua_setfield(L, -2, "monotonic_ms");
+    lua_pushinteger(L, static_cast<lua_Integer>((*value).chart_ms));
+    lua_setfield(L, -2, "chart_ms");
+    lua_pushinteger(L, static_cast<lua_Integer>((*value).audio_ms));
+    lua_setfield(L, -2, "audio_ms");
+    lua_pushinteger(L, static_cast<lua_Integer>((*value).audio_origin_ms));
+    lua_setfield(L, -2, "audio_origin_ms");
+    lua_pushinteger(L, static_cast<lua_Integer>((*value).drift_ms));
+    lua_setfield(L, -2, "drift_ms");
+    lua_pushinteger(L, static_cast<lua_Integer>((*value).correction_ms));
+    lua_setfield(L, -2, "correction_ms");
+    lua_pushboolean(L, static_cast<bool>((*value).rejected));
+    lua_setfield(L, -2, "rejected");
+    return 1;
+}
+
 static int lua_game_get_timing_policy(lua_State* L) {
     auto* host = lua_bind::get_host(L);
     auto* service = host ? host->service<IGameplayTimingPort>() : nullptr;
     if (!service) {
         const auto value = decltype(service->timing_policy()){};
-        lua_createtable(L, 0, 2);
+        lua_createtable(L, 0, 8);
         lua_pushboolean(L, static_cast<bool>(value.scale_device_offset));
         lua_setfield(L, -2, "scale_device_offset");
         lua_pushboolean(L, static_cast<bool>(value.smooth_audio_sync));
         lua_setfield(L, -2, "smooth_audio_sync");
+        lua_pushinteger(L, static_cast<lua_Integer>(value.sample_interval_ms));
+        lua_setfield(L, -2, "sample_interval_ms");
+        lua_pushinteger(L, static_cast<lua_Integer>(value.deadband_ms));
+        lua_setfield(L, -2, "deadband_ms");
+        lua_pushinteger(L, static_cast<lua_Integer>(value.max_step_ms));
+        lua_setfield(L, -2, "max_step_ms");
+        lua_pushinteger(L, static_cast<lua_Integer>(value.hard_sync_ms));
+        lua_setfield(L, -2, "hard_sync_ms");
+        lua_pushinteger(L, static_cast<lua_Integer>(value.reject_drift_ms));
+        lua_setfield(L, -2, "reject_drift_ms");
+        lua_pushboolean(L, static_cast<bool>(value.sample_at_unity));
+        lua_setfield(L, -2, "sample_at_unity");
         return 1;
     }
     const auto value = service->timing_policy();
-    lua_createtable(L, 0, 2);
+    lua_createtable(L, 0, 8);
     lua_pushboolean(L, static_cast<bool>(value.scale_device_offset));
     lua_setfield(L, -2, "scale_device_offset");
     lua_pushboolean(L, static_cast<bool>(value.smooth_audio_sync));
     lua_setfield(L, -2, "smooth_audio_sync");
+    lua_pushinteger(L, static_cast<lua_Integer>(value.sample_interval_ms));
+    lua_setfield(L, -2, "sample_interval_ms");
+    lua_pushinteger(L, static_cast<lua_Integer>(value.deadband_ms));
+    lua_setfield(L, -2, "deadband_ms");
+    lua_pushinteger(L, static_cast<lua_Integer>(value.max_step_ms));
+    lua_setfield(L, -2, "max_step_ms");
+    lua_pushinteger(L, static_cast<lua_Integer>(value.hard_sync_ms));
+    lua_setfield(L, -2, "hard_sync_ms");
+    lua_pushinteger(L, static_cast<lua_Integer>(value.reject_drift_ms));
+    lua_setfield(L, -2, "reject_drift_ms");
+    lua_pushboolean(L, static_cast<bool>(value.sample_at_unity));
+    lua_setfield(L, -2, "sample_at_unity");
     return 1;
 }
 
@@ -1234,11 +1298,12 @@ static void idl_register_game(ILuaBindingRegistrar& reg) {
         {"restart_at", lua_game_restart_at, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
         {"is_relaunching", lua_game_is_relaunching, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
         {"prepare_segment", lua_game_prepare_segment, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "(start_ms: integer, opts?: table) -> boolean", "1.1", "Prepare a practice segment with real-time wall-clock lead-in, 6K enwiden freeze, in-place pre-A suppression, and optional strict_end_ms B cutoff", false, LuaApiStability::Stable},
-        {"set_timing_policy", lua_game_set_timing_policy, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "(opts: table) -> boolean", "1.1", "Configure playback-rate device-offset scaling and 32ms-throttled smooth audio drift synchronization", false, LuaApiStability::Stable},
+        {"set_timing_policy", lua_game_set_timing_policy, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "(opts: table) -> boolean", "1.1", "Patch clock policy: sample_interval_ms (-1 auto, 0 every tick), deadband_ms, max_step_ms, hard_sync_ms, reject_drift_ms (0 disabled), sample_at_unity (read-only at 1x), scale_device_offset and smooth_audio_sync.", false, LuaApiStability::Stable},
         {"set_no_fail", lua_game_set_no_fail, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "(enabled: boolean) -> boolean", "2.2", "Override the active offline game's native No-Fail flag or restore its original value", false, LuaApiStability::Stable},
         {"is_no_fail", lua_game_is_no_fail, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "() -> boolean", "2.2", "Read the active offline game's native No-Fail flag", false, LuaApiStability::Stable},
         {"quit_to_song_select", lua_game_quit_to_song_select, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "() -> boolean", "2.2", "Exit an active offline game through the native quit route and latch NOT SAVED", false, LuaApiStability::Stable},
         {"set_judgement_suppressed", lua_game_set_judgement_suppressed, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "(enabled: boolean, opts?: table) -> boolean", "2.2", "Independently suppress judgement settlement, visual feedback, and hit sounds in an offline session", false, LuaApiStability::Stable},
+        {"get_clock_sample", lua_game_get_clock_sample, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "() -> table?", "1.3", "Read the last cached audio clock observation without polling. Reports sequence, monotonic_ms, chart_ms, audio_ms, audio_origin_ms, drift_ms, correction_ms and rejected. Nil until sampled or after reset.", false, LuaApiStability::Stable},
         {"get_timing_policy", lua_game_get_timing_policy, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "() -> table", "1.1", "Query the active GameplayTimingService offset scaling and smooth audio sync policy", false, LuaApiStability::Stable},
         {"set_note_hide_after_ms", lua_game_set_note_hide_after_ms, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "(cutoff_ms?: integer) -> boolean", "2.3", "Set or clear optional strict B upper-bound cutoff so notes and judgements strictly after B are suppressed", false, LuaApiStability::Stable},
         {"get_note_hide_after_ms", lua_game_get_note_hide_after_ms, ARK_CAP_TIMELINE_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "() -> integer", "2.3", "Return the active strict B upper-bound cutoff timestamp in milliseconds (INT32_MAX when disabled)", false, LuaApiStability::Stable},

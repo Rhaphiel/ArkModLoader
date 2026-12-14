@@ -25,10 +25,13 @@
 #include "game/views.hpp"
 #include "gameplay_service/gameplay_context.hpp"
 #include "gameplay_service/gameplay_timing_service.hpp"
+#include "i18n_theme_service/i18n_theme_service.hpp"
 #include "input_pipeline/advanced_input_service.hpp"
 #include "platform_bridge/platform_bridge_service.hpp"
 #include "sandbox_service/online_sync_isolator.hpp"
+#include "storage_service/mod_storage_service.hpp"
 #include "ui_service/cocos_bridge.hpp"
+#include "ui_service/scene_lifecycle_port.hpp"
 #include "ui_service/touch_router_service.hpp"
 #include "ui_service/tween_engine.hpp"
 
@@ -439,13 +442,26 @@ void test_live_catalog_multi_diff_and_pack_lifecycle() {
     song.song_id = "custom_multi_song";
     song.pack_id = "custom_pack_a";
     song.directory = song_dir.generic_string();
-    song.song_json = R"({"id":"custom_multi_song","set":"custom_pack_a","title_localized":{"en":"Multi"},"difficulties":[{"ratingClass":0,"rating":3},{"ratingClass":2,"rating":9},{"ratingClass":3,"rating":11}]})";
+    song.song_json = R"({"id":"custom_multi_song","set":"custom_pack_a","extra":{"tags":["one","two"]},"title_localized":{"en":"Multi"},"difficulties":[{"ratingClass":0,"rating":3},{"ratingClass":2,"rating":9},{"ratingClass":3,"rating":11}]})";
     song.aff_files = {{0, "0.aff"}, {2, "2.aff"}, {3, "3.aff"}};
     song.jacket_files = {{3, "3.jpg"}};
     song.audio_files = {{3, "3.ogg"}};
     song.background_files = {{3, "bg_byd.jpg"}};
     song.preview_audio_filename = "preview.ogg";
     ARK_CHECK(live.hot_register_song(song, &err));
+
+    TestLuaBindings bindings;
+    bindings.catalog = &catalog;
+    bindings.live_catalog = &live;
+    TestLuaHost lua(bindings);
+    ARK_CHECK(lua.execute_script("mod.mgr", 10, R"(
+        local read = ark.catalog.read_record_json
+        assert(ark.json.decode(read("song", "official_sayonara")).set == "base")
+        assert(ark.json.decode(read("pack", "base")).name_localized.en == "Arcaea")
+        local song = ark.json.decode(read("song", "custom_multi_song"))
+        assert(song.set == "custom_pack_a" and song.extra.tags[2] == "two")
+        assert(not read("invalid", "custom_multi_song") and not read("song", "missing"))
+    )", &err));
 
     // Per-difficulty resolution checks
     const auto aff0 = live.resolve_custom_aff_path("custom_multi_song", 0);
@@ -479,10 +495,21 @@ void test_live_catalog_multi_diff_and_pack_lifecycle() {
     ARK_CHECK(live.move_custom_song("mod.mgr", "custom_multi_song", "custom_pack_b", &err));
     ARK_CHECK(live.get_custom_song_pack_id("custom_multi_song") == std::optional<std::string>("custom_pack_b"));
 
+    ARK_CHECK(lua.execute_script("mod.mgr", 10, R"(
+        local read = ark.catalog.read_record_json
+        local song = ark.json.decode(read("song", "custom_multi_song"))
+        assert(song.set == "custom_pack_b" and song.extra.tags[1] == "one")
+        assert(ark.json.decode(read("pack", "custom_pack_b")).name_localized.en == "Pack B Renamed")
+    )", &err));
+
     // Unregister non-empty pack refused without cascade_songs, succeeds with cascade_songs
     ARK_CHECK(!live.hot_unregister_pack("mod.mgr", "custom_pack_b", false, &err));
     ARK_CHECK(live.hot_unregister_pack("mod.mgr", "custom_pack_b", true, &err));
     ARK_CHECK(!live.get_custom_song_pack_id("custom_multi_song").has_value());
+    ARK_CHECK(lua.execute_script("mod.mgr", 10, R"(
+        assert(not ark.catalog.read_record_json("song", "custom_multi_song"))
+        assert(not ark.catalog.read_record_json("pack", "custom_pack_b"))
+    )", &err));
     ARK_CHECK(live.hot_unregister_pack("mod.mgr", "custom_pack_a", false, &err));
 
     std::error_code ec;
@@ -993,6 +1020,220 @@ void test_platform_shutdown_joins_update_worker() {
     fs::remove_all(tmp);
 }
 
+void test_e3_store_watch_asset_describe_invalidation_and_theme_6k_restore() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+
+    const fs::path tmp = make_temp_dir("e3_resources");
+    const fs::path store_root = tmp / "store";
+    const fs::path stage_root = tmp / "stage";
+    const fs::path data_root = tmp / "mod_data";
+    const fs::path outside_dir = tmp / "forbidden_outside";
+    std::error_code ec;
+    fs::create_directories(store_root, ec);
+    fs::create_directories(stage_root, ec);
+    fs::create_directories(data_root, ec);
+    fs::create_directories(outside_dir, ec);
+
+    struct MockScenesPort final : ISceneLifecyclePort {
+        int texture_purges = 0;
+        ArkNodeHandle create_and_present_custom_scene(std::string_view, bool, void**) override {
+            return kInvalidNodeHandle;
+        }
+        bool dismiss_custom_scene(ArkNodeHandle, bool) override { return false; }
+        bool can_return_to_start_scene() const noexcept override { return false; }
+        bool return_to_start_scene() override { return false; }
+        bool purge_texture_cache() override {
+            ++texture_purges;
+            return true;
+        }
+    };
+
+    MainThreadDispatcher dispatcher;
+    VirtualFileSystem vfs(nullptr);
+    MockScenesPort mock_scenes;
+    ModStorageService storage(data_root.generic_string());
+    PlatformBridgeService bridge(store_root.generic_string(), stage_root.generic_string(),
+                                 nullptr, &dispatcher, tmp.generic_string());
+    I18nThemeService theme_svc(&vfs, nullptr, nullptr, nullptr, nullptr);
+    theme_svc.set_texture_cache_invalidator([&]() { return mock_scenes.purge_texture_cache(); });
+
+    // Prepare custom cover + theme textures (4K track, 6K extra lanes, judgeline, background)
+    const fs::path mod_a_dir = fs::path(storage.mod_files_root("mod.a"));
+    const fs::path mod_b_dir = fs::path(storage.mod_files_root("mod.b"));
+    const fs::path cover_file = mod_a_dir / "pack_cover.png";
+    const fs::path track_4k = mod_a_dir / "track.png";
+    const fs::path track_6k_l = mod_a_dir / "track_extra_l.png";
+    const fs::path track_6k_r = mod_a_dir / "track_extra_r.png";
+    const fs::path judgeline = mod_a_dir / "judgeline.png";
+    const fs::path bg_file = mod_a_dir / "bg_theme.jpg";
+    const fs::path mod_b_secret = mod_b_dir / "secret.png";
+    write_text_file(cover_file, "cover-v1");
+    write_text_file(track_4k, "track-4k-v1");
+    write_text_file(track_6k_l, "track-6k-left");
+    write_text_file(track_6k_r, "track-6k-right");
+    write_text_file(judgeline, "judgeline-custom");
+    write_text_file(bg_file, "bg-custom");
+    write_text_file(mod_b_secret, "mod-b-private");
+
+    TestLuaBindings bindings{};
+    bindings.vfs = &vfs;
+    bindings.platform_bridge = &bridge;
+    bindings.storage = &storage;
+    bindings.i18n_theme = &theme_svc;
+    TestLuaHost lua(bindings);
+    lua.provide_service<ISceneLifecyclePort>(&mock_scenes);
+
+    const uint32_t caps = static_cast<uint32_t>(
+        ARK_CAP_VFS_OVERLAY | ARK_CAP_FILE_IMPORT | ARK_CAP_HUD_OVERLAY | ARK_CAP_PLATFORM_UI);
+    lua.set_mod_capabilities("mod.a", caps);
+    lua.set_mod_capabilities("mod.b", caps);
+
+    // 1. Authorized store watch: coalesced external changes, authorization denial, hot-reload dedupe, unload cleanup
+    std::string err;
+    ARK_CHECK(lua.execute_script("mod.a", 0, (
+        "watch_events = {}\n"
+        "-- Outside-scope and cross-mod namespace watch must be rejected\n"
+        "local bad1, e1 = ark.platform.watch_store({ path = [[" + outside_dir.generic_string() + "]] }, function() end)\n"
+        "assert(bad1 == nil and type(e1) == 'string')\n"
+        "local bad2, e2 = ark.platform.watch_store({ namespace = 'mod.b' }, function() end)\n"
+        "assert(bad2 == nil and type(e2) == 'string')\n"
+        "-- Register authorized watch on mod.a private data dir; re-registering same key deduplicates (hot-reload safe)\n"
+        "w1 = assert(ark.platform.watch_store({ key = 'songs_dir', path = [[" + mod_a_dir.generic_string() + "]], poll_interval_ms = 100 }, function(ev)\n"
+        "    watch_events[#watch_events + 1] = ev\n"
+        "end))\n"
+        "w2 = assert(ark.platform.watch_store({ key = 'songs_dir', path = [[" + mod_a_dir.generic_string() + "]], poll_interval_ms = 100 }, function(ev)\n"
+        "    watch_events[#watch_events + 1] = ev\n"
+        "end))\n"
+        "assert(w2 ~= w1)\n"
+    ), &err));
+    ARK_CHECK(err.empty());
+    ARK_CHECK(bridge.active_store_watch_count("mod.a") == 1u);
+
+    // No spurious initial events on idle poll
+    ARK_CHECK(bridge.poll_store_watches("mod.a") == 0u);
+    dispatcher.drain();
+
+    // Perform multiple external filesystem changes before a single coalesced poll
+    write_text_file(mod_a_dir / "ext_added_1.aff", "AudioOffset:0\n-\n");
+    write_text_file(mod_a_dir / "ext_added_2.json", "{\"id\":\"s1\"}");
+    write_text_file(cover_file, "cover-v2-longer-payload");
+    std::error_code rm_ec;
+    fs::remove(bg_file, rm_ec);
+
+    // Tick past poll_interval_ms (100ms) -> delivers exactly ONE coalesced batch event
+    bridge.tick_store_watches(0.15f);
+    dispatcher.drain();
+
+    ARK_CHECK(lua.execute_script("mod.a", 0, R"LUA(
+        assert(#watch_events == 1, "expected 1 coalesced watch batch, got " .. tostring(#watch_events))
+        local ev = watch_events[1]
+        assert(ev.key == "songs_dir" and ev.scope_kind == "mod_data")
+        assert(#ev.added == 2, "expected 2 added files, got " .. tostring(#ev.added))
+        assert(ev.added[1] == "ext_added_1.aff" and ev.added[2] == "ext_added_2.json")
+        assert(#ev.modified == 1 and ev.modified[1] == "pack_cover.png")
+        assert(#ev.removed == 1 and ev.removed[1] == "bg_theme.jpg")
+        -- Must expose ONLY relative paths (never leak absolute host root)
+        assert(ev.added[1]:sub(1, 1) ~= "/" and not ev.added[1]:find(":", 1, true))
+    )LUA", &err));
+    ARK_CHECK(err.empty());
+
+    // Unload mod.a -> watch automatically removed; further external edits fire ZERO callbacks
+    bridge.unregister_mod("mod.a");
+    ARK_CHECK(bridge.active_store_watch_count("mod.a") == 0u);
+    write_text_file(mod_a_dir / "after_unload.txt", "ignored");
+    bridge.tick_store_watches(0.20f);
+    dispatcher.drain();
+    ARK_CHECK(lua.execute_script("mod.a", 0, "assert(#watch_events == 1)", &err));
+    ARK_CHECK(err.empty());
+
+    // 2. vfs.describe_asset authorization filtering + cover refresh via vfs.invalidate_scope
+    write_text_file(bg_file, "bg-custom-restored");
+    ARK_CHECK(lua.execute_script("mod.b", 0, (
+        "assert(ark.vfs.mount_file_scoped('private_skin', 'img/modb_only.png', [[" + mod_b_secret.generic_string() + "]]))\n"
+        "local own = assert(ark.vfs.describe_asset('img/modb_only.png'))\n"
+        "assert(own.exists == true and own.source == 'exact_file' and own.owned_by_caller == true and own.authorized == true)\n"
+        "assert(own.scope == 'private_skin' and own.host_path == [[" + mod_b_secret.generic_string() + "]])\n"
+    ), &err));
+    ARK_CHECK(err.empty());
+
+    ARK_CHECK(lua.execute_script("mod.a", 0, (
+        "-- mod.a querying mod.b's private overlay must NOT leak mod.b's host_path or owner\n"
+        "local other = assert(ark.vfs.describe_asset('img/modb_only.png'))\n"
+        "assert(other.exists == true and other.is_override == true)\n"
+        "assert(other.owned_by_caller == false and other.authorized == false)\n"
+        "assert(other.host_path == nil and other.owner_mod_id == nil)\n"
+        "-- Cover mount, external refresh, and scoped cache invalidation\n"
+        "assert(ark.vfs.mount_file_scoped('covers', 'img/packs/pack_x.png', [[" + cover_file.generic_string() + "]]))\n"
+        "d1 = assert(ark.vfs.describe_asset('img/packs/pack_x.png'))\n"
+        "assert(d1.exists == true and d1.authorized == true and d1.size_bytes == " + std::to_string(std::string("cover-v2-longer-payload").size()) + ")\n"
+    ), &err));
+    ARK_CHECK(err.empty());
+
+    const int purges_before = mock_scenes.texture_purges;
+    write_text_file(cover_file, "cover-v3-refreshed-texture-data-bytes");
+    ARK_CHECK(lua.execute_script("mod.a", 0, R"LUA(
+        local inv = assert(ark.vfs.invalidate_scope("covers", { purge_textures = true }))
+        assert(inv.ok == true and inv.texture_cache_purged == true and inv.mount_generation > d1.mount_generation)
+        local d2 = assert(ark.vfs.describe_asset("img/packs/pack_x.png"))
+        assert(d2.size_bytes > d1.size_bytes)
+        -- Unmount only the covers scope via invalidate_scope
+        local inv2 = assert(ark.vfs.invalidate_scope("covers", { unmount = true, purge_textures = true }))
+        assert(inv2.ok == true and inv2.removed_entries >= 1)
+        local d3 = assert(ark.vfs.describe_asset("img/packs/pack_x.png"))
+        assert(d3.exists == false and d3.source == "missing")
+    )LUA", &err));
+    ARK_CHECK(err.empty());
+    ARK_CHECK(mock_scenes.texture_purges >= purges_before + 2);
+
+    // 3. Theme activation + restore synchronizing 4K track, 6K extra lanes, judgement line, rewrite rules & TextureCache
+    const int purges_before_theme = mock_scenes.texture_purges;
+    ARK_CHECK(lua.execute_script("mod.a", 0, (
+        "assert(ark.theme.register('neon_6k', {\n"
+        "    name = 'Neon 6K',\n"
+        "    assets = {\n"
+        "        ['img/track.png'] = [[" + track_4k.generic_string() + "]],\n"
+        "        ['img/track_extra_l.png'] = [[" + track_6k_l.generic_string() + "]],\n"
+        "        ['img/track_extra_r.png'] = [[" + track_6k_r.generic_string() + "]],\n"
+        "        ['img/judgeline.png'] = [[" + judgeline.generic_string() + "]],\n"
+        "    },\n"
+        "    rewrite_rules = {\n"
+        "        { pattern = 'img/bg/**/*.jpg', target = [[" + bg_file.generic_string() + "]], match_mode = 'glob' },\n"
+        "    },\n"
+        "}))\n"
+        "assert(ark.theme.activate('neon_6k'))\n"
+        "-- Also mount a caller-scoped extra judgeline override under scope 'theme_6k'\n"
+        "assert(ark.vfs.mount_file_scoped('theme_6k', 'img/track_judgeline.png', [[" + judgeline.generic_string() + "]]))\n"
+        "assert(ark.vfs.describe_asset('img/track.png').is_override == true)\n"
+        "assert(ark.vfs.describe_asset('img/track_extra_l.png').is_override == true)\n"
+        "assert(ark.vfs.describe_asset('img/track_extra_r.png').is_override == true)\n"
+        "assert(ark.vfs.describe_asset('img/judgeline.png').is_override == true)\n"
+        "assert(ark.vfs.describe_asset('img/track_judgeline.png').is_override == true)\n"
+        "assert(ark.vfs.describe_asset('img/bg/1080/single_light.jpg').source == 'rewrite_rule')\n"
+        "-- Restore theme + caller's theme_6k scope in one atomic call\n"
+        "local rep = assert(ark.theme.restore({ scopes = { 'theme_6k' }, verify_paths = { 'img/bg/1080/single_light.jpg' } }))\n"
+        "assert(rep.restored == true and rep.had_base_theme == true)\n"
+        "assert(rep.texture_cache_purged == true)\n"
+        "assert(rep.cleared_vfs_entries >= 1)\n"
+        "assert(ark.theme.get_active() == '')\n"
+        "-- Verify every 4K/6K track, judgeline, and theme background rewrite is cleanly restored\n"
+        "local seen = {}\n"
+        "for _, item in ipairs(rep.synced_assets) do\n"
+        "    assert(item.overridden == false, 'still overridden after restore: ' .. tostring(item.path))\n"
+        "    seen[item.path] = true\n"
+        "end\n"
+        "assert(seen['img/track.png'] and seen['img/track_extra_l.png'] and seen['img/track_extra_r.png'])\n"
+        "assert(seen['img/judgeline.png'] and seen['img/track_judgeline.png'] and seen['img/bg/1080/single_light.jpg'])\n"
+        "-- Unrelated mod.b mount must remain completely untouched\n"
+        "assert(ark.vfs.describe_asset('img/modb_only.png').is_override == true)\n"
+    ), &err));
+    ARK_CHECK(err.empty());
+    ARK_CHECK(mock_scenes.texture_purges >= purges_before_theme + 2);
+
+    fs::remove_all(tmp, rm_ec);
+}
+
+ARK_REGISTER_TEST(api_extensions, test_e3_store_watch_asset_describe_invalidation_and_theme_6k_restore);
 ARK_REGISTER_TEST(api_extensions, test_platform_late_results_after_rebind);
 ARK_REGISTER_TEST(api_extensions, test_platform_shutdown_joins_update_worker);
 ARK_REGISTER_TEST(api_extensions, test_platform_terminal_delivery_and_shutdown);

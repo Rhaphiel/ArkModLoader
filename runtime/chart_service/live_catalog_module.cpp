@@ -20,8 +20,22 @@ public:
                 deps().custom_chart,
                 deps().sandbox_isolation, ctx.logger, ctx.main_thread);
             live_catalog_->set_bindings(ctx.bindings);
+            live_catalog_->set_parser_extensions(deps().parser_extension);
             if (auto* scenes = deps().scene_lifecycle) {
                 live_catalog_->set_pack_cover_invalidator([scenes] { (void)scenes->purge_texture_cache(); });
+            }
+            if (auto* events = ctx.events) {
+                live_catalog_->set_catalog_invalidator([events](const CatalogInvalidation& inv) {
+                    events->publish(CatalogChangedEvent{
+                        .revision = inv.revision,
+                        .song_ids = inv.song_ids,
+                        .pack_ids = inv.pack_ids,
+                        .metadata = inv.metadata,
+                        .covers = inv.covers,
+                        .assets = inv.assets,
+                        .song_select = inv.song_select,
+                    });
+                });
             }
             if (deps().mod_bus_facet) {
                 (void)live_catalog_->export_to_mod_bus(deps().mod_bus_facet->mod_bus());

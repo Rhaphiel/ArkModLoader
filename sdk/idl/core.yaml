@@ -1326,6 +1326,8 @@ lua:
         - name: read_song_text
           registration: song_assets
           c_fn: lua_vfs_read_song_text
+          signature: "(song_id: string, filename: string) -> string?, string?"
+          doc: "Read authorized text. UTF-16 LE/BE with BOM is converted to UTF-8. NUL is rejected. Input and output limit: 2 MiB."
           capability: ARK_CAP_VFS_OVERLAY
           tier: standard
           thread: main_gl
@@ -1427,6 +1429,26 @@ lua:
           c_equiv: ArkHostVfsAPI.list_assets
           signature: "(virtual_prefix: string, opts?: table) -> string[]"
           doc: "List available canonical virtual asset paths under virtual_prefix from APK and mounted VFS layers"
+        - name: describe_asset
+          c_fn: lua_vfs_describe_asset
+          capability: ARK_CAP_VFS_OVERLAY
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "(virtual_path: string) -> table?, string?"
+          doc: "Query canonical provenance, source layer, file metadata, and authorized host path for a virtual asset path"
+        - name: invalidate_scope
+          c_fn: lua_vfs_invalidate_scope
+          capability: ARK_CAP_VFS_OVERLAY
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "(scope?: string, opts?: table) -> table?, string?"
+          doc: "Invalidate VFS resolution caches, optional scoped mounts/rewrites, FileUtils path cache, and Cocos2d-x TextureCache for the caller mod"
     - path: manager
       since: "0.1"
       doc: "Built-in Mod Manager control, single-mod reload, and diagnostics"

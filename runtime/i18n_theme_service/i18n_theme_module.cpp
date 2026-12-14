@@ -22,6 +22,11 @@ public:
             i18n_theme_->set_asset_reader([this](std::string_view vpath) -> std::optional<std::string> {
                 return vfs_hooks_ ? vfs_hooks_->read_effective_string(vpath) : std::nullopt;
             });
+            if (auto* scenes = deps().scene_lifecycle) {
+                i18n_theme_->set_texture_cache_invalidator([scenes]() -> bool {
+                    return scenes->purge_texture_cache();
+                });
+            }
         }
         ctx.publish->provide_service(i18n_theme_.get());
         if (ctx.events) {
@@ -57,7 +62,10 @@ public:
 
     void shutdown() override {
         subs_.clear();
-        if (i18n_theme_) i18n_theme_->uninstall();
+        if (i18n_theme_) {
+            i18n_theme_->set_texture_cache_invalidator({});
+            i18n_theme_->uninstall();
+        }
     }
 
     std::vector<std::string> provided_capabilities() const override {

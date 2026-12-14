@@ -401,7 +401,48 @@ void test_ark_stdlib_readonly_sandbox_and_capability_enforcement() {
     std::string err;
     ARK_CHECK(lua.execute_script("mod.unpriv_stdlib", 0, R"LUA(
         local idx = require("ark_stdlib")
-        assert(idx.version == "2.3.0" and #idx.modules == 5)
+        assert(idx.version == "2.3.0" and #idx.modules == 8)
+        local pkit = idx.load("parser_kit")
+        assert(pkit.IR_VERSION == 1)
+        assert(not pcall(function() pkit.IR_VERSION = 99 end))
+        local sample_ir = assert(pkit.make_ir("song", "demo_ir", { id = "demo_ir" }))
+        assert(sample_ir.kind == "song" and sample_ir.ir_version == 1)
+        local data = idx.load("data")
+        assert(not pcall(function() data.DELETE.tamper = 1 end))
+        local sschema = data.schema("song")
+        assert(sschema and sschema.fields.difficulties.required == true and sschema.fields.id.writable == false)
+        local pops = assert(data.compile_patch({
+            title_localized = { en = "Hi" },
+            removed_key = data.DELETE,
+            null_key = data.NULL,
+        }))
+        assert(#pops == 3)
+        local edits = idx.load("text_edits")
+        local raw = "AudioOffset:0\r\nTitle:名称\r\n-\r\n  (12,1); // keep\r\ntiming(0,123.456,4);\r\n"
+        local parsed = ark.aff.parse(raw)
+        local function original(text, range)
+            return text:sub(range.source_start, range.source_end)
+        end
+        assert(original(raw, parsed.source_audio_offset) == "AudioOffset:0")
+        assert(original(raw, parsed.source_headers[1]) == "Title:名称")
+        local grouped = "TimingPointDensityFactor:1.00\n-\n  timinggroup(noinput){\n  (1,2);\n};"
+        local doc = ark.aff.parse(grouped)
+        assert(original(grouped, doc.source_density_factor) == "TimingPointDensityFactor:1.00")
+        assert(doc.timing_groups[1].source_start == nil)
+        assert(original(grouped, doc.timing_groups[2]) == "timinggroup(noinput){")
+        assert(original(grouped, doc.events[1]) == "(1,2);")
+        local tap = parsed.events[1]
+        assert(raw:sub(tap.source_start, tap.source_end) == "(12,1);")
+        local changed = assert(edits.apply(raw, {
+            {first=#raw + 1, last=#raw, text="end"},
+            {range=tap, expected="(12,1);", text="(13,2);"}
+        }))
+        assert(changed == raw:gsub("%(12,1%);", "(13,2);") .. "end")
+        assert(edits.apply("abc", {{first=2, last=2, text=""}}) == "ac")
+        assert(not edits.apply("abc", {{first=1,last=2,text=""},{first=2,last=3,text=""}}))
+        assert(not edits.apply("abc", {{first=0,last=2,text=""}}))
+        assert(not edits.apply("abc", {{first=1,last=1,text="",expected="z"}}))
+        assert(not edits.apply("abc", {[2]={first=1,last=1,text=""}}))
         local ev = require("ark_stdlib.event_helpers")
         local lp = require("ark_stdlib.layout_presets")
         local ui = require("ark_stdlib.ui_components")

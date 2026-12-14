@@ -6,6 +6,7 @@
 #import <ImageIO/ImageIO.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -358,15 +359,38 @@ void copy_picked_item_to_staging(uint64_t req_id, BOOL directory_mode, NSURL* ur
 
 @implementation ArkIosDocumentPickerDelegate
 
+- (void)cleanupTempExportDir {
+    if (self.tempExportDirPath && self.tempExportDirPath.length > 0) {
+        std::error_code ec;
+        std::filesystem::remove_all(ark::ios::from_ns(self.tempExportDirPath), ec);
+        self.tempExportDirPath = nil;
+    }
+}
+
 - (void)documentPicker:(UIDocumentPickerViewController*)controller
 didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
     (void)controller;
     NSURL* first = urls.firstObject;
     const uint64_t reqId = self.requestId;
     const BOOL dirMode = self.directoryMode;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        ark::ios::copy_picked_item_to_staging(reqId, dirMode, first);
-    });
+    const BOOL isExport = self.exportMode;
+    void (^customDone)(BOOL, NSString*, NSString*) = self.customExportCompletion;
+    self.customExportCompletion = nil;
+    if (isExport) {
+        [self cleanupTempExportDir];
+        NSString* destStr = (first && first.path.length > 0)
+                                ? first.path
+                                : (first ? first.absoluteString : @"");
+        if (customDone) {
+            customDone(YES, destStr ?: @"", @"");
+        } else if (auto target = ark::runtime::PlatformBridgeService::acquire_callback_target()) {
+            target->post_picker_result(reqId, true, ark::ios::from_ns(destStr ?: @""), "");
+        }
+    } else {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            ark::ios::copy_picked_item_to_staging(reqId, dirMode, first);
+        });
+    }
     auto st = ark::ios::shared_bridge_state();
     if (st) {
         std::lock_guard lock(st->mutex);
@@ -377,7 +401,16 @@ didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
     (void)controller;
     auto st = ark::ios::shared_bridge_state();
-    if (auto target = ark::runtime::PlatformBridgeService::acquire_callback_target()) {
+    void (^customDone)(BOOL, NSString*, NSString*) = self.customExportCompletion;
+    self.customExportCompletion = nil;
+    if (self.exportMode) {
+        [self cleanupTempExportDir];
+        if (customDone) {
+            customDone(NO, @"", @"Cancelled");
+        } else if (auto target = ark::runtime::PlatformBridgeService::acquire_callback_target()) {
+            target->post_picker_result(self.requestId, false, "", "Cancelled");
+        }
+    } else if (auto target = ark::runtime::PlatformBridgeService::acquire_callback_target()) {
         target->post_picker_result(self.requestId, false, "", "Cancelled");
     }
     if (st) {
@@ -392,6 +425,107 @@ didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
 namespace ark::ios {
 
 using runtime::PlatformBridgeService;
+
+void present_ios_export_file_picker(uint64_t req_id,
+                                    const std::string& src_path,
+                                    const std::string& suggested_name,
+                                    void (^custom_completion)(BOOL ok, NSString* exportedPath, NSString* error)) {
+    auto report_err = [req_id, custom_completion](const std::string& msg) {
+        if (custom_completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                custom_completion(NO, @"", to_ns(msg));
+            });
+        } else if (auto target = PlatformBridgeService::acquire_callback_target()) {
+            target->post_picker_result(req_id, false, "", msg);
+        }
+    };
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path src_fs(src_path);
+    if (src_path.empty() || !fs::is_regular_file(src_fs, ec) || ec) {
+        report_err("Source file to export does not exist");
+        return;
+    }
+
+    auto st = shared_bridge_state();
+    std::string staging_root;
+    {
+        std::lock_guard lock(st->mutex);
+        staging_root = st->staging_root;
+        if (staging_root.empty() && !st->base_dir.empty()) {
+            staging_root = (fs::path(st->base_dir) / "platform_staging").string();
+        }
+    }
+
+    std::string export_path = src_path;
+    std::string temp_dir_str;
+    std::string clean_name = suggested_name;
+    for (char& c : clean_name) {
+        if (c == '/' || c == '\\' || c == ':' || c == '\r' || c == '\n' || c == '\t' || c == '\0') {
+            c = '_';
+        }
+    }
+    if (!clean_name.empty() && clean_name != "." && clean_name != ".." &&
+        clean_name != src_fs.filename().string() && !staging_root.empty()) {
+        static std::atomic<uint64_t> s_export_seq{1};
+        const fs::path tmp_dir =
+            fs::path(staging_root) / ("tmp_export_" + std::to_string(s_export_seq.fetch_add(1)));
+        fs::create_directories(tmp_dir, ec);
+        if (!ec) {
+            const fs::path renamed = tmp_dir / clean_name;
+            fs::copy_file(src_fs, renamed, fs::copy_options::overwrite_existing, ec);
+            if (!ec) {
+                export_path = renamed.string();
+                temp_dir_str = tmp_dir.string();
+            } else {
+                std::error_code rm_ec;
+                fs::remove_all(tmp_dir, rm_ec);
+            }
+        }
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController* vc = top_view_controller();
+        if (!vc) {
+            if (!temp_dir_str.empty()) {
+                std::error_code rm_ec;
+                fs::remove_all(temp_dir_str, rm_ec);
+            }
+            report_err("No active UIViewController");
+            return;
+        }
+        NSURL* fileUrl = [NSURL fileURLWithPath:to_ns(export_path)];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+        UIDocumentPickerViewController* picker = nil;
+        if ([UIDocumentPickerViewController instancesRespondToSelector:@selector(initForExportingURLs:asCopy:)]) {
+            picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[fileUrl] asCopy:YES];
+        } else {
+            picker = [[UIDocumentPickerViewController alloc] initWithURL:fileUrl
+                                                                  inMode:UIDocumentPickerModeExportToService];
+        }
+#pragma clang diagnostic pop
+        ArkIosDocumentPickerDelegate* del = [[ArkIosDocumentPickerDelegate alloc] init];
+        del.requestId = req_id;
+        del.directoryMode = NO;
+        del.exportMode = YES;
+        del.tempExportDirPath = temp_dir_str.empty() ? nil : to_ns(temp_dir_str);
+        del.customExportCompletion = custom_completion;
+        {
+            std::lock_guard lock(st->mutex);
+            st->active_picker_delegate = del;
+        }
+        picker.delegate = del;
+        if (picker.popoverPresentationController) {
+            picker.popoverPresentationController.sourceView = vc.view;
+            picker.popoverPresentationController.sourceRect =
+                CGRectMake(vc.view.bounds.size.width * 0.5, vc.view.bounds.size.height * 0.5, 1, 1);
+        }
+        [vc presentViewController:picker animated:YES completion:nil];
+    });
+}
 
 void bind_ios_files_and_media_dispatch(runtime::PlatformBridgeService::JniDispatch& dispatch,
                                        const std::shared_ptr<IosBridgeState>& st) {
@@ -423,6 +557,11 @@ void bind_ios_files_and_media_dispatch(runtime::PlatformBridgeService::JniDispat
         });
     };
 
+    dispatch.export_file_to_directory = [](uint64_t req_id, const std::string& src_path,
+                                           const std::string& suggested_name, const std::string& /*mime_type*/) {
+        present_ios_export_file_picker(req_id, src_path, suggested_name, nil);
+    };
+
     dispatch.pick_file = [st](uint64_t req_id, const std::string& /*mime_type*/) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIViewController* vc = top_view_controller();
@@ -449,6 +588,11 @@ void bind_ios_files_and_media_dispatch(runtime::PlatformBridgeService::JniDispat
             picker.allowsMultipleSelection = NO;
             [vc presentViewController:picker animated:YES completion:nil];
         });
+    };
+
+    dispatch.export_file_to_directory = [](uint64_t req_id, const std::string& src_path,
+                                           const std::string& suggested_name, const std::string& /*mime_type*/) {
+        present_ios_export_file_picker(req_id, src_path, suggested_name, nil);
     };
 
 

@@ -229,6 +229,21 @@ uint64_t capi_pick_file(const char* mod, const char* mime, ArkPickerResultFn cb,
                           });
 }
 
+uint64_t capi_export_file_to_directory(const char* mod, const char* src_path,
+                                       const char* suggested_name, const char* mime_type,
+                                       ArkPickerResultFn cb, void* ud) {
+    auto* svc = core::ServiceInstanceSlot<PlatformBridgeService>::get();
+    if (!svc) return 0;
+    return svc->export_file_to_directory(
+        mod ? mod : "",
+        src_path ? src_path : "",
+        suggested_name ? suggested_name : "",
+        mime_type ? mime_type : "application/octet-stream",
+        [cb, ud](uint64_t id, bool ok, const std::string& p, const std::string& e) {
+            if (cb) cb(id, ok ? 1 : 0, p.c_str(), e.c_str(), ud);
+        });
+}
+
 int32_t capi_extract_zip_secure(const char* zip_path, const char* dest_dir,
                                 uint32_t* out_files, uint64_t* out_bytes,
                                 char* out_err, size_t out_err_cap) {
@@ -743,7 +758,8 @@ PlatformBridgeService::PlatformBridgeService(std::string store_root,
         &capi_open_url,
         &capi_collect_platform_diagnostics,
         &capi_repackage_and_install_update,
-        &capi_get_safe_area_insets);
+        &capi_get_safe_area_insets,
+        &capi_export_file_to_directory);
 }
 
 PlatformBridgeService::~PlatformBridgeService() {
@@ -759,6 +775,7 @@ void PlatformBridgeService::shutdown() {
     decltype(pending_pickers_) pickers;
     decltype(pending_images_) images;
     decltype(pending_updates_) updates;
+    decltype(store_watches_) watches;
     {
         std::lock_guard lock(mutex_);
         workers.swap(update_workers_);
@@ -766,12 +783,15 @@ void PlatformBridgeService::shutdown() {
         pickers.swap(pending_pickers_);
         images.swap(pending_images_);
         updates.swap(pending_updates_);
+        watches.swap(store_watches_);
+        store_watch_count_.store(0, std::memory_order_release);
     }
     // Release captured script references on the main thread, outside mutex_.
     dialogs.clear();
     pickers.clear();
     images.clear();
     updates.clear();
+    watches.clear();
     // A worker may still be posting its final result. Never wait under mutex_.
     for (auto& worker : workers) worker.wait();
     if (auto* d = active_dispatcher()) {
@@ -813,6 +833,7 @@ void PlatformBridgeService::bind_jni_dispatch(JniDispatch dispatch) {
         std::lock_guard lock(mutex_);
         jni_ = std::move(dispatch);
         jni_available_ = static_cast<bool>(jni_.show_alert || jni_.pick_directory || jni_.pick_file ||
+                                           jni_.export_file_to_directory ||
                                            jni_.show_toast || jni_.process_image);
         bt = window_block_touch_;
         bb = window_block_back_;
@@ -1306,6 +1327,50 @@ uint64_t PlatformBridgeService::pick_file(std::string owner_mod_id,
         fn(req_id, mime_type);
     } else {
         post_picker_result(req_id, false, "", "Android SAF JNI bridge not installed (package ArkPlatformBridge DEX)");
+    }
+    return req_id;
+}
+
+uint64_t PlatformBridgeService::export_file_to_directory(std::string owner_mod_id,
+                                                         const std::string& src_path,
+                                                         const std::string& suggested_name,
+                                                         const std::string& mime_type,
+                                                         PickerCallback cb) {
+    uint64_t req_id = 0;
+    std::function<void(uint64_t, const std::string&, const std::string&, const std::string&)> fn;
+    {
+        std::lock_guard lock(mutex_);
+        req_id = begin_request_locked(pending_pickers_, owner_mod_id, cb);
+        if (!req_id) return 0;
+        fn = jni_.export_file_to_directory;
+    }
+    if (src_path.empty() || src_path.find('\0') != std::string::npos) {
+        post_picker_result(req_id, false, "", "Source file path is empty or invalid");
+        return req_id;
+    }
+    std::error_code ec;
+    const fs::path src_fs = core::path_from_utf8(src_path);
+    if (!fs::is_regular_file(src_fs, ec) || ec) {
+        post_picker_result(req_id, false, "", "Source file to export does not exist");
+        return req_id;
+    }
+    std::string clean_name = suggested_name;
+    if (clean_name.empty()) {
+        clean_name = core::path_to_utf8(src_fs.filename());
+    }
+    for (char& c : clean_name) {
+        if (c == '/' || c == '\\' || c == ':' || c == '\r' || c == '\n' || c == '\t' || c == '\0') {
+            c = '_';
+        }
+    }
+    if (clean_name.empty() || clean_name == "." || clean_name == "..") {
+        clean_name = "ark_export.dat";
+    }
+    const std::string effective_mime = mime_type.empty() ? std::string("application/octet-stream") : mime_type;
+    if (fn) {
+        fn(req_id, src_path, clean_name, effective_mime);
+    } else {
+        post_picker_result(req_id, false, "", "System directory export picker unavailable on this host");
     }
     return req_id;
 }
@@ -1822,6 +1887,7 @@ void PlatformBridgeService::unregister_mod(std::string_view mod_id) {
     decltype(pending_pickers_) pickers;
     decltype(pending_images_) images;
     decltype(pending_updates_) updates;
+    decltype(store_watches_) watches;
     auto detach = [mod_id](auto& requests, auto& retired) {
         for (auto it = requests.begin(); it != requests.end();) {
             if (it->second.owner_mod_id == mod_id) retired.insert(requests.extract(it++));
@@ -1833,6 +1899,8 @@ void PlatformBridgeService::unregister_mod(std::string_view mod_id) {
     detach(pending_pickers_, pickers);
     detach(pending_images_, images);
     detach(pending_updates_, updates);
+    detach(store_watches_, watches);
+    store_watch_count_.store(static_cast<uint32_t>(store_watches_.size()), std::memory_order_release);
 }
 
 PlatformBridgeStatus PlatformBridgeService::status() const {

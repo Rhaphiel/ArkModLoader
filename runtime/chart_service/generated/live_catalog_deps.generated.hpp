@@ -7,6 +7,7 @@
 #include "ark/core/core_facets.hpp"
 #include "chart_service/catalog_port.hpp"
 #include "chart_service/custom_chart_port.hpp"
+#include "chart_service/parser_extension_port.hpp"
 #include "host/runtime_module.hpp"
 #include "host/service_locator.hpp"
 #include "sandbox_service/isolation_port.hpp"
@@ -17,6 +18,7 @@ namespace ark::runtime {
 struct LiveCatalogDeps {
     ICatalogPort* catalog = nullptr;
     ICustomChartPort* custom_chart = nullptr;
+    IParserExtensionPort* parser_extension = nullptr;
     ISandboxIsolationPort* sandbox_isolation = nullptr;
     ISceneLifecyclePort* scene_lifecycle = nullptr;
     core::IHookFacet* hook_facet = nullptr;
@@ -35,6 +37,7 @@ public:
         (void)facets;
         deps_.catalog = &services.require<ICatalogPort>();
         deps_.custom_chart = &services.require<ICustomChartPort>();
+        deps_.parser_extension = services.get<IParserExtensionPort>();
         deps_.sandbox_isolation = services.get<ISandboxIsolationPort>();
         deps_.scene_lifecycle = services.get<ISceneLifecyclePort>();
         deps_.hook_facet = facets.hook;

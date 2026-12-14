@@ -238,6 +238,13 @@ lua:
           - [bool, render_stage_hooked, render_stage_hooked]
           - [bool, extended_ast_mode, extended_ast_mode_active]
           - [bool, arc_group_hooked, arc_group_hooked]
+          - [bool, aff_parse_hooked, aff_parse_hooked]
+          - [bool, ast_parse_hooked, ast_parse_hooked]
+          - [bool, arc_mesh_hooked, arc_mesh_hooked]
+          - [bool, arc_material_hooked, arc_material_hooked]
+          - [bool, scene_control_gate_available, scene_control_gate_available]
+          - [bool, camera_control_gate_available, camera_control_gate_available]
+          - [bool, authored_arctap_gate_available, authored_arctap_gate_available]
           - [integer, registered_directives, registered_directives]
           - [integer, registered_note_parsers, registered_note_parsers]
           - [integer, registered_timinggroup_hooks, registered_timinggroup_hooks]
@@ -354,6 +361,8 @@ lua:
               - [extend_encoder, encode_chart_pipeline_status, self]
               - [service_bool, sky_ranges_ready, can_change_sky]
           c_fn: lua_chart_pipeline_status
+          signature: "() -> table"
+          doc: "Inspect installed stages, aff_parse_hooked, ast_parse_hooked, arc_mesh_hooked, arc_material_hooked and scene_control/camera_control/authored_arctap gate availability independently of requested rules."
           capability: ARK_CAP_CUSTOM_CHART
           tier: offline
           thread: main_gl
@@ -460,12 +469,15 @@ lua:
                   notify_error: false
                   params:
                     - ["std::string_view", aff_text, string]
+                    - ["const AffPreprocessContext&", context, [encoder, push_aff_context]]
                   ret:
                     kind: opt_nonempty_string
             read_order: [2, 1, 3]
             before_service: 1
             result: integer
           c_fn: lua_chart_pipeline_on_aff_preprocess
+          signature: "(fn: function, priority?: integer) -> integer"
+          doc: "Register fn(text, context) returning replacement text or nil. Context has origin and pass_id. song_id, difficulty, scene_generation, revision and parse_mode are present only when known."
           capability: ARK_CAP_CUSTOM_CHART
           tier: offline
           thread: main_gl
@@ -517,6 +529,8 @@ lua:
       functions:
         - name: parse
           c_fn: lua_aff_parse
+          signature: "(text: string) -> table"
+          doc: "Parse AFF with warnings, source_line and inclusive one-based byte ranges source_start..source_end for headers, group declarations and events, raw arc arctype and editable headers. Keep source_headers and source_arctype intact for round trips."
           capability: ARK_CAP_NONE
           tier: standard
           thread: main_gl
@@ -525,6 +539,8 @@ lua:
           auto_gate: false
         - name: serialize
           c_fn: lua_aff_serialize
+          signature: "(doc: table) -> string"
+          doc: "Serialize normalized AFF. Edited arctype takes precedence over is_skyline. Editing headers updates the last occurrence, removing a key removes all its occurrences."
           capability: ARK_CAP_NONE
           tier: standard
           thread: main_gl
@@ -594,11 +610,15 @@ lua:
                     - [string, target_song_id, target_song_id]
                     - [i32, min_score, min_score]
                     - [i32, required_plays, required_plays]
+                    - [i32, rating_class, rating_class]
+                    - [i32, target_rating_class, target_rating_class]
             before_service: 1
             missing: false
             error_encoding: c_string
             result: bool_error_opt
           c_fn: lua_unlocks_register_rule
+          signature: "(rule: table) -> boolean, string?"
+          doc: "Register a custom content rule. Optional rating_class gates one difficulty, target_rating_class filters progress. Both default to -1 (any)."
           capability: ARK_CAP_NONE
           tier: standard
           thread: main_gl
@@ -608,19 +628,39 @@ lua:
         - name: evaluate
           bind:
             service: CatalogService
-            method: evaluate_song_unlocked
+            method: evaluate_chart_unlocked
             args:
               - [cstr, 1]
-            before_service: 1
+              - [i32, 2, -1]
+            before_service: 2
             missing: true
             result: bool_error
           c_fn: lua_unlocks_evaluate
+          signature: "(song_id: string, difficulty?: integer) -> boolean, string?"
+          doc: "Evaluate song-wide rules and rules for the specified difficulty. Omitting difficulty checks only song-wide rules."
           capability: ARK_CAP_NONE
           tier: standard
           thread: main_gl
           since: "0.1"
           stability: stable
           auto_gate: false
+        - name: remove_rule
+          bind:
+            service: CatalogService
+            method: remove_unlock_rule
+            args:
+              - [mod_id]
+              - [cstr, 1]
+            result: bool
+          c_fn: lua_unlocks_remove_rule
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "(id: string) -> boolean"
+          doc: "Unregister one rule owned by this mod. Retain its saved unlock flag for later registration."
         - name: set_unlocked
           bind:
             service: CatalogService
@@ -628,8 +668,11 @@ lua:
             args:
               - [cstr, 1]
               - [bool, 2]
+              - [mod_id]
             result: bool
           c_fn: lua_unlocks_set_unlocked
+          signature: "(id: string, unlocked: boolean) -> boolean"
+          doc: "Update a registered custom rule owned by the caller."
           capability: ARK_CAP_NONE
           tier: standard
           thread: main_gl
@@ -644,9 +687,13 @@ lua:
               - [cstr, 1]
               - [i32, 2]
               - [bool, 3]
-            before_service: 3
+              - [i32, 4, -1]
+              - [mod_id]
+            before_service: 4
             result: bool
           c_fn: lua_unlocks_record_progress
+          signature: "(song_id: string, score: integer, cleared: boolean, difficulty?: integer) -> boolean"
+          doc: "Apply progress to the caller's rules. A difficulty-specific condition requires a matching difficulty."
           capability: ARK_CAP_NONE
           tier: standard
           thread: main_gl
@@ -665,6 +712,11 @@ lua:
               - [c_string, hint, rule.hint]
               - [c_string, condition_type, rule.condition_type]
               - [c_string, target_song_id, rule.target_song_id]
+              - [c_string, owner_mod_id, rule.owner_mod_id]
+              - [integer, rating_class, rule.rating_class]
+              - [integer, target_rating_class, rule.target_rating_class]
+              - [integer, min_score, rule.min_score]
+              - [integer, required_plays, rule.required_plays]
               - [bool, unlocked, unlocked]
               - [integer, progress_plays, progress_plays]
               - [integer, best_score, best_score]
@@ -673,6 +725,346 @@ lua:
           tier: standard
           thread: main_gl
           since: "0.1"
+          stability: stable
+          auto_gate: false
+    - path: parser
+      since: "1.3"
+      doc: "Universal parser takeover (observe/transform/extend/replace), Unified IR, extension fields, validators & diagnostics"
+      source_files:
+        - runtime/lua_projection/parser_lua_bind.cpp
+      c_abi_table: ArkChartPipelineAPI
+      registrations:
+        - id: parser
+          source: runtime/lua_projection/parser_lua_bind.cpp
+      functions:
+        - name: list
+          c_fn: lua_parser_list
+          signature: "(target?: string) -> table"
+          doc: "List supported parser targets, active handlers, decoders, grammars, fields, and registered types."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: describe
+          c_fn: lua_parser_describe
+          signature: "(target: string) -> table?, string?"
+          doc: "Return the 7-layer capability matrix, supported input formats, replaceability, and honest limitations for a target."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: register
+          c_fn: lua_parser_register
+          signature: "(target_or_spec: string|table, mode_or_cb?: string|function, cb?: function, opts?: table|integer) -> integer?, string?"
+          doc: "Register a parser handler in observe, transform, extend, or replace mode."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: replace
+          c_fn: lua_parser_replace
+          signature: "(target_or_spec: string|table, cb?: function, opts?: table|integer) -> integer?, string?"
+          doc: "Explicitly register a replace-mode parser for a target; refuses unsupported targets instead of silently downgrading."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: call_original
+          c_fn: lua_parser_call_original
+          signature: "(pass_id_or_ctx: integer|table, override_input?: string) -> table"
+          doc: "Explicitly invoke the built-in/native parser inside an active pass (recursion-guarded)."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: call_next
+          c_fn: lua_parser_call_next
+          signature: "(pass_id_or_ctx: integer|table, override_input?: string) -> table"
+          doc: "Delegate to the next lower-priority handler in the active chain (duplicate-call guarded; never falls back to native silently in replace mode)."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: restore
+          c_fn: lua_parser_restore
+          signature: "(handle_or_target: integer|string) -> boolean, integer?"
+          doc: "Restore one parser handler by handle or all caller-owned handlers for a target."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: unregister
+          c_fn: lua_parser_unregister
+          signature: "(handle: integer) -> boolean"
+          doc: "Unregister any caller-owned parser hook, decoder, grammar, validator, or consumer by handle."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: parse
+          c_fn: lua_parser_parse
+          signature: "(target: string, input: string, opts?: table) -> table"
+          doc: "Run the full parser pipeline (decoders, before_parse, mode dispatch, field migration, after_parse, validators, observe) returning Unified IR and diagnostics."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: validate
+          c_fn: lua_parser_validate
+          signature: "(target: string, ir: table|string, opts?: table) -> table"
+          doc: "Run registered validators against a Unified IR table or JSON string."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: register_decoder
+          c_fn: lua_parser_register_decoder
+          signature: "(format_or_spec: string|table, cb?: function, opts?: table|string) -> integer?, string?"
+          doc: "Register a pre-lex format decoder that converts alternative source formats into normalized text or Unified IR."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: on_tokenize
+          c_fn: lua_parser_on_tokenize
+          signature: "(target: string, cb: function, priority?: integer) -> integer"
+          doc: "Register a tokenization hook executed during extend-mode parsing."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: on_statement
+          c_fn: lua_parser_on_statement
+          signature: "(target: string, cb: function, priority?: integer) -> integer"
+          doc: "Register a statement-level hook for custom AFF statements in extend mode."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: on_unknown
+          c_fn: lua_parser_on_unknown
+          signature: "(target: string, cb: function, priority?: integer) -> integer"
+          doc: "Register an explicit disposition hook (keep/transform/reject/delegate) for unknown fields or statements."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: on_error
+          c_fn: lua_parser_on_error
+          signature: "(target: string, cb: function, priority?: integer) -> integer"
+          doc: "Subscribe to structured parser diagnostics (stage, line, path, message) without silent swallowing."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: register_grammar
+          c_fn: lua_parser_register_grammar
+          signature: "(spec: table) -> integer?, string?"
+          doc: "Register custom syntax keywords with explicit conflict policy (reject, override, or priority)."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: on_before_parse
+          c_fn: lua_parser_on_before_parse
+          signature: "(target: string, cb: function, priority?: integer) -> integer"
+          doc: "Register a pre-parse source transform hook with safe fallback on callback error."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: on_after_parse
+          c_fn: lua_parser_on_after_parse
+          signature: "(target: string, cb: function, priority?: integer) -> integer"
+          doc: "Register a post-parse Unified IR transform hook with automatic re-validation and rollback on invalid mutations."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: register_field
+          c_fn: lua_parser_register_field
+          signature: "(target_or_spec: string|table, key?: string, spec?: table) -> boolean, string?"
+          doc: "Register an extension field schema with default value, constraints, rename_from migration, and optional migrate callback."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: register_type
+          c_fn: lua_parser_register_type
+          signature: "(target_or_spec: string|table, name?: string, spec?: table) -> boolean, string?"
+          doc: "Register a semantic extension type declaring required host capabilities and consumer stage."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: register_validator
+          c_fn: lua_parser_register_validator
+          signature: "(target: string, cb: function, priority?: integer) -> integer"
+          doc: "Register a composable IR validator returning structured diagnostics."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: on_object_created
+          c_fn: lua_parser_on_object_created
+          signature: "(target: string, cb: function, priority?: integer) -> integer"
+          doc: "Subscribe to managed object publish/creation events with generation-tracked handles."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: on_field_apply
+          c_fn: lua_parser_on_field_apply
+          signature: "(target_or_spec: string|table, key?: string, stage?: string, cb?: function, priority?: integer) -> integer"
+          doc: "Attach a real runtime consumer callback (song_select_display, before_launch, song_cell_update, chart_build) for an extension field."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: get_diagnostics
+          c_fn: lua_parser_get_diagnostics
+          signature: "() -> table"
+          doc: "Return parser diagnostics: native_parse_calls, replace_bypass_calls, 7-layer targets, conflicts, unconsumed_fields, unmet_types, and recent failures."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+    - path: object
+      since: "1.3"
+      doc: "Controlled managed/native object handle lifecycle (create, get/set field, construct, validate, atomic publish, release, inspect)"
+      source_files:
+        - runtime/lua_projection/object_lua_bind.cpp
+      c_abi_table: ArkChartPipelineAPI
+      registrations:
+        - id: object
+          source: runtime/lua_projection/object_lua_bind.cpp
+      functions:
+        - name: create
+          c_fn: lua_object_create
+          signature: "(kind: string, opts?: table) -> integer?, string?"
+          doc: "Create a managed draft object handle (song, pack, aff, or unlock_rule) from fields or Unified IR without raw pointers."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: get_field
+          c_fn: lua_object_get_field
+          signature: "(handle: integer, path: string|string[]) -> any?, string?"
+          doc: "Read a field or nested path from a valid managed object handle, honoring registered field defaults."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: set_field
+          c_fn: lua_object_set_field
+          signature: "(handle: integer, path: string|string[], value: any) -> boolean, string?"
+          doc: "Write a validated field value on a caller-owned draft/constructed object handle (published handles are read-only)."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: construct
+          c_fn: lua_object_construct
+          signature: "(handle: integer) -> boolean, string?"
+          doc: "Build and normalize Unified IR and explicit refs directly from the object's fields without re-parsing native text."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: validate
+          c_fn: lua_object_validate
+          signature: "(handle: integer) -> table"
+          doc: "Validate a managed object handle against schema rules, registered validators, and target backend checks."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: publish
+          c_fn: lua_object_publish
+          signature: "(handle: integer, opts?: table) -> table"
+          doc: "Atomically publish a constructed object into runtime services with rollback on failure and invalidation of prior handles."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: release
+          c_fn: lua_object_release
+          signature: "(handle: integer) -> boolean"
+          doc: "Release an unpublished draft/constructed object handle owned by the caller."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+        - name: inspect
+          c_fn: lua_object_inspect
+          signature: "(handle: integer) -> table"
+          doc: "Inspect handle validity, lifecycle state (draft/constructed/published/invalidated/released), generation, revision, fields, and IR."
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "1.3"
           stability: stable
           auto_gate: false
 

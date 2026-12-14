@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ark/core/utf8.hpp"
+
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -228,24 +230,6 @@ private:
             const unsigned char c = static_cast<unsigned char>(s_[pos_]);
             if (c == ' ' || c == '\t' || c == '\r' || c == '\n') ++pos_;
             else break;
-        }
-    }
-
-    static void append_utf8(std::string& out, uint32_t cp) {
-        if (cp < 0x80u) {
-            out.push_back(static_cast<char>(cp));
-        } else if (cp < 0x800u) {
-            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-        } else if (cp < 0x10000u) {
-            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-        } else if (cp <= 0x10FFFFu) {
-            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
         }
     }
 

@@ -8,6 +8,7 @@ namespace ark::runtime {
 
 class ILuaBindingRegistrar;
 struct AffDocument;
+struct AffSourceMap;
 struct AffEvent;
 struct CatalogPack;
 struct CatalogSong;
@@ -36,6 +37,8 @@ void register_notes(ILuaBindingRegistrar& reg);
 void register_catalog(ILuaBindingRegistrar& reg);
 void register_aff(ILuaBindingRegistrar& reg);
 void register_unlocks(ILuaBindingRegistrar& reg);
+void register_parser(ILuaBindingRegistrar& reg);
+void register_object(ILuaBindingRegistrar& reg);
 void register_song_select(ILuaBindingRegistrar& reg);
 void register_play(ILuaBindingRegistrar& reg);
 void register_history(ILuaBindingRegistrar& reg);
@@ -71,7 +74,7 @@ void push_note_hitbox(lua_State* L, const NoteHitbox& box);
 void push_completed_run_table(lua_State* L, const CompletedRunRecord& run);
 void push_pack_table(lua_State* L, const CatalogPack& pack);
 void push_song_table(lua_State* L, const CatalogSong& song);
-void push_aff_document(lua_State* L, const AffDocument& doc, bool include_arctype = false);
+void push_aff_document(lua_State* L, const AffDocument& doc, const AffSourceMap* source = nullptr);
 AffEvent parse_aff_event(lua_State* L, int idx);
 
 } // namespace lua_bind

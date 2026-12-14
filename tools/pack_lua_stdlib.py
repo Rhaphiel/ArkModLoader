@@ -21,7 +21,10 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SRC = ROOT / "runtime" / "lua_stdlib"
 REQUIRED_MODULES = (
     "ark_stdlib",
+    "ark_stdlib/data",
     "ark_stdlib/event_helpers",
+    "ark_stdlib/parser_kit",
+    "ark_stdlib/text_edits",
     "ark_stdlib/layout_presets",
     "ark_stdlib/practice_kit",
     "ark_stdlib/theme_kit",

@@ -164,8 +164,13 @@ std::string serialize_event_line(const AffEvent& ev) {
 
 } // namespace
 
-AffDocument AffDocument::parse(std::string_view aff_text, std::vector<std::string>* out_warnings) {
+AffDocument AffDocument::parse(std::string_view aff_text, std::vector<std::string>* out_warnings,
+                               AffSourceMap* source) {
     AffDocument doc;
+    if (source) {
+        *source = {};
+        source->timing_groups.emplace_back(); // implicit root
+    }
     doc.timing_groups.push_back(AffTimingGroup{0, ""});
     if (aff_text.size() > kMaxAffInputBytes) {
         if (out_warnings) {
@@ -178,6 +183,16 @@ AffDocument AffDocument::parse(std::string_view aff_text, std::vector<std::strin
     int32_t current_group = 0;
     int32_t next_group_id = 1;
     size_t line_no = 0;
+
+    auto warn = [&](std::string_view message) {
+        if (!out_warnings) return;
+        constexpr size_t max_warnings = 128;
+        if (out_warnings->size() < max_warnings) {
+            out_warnings->push_back("Line " + std::to_string(line_no) + ": " + std::string(message));
+        } else if (out_warnings->size() == max_warnings) {
+            out_warnings->emplace_back("Further AFF warnings omitted");
+        }
+    };
 
     size_t pos = 0;
     while (pos <= aff_text.size()) {
@@ -197,7 +212,12 @@ AffDocument AffDocument::parse(std::string_view aff_text, std::vector<std::strin
         }
 
         std::string_view line = trim_sv(raw);
-        if (line.empty()) continue;
+        if (line.empty() || line.starts_with("//")) continue;
+
+        const auto range = [&]() {
+            const auto start = static_cast<int32_t>(line.data() - aff_text.data());
+            return AffSourceRange{static_cast<int32_t>(line_no), start + 1, start + static_cast<int32_t>(line.size())};
+        };
 
         if (!in_body) {
             if (line == "-") {
@@ -209,11 +229,14 @@ AffDocument AffDocument::parse(std::string_view aff_text, std::vector<std::strin
                 const std::string_view k = trim_sv(line.substr(0, colon));
                 const std::string_view v = trim_sv(line.substr(colon + 1));
                 if (k == "AudioOffset") {
+                    if (source) source->audio_offset = range();
                     doc.audio_offset = parse_i32(v);
                 } else if (k == "TimingPointDensityFactor") {
+                    if (source) source->density_factor = range();
                     doc.timing_point_density_factor = parse_f32(v);
                     doc.has_density_factor = true;
                 } else {
+                    if (source) source->extra_headers.push_back(range());
                     doc.extra_headers.emplace_back(std::string(k), std::string(v));
                 }
             }
@@ -222,15 +245,15 @@ AffDocument AffDocument::parse(std::string_view aff_text, std::vector<std::strin
 
         // Body parsing
         if (line == "};" || line == "}") {
+            if (!current_group) warn("unexpected timing group end");
             current_group = 0;
             continue;
         }
 
         if (line.rfind("timinggroup(", 0) == 0) {
+            if (current_group) warn("nested timing group");
             if (doc.timing_groups.size() >= kMaxAffTimingGroups) {
-                if (out_warnings) {
-                    out_warnings->push_back("Line " + std::to_string(line_no) + ": timing group limit exceeded");
-                }
+                warn("timing group limit exceeded");
                 continue;
             }
             const size_t open = line.find('(');
@@ -239,16 +262,23 @@ AffDocument AffDocument::parse(std::string_view aff_text, std::vector<std::strin
             if (open != std::string_view::npos && close != std::string_view::npos && close > open) {
                 attrs = std::string(trim_sv(line.substr(open + 1, close - open - 1)));
             }
+            if (close == std::string_view::npos) warn("missing timing group closing parenthesis");
             current_group = next_group_id++;
+            if (source) source->timing_groups.push_back(range());
             doc.timing_groups.push_back(AffTimingGroup{current_group, std::move(attrs)});
             continue;
         }
 
         if (doc.events.size() >= kMaxAffEvents) {
-            if (out_warnings) {
-                out_warnings->push_back("Line " + std::to_string(line_no) + ": event count limit exceeded");
-            }
+            warn("event count limit exceeded");
             break;
+        }
+
+        // Keep trailing comments outside the statement range without interpreting
+        // embedded slashes in custom arguments or header values.
+        if (const auto semicolon = line.rfind(';'); semicolon != std::string_view::npos &&
+            trim_sv(line.substr(semicolon + 1)).starts_with("//")) {
+            line = line.substr(0, semicolon + 1);
         }
 
         // Strip trailing semicolon for parsing
@@ -258,60 +288,51 @@ AffDocument AffDocument::parse(std::string_view aff_text, std::vector<std::strin
             stmt = trim_sv(stmt);
         }
 
+        AffEvent ev;
+        ev.timing_group = current_group;
+        ev.source_line = static_cast<int32_t>(line_no); // bounded by kMaxAffInputBytes
+
         // Ground Tap: (time, lane)
         if (!stmt.empty() && stmt.front() == '(' && stmt.back() == ')') {
             const auto args = split_csv(stmt.substr(1, stmt.size() - 2));
             if (args.size() >= 2) {
-                AffEvent ev;
                 ev.type = AffEventType::Tap;
-                ev.timing_group = current_group;
                 ev.time_ms = parse_i32(args[0]);
                 ev.end_time_ms = ev.time_ms;
                 ev.lane = parse_f32(args[1]);
+                if (source) source->events.push_back(range());
                 doc.events.push_back(std::move(ev));
-            } else if (out_warnings) {
-                out_warnings->push_back("Line " + std::to_string(line_no) + ": malformed tap");
+            } else {
+                warn("malformed tap");
             }
             continue;
         }
 
         const size_t lparen = stmt.find('(');
         if (lparen == std::string_view::npos) {
-            if (out_warnings) {
-                out_warnings->push_back("Line " + std::to_string(line_no) + ": unrecognized statement");
-            }
+            warn("unrecognized statement");
             continue;
         }
         const std::string_view kw = trim_sv(stmt.substr(0, lparen));
         const size_t rparen = stmt.find(')', lparen);
         if (rparen == std::string_view::npos) {
-            if (out_warnings) {
-                out_warnings->push_back("Line " + std::to_string(line_no) + ": missing ')'");
-            }
+            warn("missing ')'");
             continue;
         }
         const auto args = split_csv(stmt.substr(lparen + 1, rparen - lparen - 1));
 
         if (kw == "timing" && args.size() >= 3) {
-            AffEvent ev;
             ev.type = AffEventType::Timing;
-            ev.timing_group = current_group;
             ev.time_ms = parse_i32(args[0]);
             ev.bpm = parse_f32(args[1]);
             ev.beats = parse_f32(args[2]);
-            doc.events.push_back(std::move(ev));
         } else if (kw == "hold" && args.size() >= 3) {
-            AffEvent ev;
             ev.type = AffEventType::Hold;
-            ev.timing_group = current_group;
             ev.time_ms = parse_i32(args[0]);
             ev.end_time_ms = parse_i32(args[1]);
             ev.lane = parse_f32(args[2]);
-            doc.events.push_back(std::move(ev));
         } else if (kw == "arc" && args.size() >= 10) {
-            AffEvent ev;
             ev.type = AffEventType::Arc;
-            ev.timing_group = current_group;
             ev.time_ms = parse_i32(args[0]);
             ev.end_time_ms = parse_i32(args[1]);
             ev.x1 = parse_f32(args[2]);
@@ -337,11 +358,8 @@ AffDocument AffDocument::parse(std::string_view aff_text, std::vector<std::strin
                     }
                 }
             }
-            doc.events.push_back(std::move(ev));
         } else if (kw == "camera" && args.size() >= 9) {
-            AffEvent ev;
             ev.type = AffEventType::Camera;
-            ev.timing_group = current_group;
             ev.time_ms = parse_i32(args[0]);
             ev.cam_tx = parse_f32(args[1]);
             ev.cam_ty = parse_f32(args[2]);
@@ -352,35 +370,32 @@ AffDocument AffDocument::parse(std::string_view aff_text, std::vector<std::strin
             ev.cam_easing = args[7];
             ev.duration_ms = parse_i32(args[8]);
             ev.end_time_ms = saturating_add_i32(ev.time_ms, ev.duration_ms);
-            doc.events.push_back(std::move(ev));
         } else if (kw == "scenecontrol" && args.size() >= 2) {
-            AffEvent ev;
             ev.type = AffEventType::SceneControl;
-            ev.timing_group = current_group;
             ev.time_ms = parse_i32(args[0]);
             ev.sc_type = args[1];
             for (size_t i = 2; i < args.size(); ++i) {
                 ev.sc_params.push_back(args[i]);
             }
-            doc.events.push_back(std::move(ev));
         } else {
-            AffEvent ev;
+            if (kw == "timing" || kw == "hold" || kw == "arc" || kw == "camera" || kw == "scenecontrol") {
+                warn("too few event arguments");
+            }
             ev.type = AffEventType::Custom;
-            ev.timing_group = current_group;
             ev.custom_keyword = std::string(kw);
             ev.custom_args = args;
             ev.raw_line = std::string(line);
-            ev.source_line = static_cast<int32_t>(
-                std::min<size_t>(line_no, static_cast<size_t>(std::numeric_limits<int32_t>::max())));
             if (!args.empty()) {
                 bool ok = false;
                 const int32_t t = parse_i32(args[0], &ok);
                 if (ok) ev.time_ms = t;
             }
-            doc.events.push_back(std::move(ev));
         }
+        if (source) source->events.push_back(range());
+        doc.events.push_back(std::move(ev));
     }
-
+    if (!in_body) warn("missing header separator");
+    if (current_group) warn("unterminated timing group");
     return doc;
 }
 

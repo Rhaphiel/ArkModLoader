@@ -10,6 +10,8 @@
 
 namespace ark::runtime {
 
+enum class CatalogRecordKind { Song, Pack };
+
 struct CatalogDifficulty {
     int32_t rating_class = 0; /* 0=PST, 1=PRS, 2=FTR, 3=BYD, 4=ETR */
     std::string chart_designer;
@@ -112,7 +114,17 @@ public:
     virtual ~ICatalogPort() = default;
 
     virtual bool reload() = 0;
+    [[nodiscard]] virtual std::optional<std::string> read_record_json(CatalogRecordKind kind,
+                                                                    std::string_view id) const = 0;
     [[nodiscard]] virtual bool is_loaded() const = 0;
+    virtual void upsert_live_record(CatalogRecordKind /*kind*/,
+                                    std::string_view /*id*/,
+                                    std::string_view /*normalized_json*/,
+                                    std::string_view /*owner_mod_id*/ = {},
+                                    std::string_view /*custom_category*/ = {}) {}
+    virtual void remove_live_record(CatalogRecordKind /*kind*/, std::string_view /*id*/) {}
+    virtual void clear_live_records() {}
+    [[nodiscard]] virtual uint64_t catalog_revision() const { return 0; }
     [[nodiscard]] virtual std::vector<CatalogPack> list_packs() const = 0;
     [[nodiscard]] virtual std::optional<CatalogPack> get_pack(std::string_view pack_id) const = 0;
     [[nodiscard]] virtual std::vector<CatalogSong> list_songs(const CatalogSongFilter& filter = {}) const = 0;
@@ -145,9 +157,13 @@ public:
         return false;
     }
 
-    virtual bool record_play_progress(std::string_view played_song_id, int32_t score, bool cleared) = 0;
-    [[nodiscard]] virtual bool evaluate_song_unlocked(std::string_view song_id,
-                                                      std::string* out_hint = nullptr) const = 0;
+    virtual bool record_play_progress(std::string_view played_song_id, int32_t score, bool cleared,
+                                      int32_t difficulty = -1, std::string_view owner = {}) = 0;
+    [[nodiscard]] virtual bool evaluate_chart_unlocked(std::string_view song_id, int32_t difficulty,
+                                                       std::string* out_hint = nullptr) const = 0;
+    [[nodiscard]] bool evaluate_song_unlocked(std::string_view song_id, std::string* out_hint = nullptr) const {
+        return evaluate_chart_unlocked(song_id, -1, out_hint);
+    }
 };
 
 } // namespace ark::runtime

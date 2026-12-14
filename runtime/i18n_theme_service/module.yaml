@@ -17,6 +17,7 @@ public_depends:
 depends:
   - audio
   - gameplay
+  - scene_lifecycle
   - song_select
   - vfs
 public_links:
@@ -29,6 +30,7 @@ provided_capabilities:
   - theme
 optional_ports:
   - IAudioPort
+  - ISceneLifecyclePort
   - ISongSelectPort
   - IUiTreePort
   - IVfsPort

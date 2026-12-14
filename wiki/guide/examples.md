@@ -2,7 +2,7 @@
 
 仓库 `examples/` 目录保留了 **6 个 Lua 示例 Mod** 与 **1 个 WebAssembly 示例 Mod（`ark.wasm_visualizer`）**，可用于测试加载器基础能力或作为编写 Lua / Wasm Mod 的代码参考。
 
-> 提示：这些示例 Mod 与加载器当前对应 `3.0.0-beta`，6 个 Lua 示例已全部升级至 `2.0.0` v2.x 示范范式（声明式 `mod.json` `settings`、统一 `ark.settings`、内嵌只读 `ark_stdlib`、`ark.node-ids`、`Safe Area`、`ark.ui.fields`、`Event v2`、`ark.dispatch` RPC 与 `.plist` 精灵图集）；其中 `ark.practice` 已适配全屏暗化遮罩与 iOS 音频控制，`judgement_bar_mod` 已适配宽屏完整拖拽区域，`ark.theme.gemini_hakimi` 已包含独立「音符按键皮肤」开关。
+> 提示：这些示例 Mod 与加载器当前对应 `3.1.0-beta`，6 个 Lua 示例已全部升级至 `2.0.0` v2.x 示范范式（声明式 `mod.json` `settings`、统一 `ark.settings`、内嵌只读 `ark_stdlib`、`ark.node-ids`、`Safe Area`、`ark.ui.fields`、`Event v2`、`ark.dispatch` RPC 与 `.plist` 精灵图集）；其中 `ark.practice` 已适配全屏暗化遮罩与 iOS 音频控制，`judgement_bar_mod` 已适配宽屏完整拖拽区域，`ark.theme.gemini_hakimi` 已包含独立「音符按键皮肤」开关。
 
 | 序号 | 目录名 | Mod ID | 类型 | 所需权限 | 沙箱模式 |
 | :-: | :--- | :--- | :-: | :--- | :---: |

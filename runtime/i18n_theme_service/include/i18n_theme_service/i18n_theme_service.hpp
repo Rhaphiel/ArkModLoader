@@ -31,6 +31,32 @@ struct ThemeCsbRule {
     std::vector<CsbPatchOp> ops;
 };
 
+struct ThemeAssetRestoreState {
+    std::string virtual_path;
+    bool overridden = false;
+    std::string owner_mod_id;
+    std::string source;
+};
+
+struct ThemeRestoreOptions {
+    bool clear_base = true;
+    bool clear_scoped = true;
+    bool purge_textures = true;
+    std::vector<std::string> vfs_scopes;
+    std::vector<std::string> verify_paths;
+};
+
+struct ThemeRestoreReport {
+    bool restored = false;
+    bool had_base_theme = false;
+    bool had_scoped_theme = false;
+    bool path_cache_purged = false;
+    bool texture_cache_purged = false;
+    size_t cleared_vfs_entries = 0;
+    uint64_t vfs_mount_generation = 0;
+    std::vector<ThemeAssetRestoreState> synced_assets;
+};
+
 struct ThemeSpec {
     std::string id;
     std::string owner_mod_id;
@@ -43,6 +69,7 @@ struct ThemeSpec {
     std::string menu_bgm;
     std::string song_select_bgm;
     std::vector<ThemeCsbRule> csb_rules;
+    std::vector<core::VfsRewriteRuleSpec> rewrite_rules;
 };
 
 struct I18nThemeStatus {
@@ -78,7 +105,9 @@ public:
     I18nThemeService& operator=(const I18nThemeService&) = delete;
 
     using AssetReader = std::function<std::optional<std::string>(std::string_view vfs_path)>;
+    using TextureCacheInvalidator = std::function<bool()>;
     void set_asset_reader(AssetReader reader);
+    void set_texture_cache_invalidator(TextureCacheInvalidator invalidator);
 
     bool install(const core::RttiResolver& rtti,
                  core::NativeHookRegistry& hooks,
@@ -130,6 +159,7 @@ public:
     bool unregister_theme(std::string_view mod_id, std::string_view theme_id);
     bool activate_theme(std::string_view theme_id);
     bool deactivate_theme();
+    ThemeRestoreReport restore_theme(std::string_view caller_mod_id, const ThemeRestoreOptions& opts = {});
     [[nodiscard]] std::string active_theme_id() const;
     [[nodiscard]] std::vector<ThemeSpec> list_themes() const;
 
@@ -163,7 +193,8 @@ private:
     void init_exported_api_table();
     void record_recent_key(std::string_view key) const;
     void apply_theme_mounts(const ThemeSpec& theme, bool scoped);
-    void clear_theme_mounts(bool scoped);
+    bool clear_theme_mounts(bool scoped, bool* out_texture_purged = nullptr, bool allow_texture_purge = true);
+    bool purge_texture_cache_now() const;
     void log(ArkLogLevel level, std::string_view msg) const;
 
     core::VirtualFileSystem* vfs_ = nullptr;
@@ -186,6 +217,7 @@ private:
     mutable std::mutex mutex_;
     std::atomic<bool> has_translations_{false};
     AssetReader asset_reader_;
+    TextureCacheInvalidator texture_cache_invalidator_;
     std::string active_locale_ = "*";
     bool explicit_locale_pinned_ = false;
     std::unordered_map<std::string, std::vector<TranslationEntry>> translations_;

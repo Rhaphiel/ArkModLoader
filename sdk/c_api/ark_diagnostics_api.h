@@ -14,7 +14,7 @@ extern "C" {
 
 #define ARK_DIAGNOSTICS_API_MOD_ID "ark"
 #define ARK_DIAGNOSTICS_API_NAME "diagnostics"
-#define ARK_DIAGNOSTICS_API_VERSION 0x00010000u
+#define ARK_DIAGNOSTICS_API_VERSION 0x00010001u
 
 typedef struct ArkDiagnosticsStatus {
     uint32_t struct_size;
@@ -40,6 +40,9 @@ typedef struct ArkDiagnosticsAPI {
     bool (*configure_uploader)(const char* server_url, const char* upload_token, bool auto_upload, char* out_err, size_t out_err_cap);
     bool (*trigger_upload_now)(char* out_err, size_t out_err_cap);
     bool (*queue_crash_report)(const char* reason, char* out_report_id, size_t out_id_cap, char* out_err, size_t out_err_cap);
+    bool (*export_logs_to_dir)(const char* dest_dir, char* out_path, size_t out_path_cap, char* out_notice, size_t out_notice_cap);
+    bool (*set_export_dir)(const char* dest_dir, char* out_err, size_t out_err_cap);
+    bool (*get_export_dir)(char* out_dir, size_t out_dir_cap);
 } ArkDiagnosticsAPI;
 
 #ifdef __cplusplus

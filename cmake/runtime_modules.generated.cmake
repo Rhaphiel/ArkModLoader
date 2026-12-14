@@ -237,6 +237,7 @@ function(ark_define_kernel_modules)
         INCLUDES runtime/platform_bridge/include
         SOURCES
             runtime/platform_bridge/platform_bridge_service.cpp
+            runtime/platform_bridge/platform_store_watcher.cpp
             runtime/platform_bridge/platform_bridge_module.cpp
         ORDER_DEPENDS director_tick
         EXTRA_LINKS ark_data
@@ -309,6 +310,10 @@ function(ark_define_kernel_modules)
             runtime/chart_service/aff_carrier_lowering.cpp
             runtime/chart_service/catalog_service.cpp
             runtime/chart_service/custom_chart_service.cpp
+            runtime/chart_service/parser_extension_service.cpp
+            runtime/chart_service/parser_extension_pipeline.cpp
+            runtime/chart_service/parser_extension_objects.cpp
+            runtime/chart_service/parser_extension_consumers.cpp
             runtime/chart_service/catalog_module.cpp
         PUBLIC_DEPENDS note_pipeline storage
         DEPENDS isolation vfs
@@ -353,6 +358,7 @@ function(ark_define_kernel_modules)
             runtime/chart_service/live_catalog_assets.cpp
             runtime/chart_service/live_catalog_packs.cpp
             runtime/chart_service/live_catalog_songs.cpp
+            runtime/chart_service/live_catalog_transactions.cpp
             runtime/chart_service/live_catalog_module.cpp
         DEPENDS catalog isolation scene_lifecycle ui_bridge
         ORDER_DEPENDS vfs
@@ -365,6 +371,7 @@ function(ark_define_kernel_modules)
         KIND KERNEL
         INCLUDES runtime/gameplay_service/timing/include
         SOURCES
+            runtime/gameplay_service/audio_clock_sync.cpp
             runtime/gameplay_service/gameplay_timing_service.cpp
             runtime/gameplay_service/timing_module.cpp
         DEPENDS audio chart_pipeline isolation note_pipeline
@@ -444,7 +451,7 @@ function(ark_define_kernel_modules)
             runtime/i18n_theme_service/i18n_theme_service.cpp
             runtime/i18n_theme_service/i18n_theme_module.cpp
         PUBLIC_DEPENDS ui_bridge
-        DEPENDS audio gameplay song_select vfs
+        DEPENDS audio gameplay scene_lifecycle song_select vfs
         PUBLIC_LINKS ark_arcaea_bindings
     )
 endfunction()
@@ -478,6 +485,8 @@ function(ark_define_composition_libraries)
             runtime/lua_projection/manager_lua_bind.cpp
             runtime/lua_projection/net_lua_bind.cpp
             runtime/lua_projection/note_pipeline_lua_bind.cpp
+            runtime/lua_projection/object_lua_bind.cpp
+            runtime/lua_projection/parser_lua_bind.cpp
             runtime/lua_projection/pause_ui_lua_bind.cpp
             runtime/lua_projection/platform_lua_bind.cpp
             runtime/lua_projection/reflect_engine.cpp

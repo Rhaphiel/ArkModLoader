@@ -170,6 +170,7 @@ void LiveCatalogService::on_gl_frame_tick() {
                     kv.second->active = false;
                     restore_queue_.push_back(kv.second->spec);
                 }
+                if (parser_ext_) parser_ext_->invalidate_objects("song", kv.first);
             }
             active_songs_.clear();
             startup_collision_checked_ = false;
@@ -546,6 +547,7 @@ bool LiveCatalogService::unregister_mod_gl(std::string_view mod_id, std::string*
             if (!active_songs_.contains(song.song_id)) pending_songs.push_back(song.song_id);
             return true;
         });
+        std::erase_if(undo_history_, [&](const UndoRecord& rec) { return rec.owner_mod_id == mod_id; });
         // Never cascade an unload into another mod's songs. A shared or
         // host-provided pack must remain in the native order and lookup tree.
         for (const auto& [id, pack] : registered_packs_) {
@@ -563,7 +565,10 @@ bool LiveCatalogService::unregister_mod_gl(std::string_view mod_id, std::string*
     for (const auto& id : pending_songs) unmount_song_vfs(id);
     for (const auto& id : detached_packs) {
         unmount_pack_cover_vfs(id);
-        if (catalog_) catalog_->set_custom_pack_category(id, "");
+        if (catalog_) {
+            catalog_->set_custom_pack_category(id, "");
+            catalog_->remove_live_record(CatalogRecordKind::Pack, id);
+        }
     }
     bool ok = true;
     for (const auto& id : owned_packs) {
@@ -587,6 +592,7 @@ LiveCatalogStatus LiveCatalogService::status() const {
         st.retired_index_bytes = retired_index_bytes_;
         st.collision_count = collision_count_;
         st.index_swaps = index_swaps_;
+        st.revision = revision_;
     }
     if (void* list = current_native_catalogue()) {
         const auto& b = bindings_.get();
@@ -621,6 +627,87 @@ std::vector<std::string> LiveCatalogService::list_live_custom_pack_ids() const {
     ids.reserve(registered_packs_.size());
     for (const auto& kv : registered_packs_) ids.push_back(kv.first);
     return ids;
+}
+
+uint64_t LiveCatalogService::catalog_revision() const {
+    std::lock_guard lock(data_mutex_);
+    return revision_;
+}
+
+bool LiveCatalogService::invalidate_caches(const CatalogInvalidation& scope, bool* out_refreshed_list) {
+    if (out_refreshed_list) *out_refreshed_list = false;
+    CatalogInvalidation effective = scope;
+    const bool any_flag = effective.metadata || effective.covers || effective.assets || effective.song_select;
+    if (!any_flag) {
+        effective.metadata = true;
+        effective.covers = true;
+        effective.assets = true;
+        effective.song_select = true;
+    }
+
+    if (effective.assets) {
+        std::vector<LiveSongSpec> remount_songs;
+        std::vector<std::pair<std::string, std::string>> remount_packs;
+        {
+            std::lock_guard lock(data_mutex_);
+            if (effective.song_ids.empty()) {
+                for (const auto& [_, rec] : active_songs_) {
+                    if (rec) remount_songs.push_back(rec->spec);
+                }
+            } else {
+                for (const auto& sid : effective.song_ids) {
+                    if (auto it = active_songs_.find(sid); it != active_songs_.end() && it->second) {
+                        remount_songs.push_back(it->second->spec);
+                    }
+                }
+            }
+            if (effective.pack_ids.empty()) {
+                for (const auto& [pid, pspec] : registered_packs_) {
+                    remount_packs.emplace_back(pid, pspec.cover_path);
+                }
+            } else {
+                for (const auto& pid : effective.pack_ids) {
+                    if (auto it = registered_packs_.find(pid); it != registered_packs_.end()) {
+                        remount_packs.emplace_back(pid, it->second.cover_path);
+                    }
+                }
+            }
+        }
+        for (const auto& s : remount_songs) {
+            unmount_song_vfs(s.song_id);
+            mount_song_vfs(s);
+        }
+        for (const auto& [pid, cover] : remount_packs) {
+            mount_pack_cover_vfs(pid, cover);
+        }
+    }
+
+    if (effective.metadata && catalog_) {
+        (void)catalog_->reload();
+    }
+    if (effective.covers) {
+        notify_pack_cover_changed();
+    }
+    effective.revision = catalog_revision();
+    notify_catalog_changed(effective);
+
+    if (effective.song_select) {
+        const bool refreshed = refresh_song_list();
+        if (out_refreshed_list) *out_refreshed_list = refreshed;
+    }
+    return true;
+}
+
+std::optional<std::string> LiveCatalogService::live_record_json(CatalogRecordKind kind, std::string_view id) const {
+    std::lock_guard lock(data_mutex_);
+    if (kind == CatalogRecordKind::Song) {
+        const auto it = active_songs_.find(std::string(id));
+        if (it != active_songs_.end() && it->second) return it->second->spec.song_json;
+    } else {
+        const auto it = registered_packs_.find(std::string(id));
+        if (it != registered_packs_.end() && !it->second.pack_json.empty()) return it->second.pack_json;
+    }
+    return std::nullopt;
 }
 
 std::optional<std::string> LiveCatalogService::get_custom_song_pack_id(std::string_view song_id) const {
@@ -745,11 +832,16 @@ bool LiveCatalogService::handle_favorite_click(void* closure) const {
 void LiveCatalogService::handle_cell_update_post(void* cell, void* song, int32_t rating_class) const {
     if (!cell || !song || !has_retained_songs_.load(std::memory_order_acquire)) return;
     std::string song_id;
+    std::string song_json;
     {
         std::lock_guard lock(data_mutex_);
         auto it = retained_songs_by_ptr_.find(song);
         if (it == retained_songs_by_ptr_.end() || !it->second) return;
         song_id = it->second->spec.song_id;
+        song_json = it->second->spec.song_json;
+    }
+    if (parser_ext_ && parser_ext_->has_field_appliers("song", "song_cell_update")) {
+        parser_ext_->apply_song_cell_update(song_id, rating_class, song_json, cell);
     }
     std::vector<CellUpdateCallback> cbs;
     {

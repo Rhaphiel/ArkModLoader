@@ -2,7 +2,7 @@
 
 ArkModLoader 支持 **Lua 5.4.7 脚本 Mod**、**纯解释态 WebAssembly（WAMR 2.4.6）Mod**、**C11 / C++20 原生 Mod** 以及 **混合（Lua + Wasm / Native + Lua）Mod**，统一通过 Mod 根目录下的 `mod.json` 声明元数据。
 
-> 提示：项目当前对应 `3.0.0-beta` 版本，部分实验性接口和边缘行为仍可能微调，编写 Mod 时建议对返回值与能力可用性做好判空处理。Lua Mod 可直接通过 `require("ark_stdlib.*")` 复用内置只读标准库（`event_helpers` / `layout_presets` / `ui_components` / `theme_kit` / `practice_kit`）。
+> 提示：项目当前对应 `3.1.0-beta` 版本，部分实验性接口和边缘行为仍可能微调，编写 Mod 时建议对返回值与能力可用性做好判空处理。Lua Mod 可直接通过 `require("ark_stdlib.*")` 复用 9 个内置只读标准库模块（`ark_stdlib` / `event_helpers` / `layout_presets` / `ui_components` / `theme_kit` / `practice_kit` / `text_edits` / `data` / `parser_kit`）。
 
 ---
 
@@ -109,9 +109,12 @@ end)
 ark.log("info", "Hello Ark loaded!")
 ```
 
-### 4. 热重载与代码补全
+### 4. 热重载、数据事务、解析器扩展与资源监听
 
 - 修改 `main.lua` 后可在游戏内 **Mod 管理器** 中点击对应 Mod 的 **热重载**，加载器会按纯快照依赖计划清理该 Mod 及其受影响依赖链的旧回调与节点，并同步最新声明式设置。
+- **曲库事务与高层数据封装**：使用 `require("ark_stdlib.data")`（底层复用 `ark.catalog.{get_revision,hot_update_song,validate_changes,apply_changes,undo_changes,invalidate}`）进行 `open`/`schema`/`query`/`begin_transaction`/`insert`/`update`/`patch`（支持 `data.DELETE` 与 `data.NULL`）/`commit`/`undo`，提交失败自动回滚并保留未知字段。
+- **解析器接管与受控对象**：使用 `ark.parser.*`（`observe`/`transform`/`extend`/`replace` 四种模式、统一 IR、`register_field`/`on_field_apply` 与 7 层诊断）、`ark.object.*` 代次句柄与 `require("ark_stdlib.parser_kit")` 的 `define_extension()` + 单次 `dispose()`。
+- **授权资源监听、资产来源与主题恢复**：`ark.platform.{watch_store,unwatch_store,poll_store_watches}` 监听本 Mod 授权目录并按 `key` 去重防热重载重复触发；`ark.vfs.{describe_asset,invalidate_scope}` 查询资产来源与按作用域刷新 `FileUtils`/`TextureCache`；`ark.theme.restore(opts?)` 一键还原主题并同步检验/恢复 4K/6K 附加轨道与判定线；`ark.platform.export_file_to_directory()` 呼起系统目录选择器（Android SAF / iOS 文件）导出文件。
 - 将 `sdk/lua_meta` 加入 VSCode LuaLS（`sumneko.lua`）的 `Lua.workspace.library` 即可获得 `ark.*` 补全与类型提示。
 - 可通过 `pip install .` 离线安装 `arkmodloader-tools` 后在仓库外或只读环境运行 `ark new` / `ark verify` / `ark pack`（用户清单错误返回退出码 `1`，安装资源损坏返回退出码 `3`）。
 

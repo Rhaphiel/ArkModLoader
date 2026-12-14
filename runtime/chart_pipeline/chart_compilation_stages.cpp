@@ -555,9 +555,36 @@ void ChartCompilationService::dispatch_logic_post_build(void* logic_chart,
             if (isolator_) isolator_->latch_chart_not_saved("chart_pipeline_extended_arc_rules");
         }
     }
+
+    if (auto* pext = parser_ext_.load(std::memory_order_acquire)) {
+        ensure_summary();
+        const std::string chart_key = summary.song_id.empty()
+                                          ? ("chart@" + std::to_string(reinterpret_cast<uintptr_t>(logic_chart)))
+                                          : summary.song_id;
+        {
+            std::lock_guard lock(mutex_);
+            chart_song_ids_[logic_chart] = chart_key;
+        }
+        (void)pext->notify_object_published("chart", chart_key, "{}", 0, "");
+        if (pext->has_field_appliers("song", "chart_build") ||
+            pext->has_field_appliers("aff", "chart_build") ||
+            pext->has_field_appliers("aff_header", "chart_build")) {
+            FieldApplyChartState cs{};
+            pext->apply_chart_build(summary.song_id, -1, "{}", "{}", cs);
+            if (cs.mark_not_saved && isolator_) {
+                isolator_->latch_chart_not_saved("parser_ext_chart_build");
+            }
+            if (cs.enable_extended_arc_rules &&
+                sandbox_mode_.load(std::memory_order_acquire) == ARK_SANDBOX_OFFLINE) {
+                chart_view.set_sky_input_flip(1);
+                if (isolator_) isolator_->latch_chart_not_saved("parser_ext_extended_arc_rules");
+            }
+        }
+    }
 }
 
 void ChartCompilationService::forget_chart_locked(void* logic_chart) {
+    chart_song_ids_.erase(logic_chart);
     chart_flags_.erase(logic_chart);
     auto it = chart_owned_notes_.find(logic_chart);
     if (it != chart_owned_notes_.end()) {
@@ -658,11 +685,20 @@ void ChartCompilationService::on_chart_destroyed(void* logic_chart) {
     if (auto* notes = note_pipeline()) {
         notes->forget_chart(logic_chart);
     }
+    std::string chart_key;
     std::vector<LifetimeEntry> snap;
     {
         std::lock_guard lock(mutex_);
+        if (auto it = chart_song_ids_.find(logic_chart); it != chart_song_ids_.end()) {
+            chart_key = it->second;
+        }
         forget_chart_locked(logic_chart);
         snap = chart_destroy_hooks_;
+    }
+    if (!chart_key.empty()) {
+        if (auto* pext = parser_ext_.load(std::memory_order_acquire)) {
+            pext->invalidate_objects("chart", chart_key);
+        }
     }
     for (const auto& h : snap) {
         if (h.fn) h.fn(logic_chart, h.user_data);

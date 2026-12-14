@@ -174,9 +174,9 @@ DOMAIN_PLAN: List[Dict[str, Any]] = [
     },
     {
         "domain": "chart_pipeline",
-        "summary": "4-Stage Native Chart Compilation Pipeline, AFF AST & Unlocks",
+        "summary": "4-Stage Native Chart Compilation Pipeline, AFF AST, Unlocks & Parser Takeover",
         "c_header": "ark_chart_pipeline_api.h",
-        "lua_namespaces": ["chart_pipeline", "aff", "charts", "unlocks"],
+        "lua_namespaces": ["chart_pipeline", "aff", "charts", "unlocks", "parser", "object"],
         "stability": "stable",
     },
     {

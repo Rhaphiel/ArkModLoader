@@ -4,8 +4,8 @@
 > Runtime reflection is also available directly inside Lua via `ark.registry.api_metadata([namespace], [stability])`.
 > For Lua ↔ C-ABI parity coverage, see [`docs/SDK_PARITY_REPORT.md`](SDK_PARITY_REPORT.md); for Lua stability guarantees, see [`ADR-003`](adr/ADR-003-lua-api-stability-policy.md).
 
-- **C-ABI Version**: `v2.2` (frozen) — `30` versioned tables, `513` C functions
-- **Lua SDK**: `46` namespaces (including root `ark`), `767` functions (`682` stable / `85` experimental / `0` deprecated), `17` root constants
+- **C-ABI Version**: `v2.2` (frozen) — `30` versioned tables, `517` C functions
+- **Lua SDK**: `48` namespaces (including root `ark`), `818` functions (`733` stable / `85` experimental / `0` deprecated), `17` root constants
 
 ## C-ABI Tables (`sdk/c_api/`)
 
@@ -30,7 +30,7 @@
 | `ArkInputPipelineAPI` | [`ark_input_pipeline_api.h`](../sdk/c_api/ark_input_pipeline_api.h) | `ark:input_pipeline` | `1.3` | 20 |
 | `ArkUiTreeAPI` | [`ark_ui_tree_api.h`](../sdk/c_api/ark_ui_tree_api.h) | `ark:ui_tree` | `1.5` | 70 |
 | `ArkGraphicsMediaAPI` | [`ark_graphics_media_api.h`](../sdk/c_api/ark_graphics_media_api.h) | `ark:graphics_media` | `1.1` | 25 |
-| `ArkPlatformBridgeAPI` | [`ark_platform_bridge_api.h`](../sdk/c_api/ark_platform_bridge_api.h) | `ark:platform_bridge` | `1.4` | 25 |
+| `ArkPlatformBridgeAPI` | [`ark_platform_bridge_api.h`](../sdk/c_api/ark_platform_bridge_api.h) | `ark:platform_bridge` | `1.5` | 26 |
 | `ArkI18nThemeAPI` | [`ark_i18n_theme_api.h`](../sdk/c_api/ark_i18n_theme_api.h) | `ark:i18n_theme` | `1.0` | 11 |
 | `ArkRuntimeServicesAPI` | [`ark_runtime_services_api.h`](../sdk/c_api/ark_runtime_services_api.h) | `ark:runtime_services` | `1.8` | 60 |
 | `ArkLiveArtAPI` | [`ark_live_art_api.h`](../sdk/c_api/ark_live_art_api.h) | `ark:live_art` | `1.1` | 11 |
@@ -39,7 +39,7 @@
 | `ArkModesAPI` | [`ark_modes_api.h`](../sdk/c_api/ark_modes_api.h) | `ark:modes` | `1.0` | 16 |
 | `ArkReplayAPI` | [`ark_replay_api.h`](../sdk/c_api/ark_replay_api.h) | `ark:replay` | `1.0` | 18 |
 | `ArkNetAPI` | [`ark_net_api.h`](../sdk/c_api/ark_net_api.h) | `ark:net` | `1.0` | 12 |
-| `ArkDiagnosticsAPI` | [`ark_diagnostics_api.h`](../sdk/c_api/ark_diagnostics_api.h) | `ark:diagnostics` | `1.0` | 6 |
+| `ArkDiagnosticsAPI` | [`ark_diagnostics_api.h`](../sdk/c_api/ark_diagnostics_api.h) | `ark:diagnostics` | `1.1` | 9 |
 | `ArkUpdaterAPI` | [`ark_updater_api.h`](../sdk/c_api/ark_updater_api.h) | `ark:updater` | `1.0` | 7 |
 
 ## Domain Event Catalog (`sdk/idl/*.yaml`)
@@ -78,14 +78,14 @@
 | [`ark.aff`](#arkaff) | 2 | `0.1` | AFF chart parsing, mutation, and serialization |
 | [`ark.anomaly`](#arkanomaly) | 5 | `0.1` | SpecialSceneModifier policies and timeline events |
 | [`ark.audio`](#arkaudio) | 24 | `0.1` | FMOD BGM/SFX playback, rate control, and SFX resolvers |
-| [`ark.catalog`](#arkcatalog) | 34 | `0.1` | Song/pack catalog lookup and hot registration |
+| [`ark.catalog`](#arkcatalog) | 41 | `0.1` | Song/pack catalog lookup and hot registration |
 | [`ark.chart_pipeline`](#arkchart_pipeline) | 13 | `0.5` | 4-stage native chart compilation pipeline hooks |
 | [`ark.charts`](#arkcharts) | 1 | `0.1` | Custom chart registration and offline isolation |
-| [`ark.diagnostics`](#arkdiagnostics) | 6 | `1.2` | First-party launch diagnostics, crash log export & resumable HTTPS report uploader |
+| [`ark.diagnostics`](#arkdiagnostics) | 9 | `1.2` | First-party launch diagnostics, crash log export & resumable HTTPS report uploader |
 | [`ark.dispatch`](#arkdispatch) | 2 | `2.1` | Synchronous JSON request and response between Mods |
 | [`ark.events`](#arkevents) | 6 | `0.1` | Lifecycle, scene, note judgement, and per-frame event hooks |
 | [`ark.fx`](#arkfx) | 11 | `0.1` | Frame-driven tween and visual effect presets |
-| [`ark.game`](#arkgame) | 76 | `0.1` | Live GameScene state, telemetry, timeline seek/rewind, and 3D tracks |
+| [`ark.game`](#arkgame) | 77 | `0.1` | Live GameScene state, telemetry, timeline seek/rewind, and 3D tracks |
 | [`ark.gfx`](#arkgfx) | 21 | `0.5` | Dynamic GLSL shaders, screen FX, 3D quads, video, and presentation masks |
 | [`ark.history`](#arkhistory) | 8 | `0.2` | Offline play history, best scores, and clear lamps |
 | [`ark.hooks`](#arkhooks) | 10 | `0.2` | Observer, modifier, and exclusive replacement hook arbitration |
@@ -98,8 +98,10 @@
 | [`ark.modes`](#arkmodes) | 33 | `0.6` | Custom courses and composable gameplay modifiers |
 | [`ark.net`](#arknet) | 19 | `0.3` | Sandboxed HTTP client, streaming downloads, community server routing, and official/community server detection |
 | [`ark.notes`](#arknotes) | 5 | `0.4` | Composable custom AFF keywords, note types, and render transforms |
+| [`ark.object`](#arkobject) | 8 | `1.3` | Controlled managed/native object handle lifecycle (create, get/set field, construct, validate, atomic publish, release, inspect) |
+| [`ark.parser`](#arkparser) | 24 | `1.3` | Universal parser takeover (observe/transform/extend/replace), Unified IR, extension fields, validators & diagnostics |
 | [`ark.partners`](#arkpartners) | 19 | `0.6` | Custom partners, stat overrides, and polymorphic CharacterAbility hooks |
-| [`ark.platform`](#arkplatform) | 24 | `0.5` | Capability-gated native dialogs, SAF file pickers, ZIP, and asset store |
+| [`ark.platform`](#arkplatform) | 28 | `0.5` | Capability-gated native dialogs, SAF file pickers, ZIP, and asset store |
 | [`ark.play`](#arkplay) | 6 | `0.1` | Programmatic play launch, intro cutscene hooks, and result listeners |
 | [`ark.profile`](#arkprofile) | 4 | `0.2` | Offline player profile display state |
 | [`ark.reflect`](#arkreflect) | 5 | `2.2` | Whitelist-driven controlled engine reflection (ark.reflect). Read-only inspection requires engine_reflect; field writes, mutating calls, and virtual method hooks strictly require ARK_SANDBOX_OFFLINE + NOT SAVED + OnlineSyncIsolator isolation. |
@@ -111,13 +113,13 @@
 | [`ark.song_select`](#arksong_select) | 23 | `0.1` | SongSelect view model, sorting, filtering, and presentation takeover |
 | [`ark.storage`](#arkstorage) | 15 | `0.1` | Per-mod sandboxed persistent key-value storage |
 | [`ark.story`](#arkstory) | 44 | `0.3` | Custom story routes, VN playback, and native VN asset hooks |
-| [`ark.theme`](#arktheme) | 9 | `0.6` | Multi-mod UI theme tokens and asset overrides |
+| [`ark.theme`](#arktheme) | 10 | `0.6` | Multi-mod UI theme tokens and asset overrides |
 | [`ark.ui`](#arkui) | 88 | `0.1` | Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing |
 | [`ark.ui.csb`](#arkuicsb) | 4 | `0.6` | CSB load interception and declarative node patching |
 | [`ark.ui.tree`](#arkuitree) | 26 | `0.6` | Universal Cocos2d-x scene graph inspection and widget surgery |
-| [`ark.unlocks`](#arkunlocks) | 5 | `0.1` | Custom song unlock rules (never bypasses official DRM) |
+| [`ark.unlocks`](#arkunlocks) | 6 | `0.1` | Custom song unlock rules (never bypasses official DRM) |
 | [`ark.updater`](#arkupdater) | 7 | `1.2` | First-party Ed25519-verified community updater (L1 hot-updates + L2 Android APK / iOS IPA repacking) |
-| [`ark.vfs`](#arkvfs) | 13 | `0.1` | Virtual file system asset mounting and resolution |
+| [`ark.vfs`](#arkvfs) | 15 | `0.1` | Virtual file system asset mounting and resolution |
 | [`ark.wasm`](#arkwasm) | 1 | `2.5` | Call a metered export in this Mod's WebAssembly instance with an optional binary payload |
 | [`ark.world`](#arkworld) | 18 | `0.3` | Offline custom World Mode chapters, maps, step formulas, and rewards |
 
@@ -160,8 +162,8 @@ AFF chart parsing, mutation, and serialization *(since `0.1`)*
 
 | Function | Stability | Tier | Capability | Thread | Since | C-ABI Equiv | Notes |
 |---|---|---|---|---|---|---|---|
-| `ark.aff.parse` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
-| `ark.aff.serialize` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
+| `ark.aff.parse` | `stable` | `standard` | - | `main_gl` | `0.1` | - | `(text: string) -> table` — Parse AFF with warnings, source_line and inclusive one-based byte ranges source_start..source_end for headers, group declarations and events, raw arc arctype and editable headers. Keep source_headers and source_arctype intact for round trips. |
+| `ark.aff.serialize` | `stable` | `standard` | - | `main_gl` | `0.1` | - | `(doc: table) -> string` — Serialize normalized AFF. Edited arctype takes precedence over is_skyline. Editing headers updates the last occurrence, removing a key removes all its occurrences. |
 
 ## `ark.anomaly`
 
@@ -202,7 +204,7 @@ FMOD BGM/SFX playback, rate control, and SFX resolvers *(since `0.1`)*
 | `ark.audio.has_sfx_hook` | `stable` | `standard` | `ARK_CAP_AUDIO_CONTROL` | `main_gl` | `0.1` | - |  |
 | `ark.audio.set_pitch_preserve` | `stable` | `standard` | `ARK_CAP_AUDIO_CONTROL` | `main_gl` | `1.1` | - | `(enabled: boolean) -> boolean` — Enable or disable FMOD PitchShift DSP pitch preservation (auto-cascades dual DSP below 0.5x and above 2.0x up to 2.50x) |
 | `ark.audio.is_pitch_preserve` | `stable` | `standard` | `ARK_CAP_AUDIO_CONTROL` | `main_gl` | `1.1` | - | `() -> boolean` — Return whether pitch preservation is currently enabled |
-| `ark.audio.get_rate_status` | `stable` | `standard` | `ARK_CAP_AUDIO_CONTROL` | `main_gl` | `2.3` | - | `() -> table` — Return active playback rate, PitchShift DSP stage count, and rollback diagnostic code if dual-stage 2.01x-2.50x DSP failed |
+| `ark.audio.get_rate_status` | `stable` | `standard` | `ARK_CAP_AUDIO_CONTROL` | `main_gl` | `2.3` | - | `() -> table` — Return requested and applied timeline rates, source_override, source_rate (source ms per media ms), PitchShift stages and fallback diagnostics |
 | `ark.audio.extract_waveform` | `stable` | `standard` | `ARK_CAP_AUDIO_CONTROL` | `main_gl` | `1.1` | - | `(source: table, opts?: table, callback: fun(res: table)) -> integer?, string?` — Asynchronously extract normalized peak/RMS audio waveform envelope on a background worker with LRU caching |
 | `ark.audio.set_bgm_source_override` | `experimental` | `offline` | `ARK_CAP_AUDIO_CONTROL` | `main_gl` | `1.1` | `ArkRuntimeServicesAPI.audio_set_bgm_source_override` | `(song_id: string, difficulty: integer, rate: number, host_audio_path?: string) -> boolean` — Register or clear a pre-rendered local BGM asset on the original source timeline for a song, difficulty, and playback rate |
 
@@ -220,6 +222,7 @@ Song/pack catalog lookup and hot registration *(since `0.1`)*
 | `ark.catalog.get_chart_path` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
 | `ark.catalog.get_jacket_path` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
 | `ark.catalog.get_audio_path` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
+| `ark.catalog.read_record_json` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(kind: string, id: string) -> string?` — Read a complete normalized song or pack JSON object, including extension fields. Live registrations take precedence over the indexed catalog. |
 | `ark.catalog.read_aff` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
 | `ark.catalog.resolve_bg_path` | `stable` | `standard` | - | `main_gl` | `2.2` | - | `(song_id: string, difficulty?: integer, opts?: table) -> string?` — Resolve final canonical background VFS path honoring difficulty bg, bg_daynight, bg_inverse, and song bg |
 | `ark.catalog.define_custom_category` | `stable` | `standard` | - | `main_gl` | `2.2` | - | `(category_id: string, spec: table) -> boolean, string?` — Define or update a custom category metadata record for custom packs |
@@ -234,6 +237,12 @@ Song/pack catalog lookup and hot registration *(since `0.1`)*
 | `ark.catalog.move_custom_song` | `stable` | `standard` | - | `main_gl` | `2.2` | `ArkLiveCatalogAPI.move_custom_song` | `(song_id: string, target_pack_id: string) -> boolean, string?` — Move a mod-owned custom song between custom packs (refuses official songs and packs) |
 | `ark.catalog.set_pack_cover` | `stable` | `standard` | - | `main_gl` | `2.2` | `ArkLiveCatalogAPI.set_pack_cover` | `(pack_id: string, host_image_path: string) -> boolean, string?` — Attach or replace a custom pack's cover image via scoped VFS routing |
 | `ark.catalog.hot_register_song` | `stable` | `standard` | - | `main_gl` | `0.1` | `ArkLiveCatalogAPI.hot_register_song` |  |
+| `ark.catalog.hot_update_song` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(song_id: string, patch: table) -> boolean, string?` — Atomically update a hot-registered custom song's JSON metadata, pack assignment, or mounted assets in place, preserving prior state on failure. |
+| `ark.catalog.get_revision` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `() -> integer` — Return the current monotonic catalog revision for optimistic concurrency checks. |
+| `ark.catalog.invalidate` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(opts?: table) -> table` — Invalidate catalog metadata, cover texture caches, mounted assets, and song-select pointer/list caches by dependency scope. |
+| `ark.catalog.validate_changes` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(request: table) -> table` — Dry-run validate a batch of catalog insert/update/patch/remove operations, reporting duplicate IDs, difficulty errors, pack_parent cycles, dangling refs, media checks, and JSON pointer paths without mutating state. |
+| `ark.catalog.apply_changes` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(request: table) -> table` — Atomically validate and commit multi-record custom song/pack changes with optimistic revision conflict detection, automatic rollback on failure, and undo journal recording. |
+| `ark.catalog.undo_changes` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(opts?: integer\|table) -> table` — Undo the caller's most recent committed catalog transaction (or a specific committed revision), restoring prior records and VFS mounts atomically. |
 | `ark.catalog.hot_register_songs` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
 | `ark.catalog.hot_unregister_song` | `stable` | `standard` | - | `main_gl` | `0.1` | `ArkLiveCatalogAPI.hot_unregister_song` |  |
 | `ark.catalog.hot_unregister_songs` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
@@ -254,7 +263,7 @@ Song/pack catalog lookup and hot registration *(since `0.1`)*
 | Function | Stability | Tier | Capability | Thread | Since | C-ABI Equiv | Notes |
 |---|---|---|---|---|---|---|---|
 | `ark.chart_pipeline.is_ready` | `stable` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | `ArkChartPipelineAPI.is_ready` |  |
-| `ark.chart_pipeline.status` | `stable` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | - |  |
+| `ark.chart_pipeline.status` | `stable` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | - | `() -> table` — Inspect installed stages, aff_parse_hooked, ast_parse_hooked, arc_mesh_hooked, arc_material_hooked and scene_control/camera_control/authored_arctap gate availability independently of requested rules. |
 | `ark.chart_pipeline.set_extended_ast_mode` | `experimental` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | `ArkChartPipelineAPI.set_extended_ast_mode` |  |
 | `ark.chart_pipeline.set_authored_arctap_spans` | `experimental` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | - |  |
 | `ark.chart_pipeline.set_extended_chart_rules` | `stable` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | - |  |
@@ -262,7 +271,7 @@ Song/pack catalog lookup and hot registration *(since `0.1`)*
 | `ark.chart_pipeline.register_directive` | `experimental` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | `ArkChartPipelineAPI.register_directive` |  |
 | `ark.chart_pipeline.on_timinggroup_attrs` | `experimental` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | - |  |
 | `ark.chart_pipeline.on_chart_build` | `experimental` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | - |  |
-| `ark.chart_pipeline.on_aff_preprocess` | `experimental` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | - |  |
+| `ark.chart_pipeline.on_aff_preprocess` | `experimental` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | - | `(fn: function, priority?: integer) -> integer` — Register fn(text, context) returning replacement text or nil. Context has origin and pass_id. song_id, difficulty, scene_generation, revision and parse_mode are present only when known. |
 | `ark.chart_pipeline.sky_ranges` | `experimental` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | - |  |
 | `ark.chart_pipeline.parse_timinggroup_attrs` | `experimental` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | - |  |
 | `ark.chart_pipeline.unregister` | `experimental` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.5` | - |  |
@@ -283,10 +292,13 @@ First-party launch diagnostics, crash log export & resumable HTTPS report upload
 |---|---|---|---|---|---|---|---|
 | `ark.diagnostics.status` | `stable` | `standard` | - | `any` | `1.2` | `ArkDiagnosticsAPI.get_status` | `ark.diagnostics.status() -> table` — Returns current diagnostics session, crash detection, pending queue count, and upload state. |
 | `ark.diagnostics.record` | `stable` | `standard` | - | `any` | `1.2` | `ArkDiagnosticsAPI.record_section` | `ark.diagnostics.record(section: string, text: string) -> boolean, string?` — Appends or writes a diagnostic section log into the active launch session. |
-| `ark.diagnostics.export_logs` | `stable` | `standard` | `ARK_CAP_PLATFORM_UI` | `any` | `1.2` | `ArkDiagnosticsAPI.export_logs` | `ark.diagnostics.export_logs() -> boolean, string, string` — Exports previous and current launch logs atomically and copies/notifies the exported file. |
+| `ark.diagnostics.export_logs` | `stable` | `standard` | `ARK_CAP_PLATFORM_UI` | `any` | `1.2` | `ArkDiagnosticsAPI.export_logs_to_dir` | `ark.diagnostics.export_logs(dest_dir?: string) -> boolean, string, string` — Exports previous and current launch logs atomically to dest_dir (or configured/default directory) and copies/notifies the exported file. |
 | `ark.diagnostics.configure` | `stable` | `standard` | `ARK_CAP_NET_ROUTE` | `any` | `1.2` | `ArkDiagnosticsAPI.configure_uploader` | `ark.diagnostics.configure(server_url: string, upload_token?: string, auto_upload?: boolean) -> boolean, string?` — Configures HTTPS crash report receiver URL, Bearer upload token, and auto-upload flag. |
 | `ark.diagnostics.upload_now` | `stable` | `standard` | `ARK_CAP_NET_ROUTE` | `any` | `1.2` | `ArkDiagnosticsAPI.trigger_upload_now` | `ark.diagnostics.upload_now() -> boolean, string?` — Triggers an immediate upload attempt for pending crash reports. |
 | `ark.diagnostics.queue_report` | `stable` | `standard` | - | `any` | `1.2` | `ArkDiagnosticsAPI.queue_crash_report` | `ark.diagnostics.queue_report(reason?: string) -> string\|nil, string?` — Snapshots current and previous launch sessions into the pending crash report queue. |
+| `ark.diagnostics.set_export_dir` | `stable` | `standard` | `ARK_CAP_PLATFORM_UI` | `any` | `1.3` | `ArkDiagnosticsAPI.set_export_dir` | `ark.diagnostics.set_export_dir(dest_dir: string) -> boolean, string?` — Configures a persistent custom directory for diagnostic log exports (empty string resets to OS directory picker/default). |
+| `ark.diagnostics.get_export_dir` | `stable` | `standard` | - | `any` | `1.3` | `ArkDiagnosticsAPI.get_export_dir` | `ark.diagnostics.get_export_dir() -> string` — Returns the configured custom diagnostic log export directory (empty string if using OS directory picker/default). |
+| `ark.diagnostics.export_logs_to_picked_dir` | `stable` | `standard` | `ARK_CAP_PLATFORM_UI` | `any` | `1.3` | - | `ark.diagnostics.export_logs_to_picked_dir() -> boolean, string` — Snapshots logs and opens the OS directory picker (Android SAF / iOS Files) so the user can choose an accessible export folder. |
 
 ## `ark.dispatch`
 
@@ -398,11 +410,12 @@ Live GameScene state, telemetry, timeline seek/rewind, and 3D tracks *(since `0.
 | `ark.game.restart_at` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `0.1` | - |  |
 | `ark.game.is_relaunching` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `0.1` | - |  |
 | `ark.game.prepare_segment` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `1.1` | `ArkGameplayAPI.prepare_segment` | `(start_ms: integer, opts?: table) -> boolean` — Prepare a practice segment with real-time wall-clock lead-in, 6K enwiden freeze, in-place pre-A suppression, and optional strict_end_ms B cutoff |
-| `ark.game.set_timing_policy` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `1.1` | `ArkGameplayAPI.set_timing_policy` | `(opts: table) -> boolean` — Configure playback-rate device-offset scaling and 32ms-throttled smooth audio drift synchronization |
+| `ark.game.set_timing_policy` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `1.1` | `ArkGameplayAPI.set_timing_policy` | `(opts: table) -> boolean` — Patch clock policy: sample_interval_ms (-1 auto, 0 every tick), deadband_ms, max_step_ms, hard_sync_ms, reject_drift_ms (0 disabled), sample_at_unity (read-only at 1x), scale_device_offset and smooth_audio_sync. |
 | `ark.game.set_no_fail` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `2.2` | `ArkGameplayAPI.set_no_fail` | `(enabled: boolean) -> boolean` — Override the active offline game's native No-Fail flag or restore its original value |
 | `ark.game.is_no_fail` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `2.2` | `ArkGameplayAPI.is_no_fail` | `() -> boolean` — Read the active offline game's native No-Fail flag |
 | `ark.game.quit_to_song_select` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `2.2` | `ArkGameplayAPI.quit_to_song_select` | `() -> boolean` — Exit an active offline game through the native quit route and latch NOT SAVED |
 | `ark.game.set_judgement_suppressed` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `2.2` | `ArkGameplayAPI.set_judgement_suppressed` | `(enabled: boolean, opts?: table) -> boolean` — Independently suppress judgement settlement, visual feedback, and hit sounds in an offline session |
+| `ark.game.get_clock_sample` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `1.3` | - | `() -> table?` — Read the last cached audio clock observation without polling. Reports sequence, monotonic_ms, chart_ms, audio_ms, audio_origin_ms, drift_ms, correction_ms and rejected. Nil until sampled or after reset. |
 | `ark.game.get_timing_policy` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `1.1` | - | `() -> table` — Query the active GameplayTimingService offset scaling and smooth audio sync policy |
 | `ark.game.set_note_hide_after_ms` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `2.3` | - | `(cutoff_ms?: integer) -> boolean` — Set or clear optional strict B upper-bound cutoff so notes and judgements strictly after B are suppressed |
 | `ark.game.get_note_hide_after_ms` | `stable` | `offline` | `ARK_CAP_TIMELINE_CONTROL` | `main_gl` | `2.3` | - | `() -> integer` — Return the active strict B upper-bound cutoff timestamp in milliseconds (INT32_MAX when disabled) |
@@ -688,6 +701,52 @@ Composable custom AFF keywords, note types, and render transforms *(since `0.4`)
 | `ark.notes.remove_render_transform` | `stable` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.4` | - |  |
 | `ark.notes.is_live` | `stable` | `offline` | `ARK_CAP_CUSTOM_CHART` | `main_gl` | `0.4` | - |  |
 
+## `ark.object`
+
+Controlled managed/native object handle lifecycle (create, get/set field, construct, validate, atomic publish, release, inspect) *(since `1.3`)*
+
+| Function | Stability | Tier | Capability | Thread | Since | C-ABI Equiv | Notes |
+|---|---|---|---|---|---|---|---|
+| `ark.object.create` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(kind: string, opts?: table) -> integer?, string?` — Create a managed draft object handle (song, pack, aff, or unlock_rule) from fields or Unified IR without raw pointers. |
+| `ark.object.get_field` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(handle: integer, path: string\|string[]) -> any?, string?` — Read a field or nested path from a valid managed object handle, honoring registered field defaults. |
+| `ark.object.set_field` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(handle: integer, path: string\|string[], value: any) -> boolean, string?` — Write a validated field value on a caller-owned draft/constructed object handle (published handles are read-only). |
+| `ark.object.construct` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(handle: integer) -> boolean, string?` — Build and normalize Unified IR and explicit refs directly from the object's fields without re-parsing native text. |
+| `ark.object.validate` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(handle: integer) -> table` — Validate a managed object handle against schema rules, registered validators, and target backend checks. |
+| `ark.object.publish` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(handle: integer, opts?: table) -> table` — Atomically publish a constructed object into runtime services with rollback on failure and invalidation of prior handles. |
+| `ark.object.release` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(handle: integer) -> boolean` — Release an unpublished draft/constructed object handle owned by the caller. |
+| `ark.object.inspect` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(handle: integer) -> table` — Inspect handle validity, lifecycle state (draft/constructed/published/invalidated/released), generation, revision, fields, and IR. |
+
+## `ark.parser`
+
+Universal parser takeover (observe/transform/extend/replace), Unified IR, extension fields, validators & diagnostics *(since `1.3`)*
+
+| Function | Stability | Tier | Capability | Thread | Since | C-ABI Equiv | Notes |
+|---|---|---|---|---|---|---|---|
+| `ark.parser.list` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target?: string) -> table` — List supported parser targets, active handlers, decoders, grammars, fields, and registered types. |
+| `ark.parser.describe` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target: string) -> table?, string?` — Return the 7-layer capability matrix, supported input formats, replaceability, and honest limitations for a target. |
+| `ark.parser.register` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target_or_spec: string\|table, mode_or_cb?: string\|function, cb?: function, opts?: table\|integer) -> integer?, string?` — Register a parser handler in observe, transform, extend, or replace mode. |
+| `ark.parser.replace` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target_or_spec: string\|table, cb?: function, opts?: table\|integer) -> integer?, string?` — Explicitly register a replace-mode parser for a target; refuses unsupported targets instead of silently downgrading. |
+| `ark.parser.call_original` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(pass_id_or_ctx: integer\|table, override_input?: string) -> table` — Explicitly invoke the built-in/native parser inside an active pass (recursion-guarded). |
+| `ark.parser.call_next` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(pass_id_or_ctx: integer\|table, override_input?: string) -> table` — Delegate to the next lower-priority handler in the active chain (duplicate-call guarded; never falls back to native silently in replace mode). |
+| `ark.parser.restore` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(handle_or_target: integer\|string) -> boolean, integer?` — Restore one parser handler by handle or all caller-owned handlers for a target. |
+| `ark.parser.unregister` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(handle: integer) -> boolean` — Unregister any caller-owned parser hook, decoder, grammar, validator, or consumer by handle. |
+| `ark.parser.parse` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target: string, input: string, opts?: table) -> table` — Run the full parser pipeline (decoders, before_parse, mode dispatch, field migration, after_parse, validators, observe) returning Unified IR and diagnostics. |
+| `ark.parser.validate` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target: string, ir: table\|string, opts?: table) -> table` — Run registered validators against a Unified IR table or JSON string. |
+| `ark.parser.register_decoder` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(format_or_spec: string\|table, cb?: function, opts?: table\|string) -> integer?, string?` — Register a pre-lex format decoder that converts alternative source formats into normalized text or Unified IR. |
+| `ark.parser.on_tokenize` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target: string, cb: function, priority?: integer) -> integer` — Register a tokenization hook executed during extend-mode parsing. |
+| `ark.parser.on_statement` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target: string, cb: function, priority?: integer) -> integer` — Register a statement-level hook for custom AFF statements in extend mode. |
+| `ark.parser.on_unknown` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target: string, cb: function, priority?: integer) -> integer` — Register an explicit disposition hook (keep/transform/reject/delegate) for unknown fields or statements. |
+| `ark.parser.on_error` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target: string, cb: function, priority?: integer) -> integer` — Subscribe to structured parser diagnostics (stage, line, path, message) without silent swallowing. |
+| `ark.parser.register_grammar` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(spec: table) -> integer?, string?` — Register custom syntax keywords with explicit conflict policy (reject, override, or priority). |
+| `ark.parser.on_before_parse` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target: string, cb: function, priority?: integer) -> integer` — Register a pre-parse source transform hook with safe fallback on callback error. |
+| `ark.parser.on_after_parse` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target: string, cb: function, priority?: integer) -> integer` — Register a post-parse Unified IR transform hook with automatic re-validation and rollback on invalid mutations. |
+| `ark.parser.register_field` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target_or_spec: string\|table, key?: string, spec?: table) -> boolean, string?` — Register an extension field schema with default value, constraints, rename_from migration, and optional migrate callback. |
+| `ark.parser.register_type` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target_or_spec: string\|table, name?: string, spec?: table) -> boolean, string?` — Register a semantic extension type declaring required host capabilities and consumer stage. |
+| `ark.parser.register_validator` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target: string, cb: function, priority?: integer) -> integer` — Register a composable IR validator returning structured diagnostics. |
+| `ark.parser.on_object_created` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target: string, cb: function, priority?: integer) -> integer` — Subscribe to managed object publish/creation events with generation-tracked handles. |
+| `ark.parser.on_field_apply` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(target_or_spec: string\|table, key?: string, stage?: string, cb?: function, priority?: integer) -> integer` — Attach a real runtime consumer callback (song_select_display, before_launch, song_cell_update, chart_build) for an extension field. |
+| `ark.parser.get_diagnostics` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `() -> table` — Return parser diagnostics: native_parse_calls, replace_bypass_calls, 7-layer targets, conflicts, unconsumed_fields, unmet_types, and recent failures. |
+
 ## `ark.partners`
 
 Custom partners, stat overrides, and polymorphic CharacterAbility hooks *(since `0.6`)*
@@ -721,7 +780,7 @@ Capability-gated native dialogs, SAF file pickers, ZIP, and asset store *(since 
 | Function | Stability | Tier | Capability | Thread | Since | C-ABI Equiv | Notes |
 |---|---|---|---|---|---|---|---|
 | `ark.platform.import_entries` | `stable` | `privileged` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `0.6` | - |  |
-| `ark.platform.read_import_text` | `stable` | `privileged` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `0.6` | - |  |
+| `ark.platform.read_import_text` | `stable` | `privileged` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `0.6` | - | `(directory: string, relative: string) -> string?, string?` — Read authorized text. UTF-16 LE/BE with BOM is converted to UTF-8. NUL is rejected. Input and output limit: 2 MiB, or 16 MiB for .aff. |
 | `ark.platform.validate_import_media` | `stable` | `privileged` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `0.6` | - |  |
 | `ark.platform.ensure_import_dropzone` | `stable` | `privileged` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `0.6` | - |  |
 | `ark.platform.release_import_stage` | `stable` | `privileged` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `0.6` | - |  |
@@ -744,6 +803,10 @@ Capability-gated native dialogs, SAF file pickers, ZIP, and asset store *(since 
 | `ark.platform.process_image` | `stable` | `privileged` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `2.2` | `ArkPlatformBridgeAPI.process_image` | `(src_path: string, dst_path: string, opts: table, callback?: function) -> integer?, string?` — Asynchronously decode, resize/crop, and encode a cover or background image inside mod-confined directories |
 | `ark.platform.render_placeholder_cover` | `stable` | `privileged` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `2.2` | `ArkPlatformBridgeAPI.render_placeholder_cover` | `(dst_path: string, spec: table, callback?: function) -> integer?, string?` — Asynchronously render a placeholder pack/song cover PNG with gradient, accent frame, and localized title |
 | `ark.platform.get_safe_area_insets` | `stable` | `standard` | - | `main_gl` | `1.5` | `ArkPlatformBridgeAPI.get_safe_area_insets` | `() -> table` — Query display cutout / notch / Dynamic Island safe area insets (top, bottom, left, right) mapped to Cocos2d-x design coordinates |
+| `ark.platform.export_file_to_directory` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `1.3` | `ArkPlatformBridgeAPI.export_file_to_directory` | `(src_path: string, suggested_name?: string, mime_type?: string, callback: function) -> integer?, string?` — Open the OS directory picker (Android SAF / iOS Files) and export a local file into the user-selected directory |
+| `ark.platform.watch_store` | `stable` | `standard` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `1.3` | - | `(opts_or_cb: table\|function, callback?: function) -> integer?, string?` — Observe coalesced external file additions, modifications, and removals within the caller mod's authorized store, staging, or data scope; automatically unregisters on mod unload and deduplicates on hot reload |
+| `ark.platform.unwatch_store` | `stable` | `standard` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `1.3` | - | `(watch_id: integer) -> boolean` — Cancel an active store watch registered by the caller mod |
+| `ark.platform.poll_store_watches` | `stable` | `standard` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `1.3` | - | `(watch_id?: integer) -> integer` — Force an immediate coalesced scan of active store watches owned by the caller mod and return how many watches detected changes |
 
 ## `ark.play`
 
@@ -1018,6 +1081,7 @@ Multi-mod UI theme tokens and asset overrides *(since `0.6`)*
 | `ark.theme.list` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `0.6` | - |  |
 | `ark.theme.bind_song` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `0.6` | - |  |
 | `ark.theme.unbind_song` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `0.6` | - |  |
+| `ark.theme.restore` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `1.3` | - | `(opts?: table\|string) -> table?, string?` — Restore base/scoped theme mounts and rewrite rules, purge VFS and TextureCache, clear optional caller VFS scopes, and report synchronized 4K/6K extra lane and judgement line asset states |
 
 ## `ark.ui`
 
@@ -1164,10 +1228,11 @@ Custom song unlock rules (never bypasses official DRM) *(since `0.1`)*
 
 | Function | Stability | Tier | Capability | Thread | Since | C-ABI Equiv | Notes |
 |---|---|---|---|---|---|---|---|
-| `ark.unlocks.register_rule` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
-| `ark.unlocks.evaluate` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
-| `ark.unlocks.set_unlocked` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
-| `ark.unlocks.record_progress` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
+| `ark.unlocks.register_rule` | `stable` | `standard` | - | `main_gl` | `0.1` | - | `(rule: table) -> boolean, string?` — Register a custom content rule. Optional rating_class gates one difficulty, target_rating_class filters progress. Both default to -1 (any). |
+| `ark.unlocks.evaluate` | `stable` | `standard` | - | `main_gl` | `0.1` | - | `(song_id: string, difficulty?: integer) -> boolean, string?` — Evaluate song-wide rules and rules for the specified difficulty. Omitting difficulty checks only song-wide rules. |
+| `ark.unlocks.remove_rule` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(id: string) -> boolean` — Unregister one rule owned by this mod. Retain its saved unlock flag for later registration. |
+| `ark.unlocks.set_unlocked` | `stable` | `standard` | - | `main_gl` | `0.1` | - | `(id: string, unlocked: boolean) -> boolean` — Update a registered custom rule owned by the caller. |
+| `ark.unlocks.record_progress` | `stable` | `standard` | - | `main_gl` | `0.1` | - | `(song_id: string, score: integer, cleared: boolean, difficulty?: integer) -> boolean` — Apply progress to the caller's rules. A difficulty-specific condition requires a matching difficulty. |
 | `ark.unlocks.list_rules` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
 
 ## `ark.updater`
@@ -1197,12 +1262,14 @@ Virtual file system asset mounting and resolution *(since `0.1`)*
 | `ark.vfs.unmount_scoped` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `1.2` | `ArkHostVfsAPI.unmount_scoped` | `(scope: string) -> boolean` — Unmount all file and directory mounts owned by the given sub-scope |
 | `ark.vfs.unmount_dir` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `1.2` | `ArkHostVfsAPI.unmount_directory` | `(virtual_prefix: string) -> boolean` — Unmount a single directory mount registered by this mod at virtual_prefix |
 | `ark.vfs.resolve_host_path` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `0.1` | - |  |
-| `ark.vfs.read_song_text` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `0.6` | - |  |
+| `ark.vfs.read_song_text` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `0.6` | - | `(song_id: string, filename: string) -> string?, string?` — Read authorized text. UTF-16 LE/BE with BOM is converted to UTF-8. NUL is rejected. Input and output limit: 2 MiB. |
 | `ark.vfs.find_song_asset` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `0.6` | - |  |
 | `ark.vfs.add_rewrite_rule` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `2.2` | `ArkHostVfsAPI.add_rewrite_rule` | `(scope: string, pattern: string, target: string, opts?: table) -> integer?, string?` — Register a scoped glob/prefix/exact VFS rewrite rule (rejects protected catalog/database paths) |
 | `ark.vfs.remove_rewrite_rule` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `2.2` | `ArkHostVfsAPI.remove_rewrite_rule` | `(rule_id: integer) -> boolean` — Remove a previously registered VFS rewrite rule owned by this mod and purge path caches |
 | `ark.vfs.clear_rewrite_scope` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `2.2` | `ArkHostVfsAPI.clear_rewrite_scope` | `(scope?: string) -> integer` — Remove all VFS rewrite rules under a named scope (or all scopes owned by this mod when omitted) |
 | `ark.vfs.list_assets` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `2.2` | `ArkHostVfsAPI.list_assets` | `(virtual_prefix: string, opts?: table) -> string[]` — List available canonical virtual asset paths under virtual_prefix from APK and mounted VFS layers |
+| `ark.vfs.describe_asset` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `1.3` | - | `(virtual_path: string) -> table?, string?` — Query canonical provenance, source layer, file metadata, and authorized host path for a virtual asset path |
+| `ark.vfs.invalidate_scope` | `stable` | `standard` | `ARK_CAP_VFS_OVERLAY` | `main_gl` | `1.3` | - | `(scope?: string, opts?: table) -> table?, string?` — Invalidate VFS resolution caches, optional scoped mounts/rewrites, FileUtils path cache, and Cocos2d-x TextureCache for the caller mod |
 
 ## `ark.wasm`
 

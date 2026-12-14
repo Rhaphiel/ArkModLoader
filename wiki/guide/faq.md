@@ -3,7 +3,7 @@
 ## 安装与启动
 
 ### Q1：游戏启动后看不到 Mod 管理器入口，如何排查？
-1. 通过 `adb logcat -s "ArkModLoader/Bootstrap:I" "ArkModLoader/LuaHost:I"` 确认加载器是否已启动，正常日志中会包含 `version=3.0.0-beta` 与 `dir=<数据目录>`。
+1. 通过 `adb logcat -s "ArkModLoader/Bootstrap:I" "ArkModLoader/LuaHost:I"` 确认加载器是否已启动，正常日志中会包含 `version=3.1.0-beta` 与 `dir=<数据目录>`。
 2. 检查 APK 是否已集成 DEX Bootstrap（`ArkLoaderInitProvider`）：
    ```powershell
    python tools/patcher/ark_patcher.py inspect <your.apk>
@@ -56,3 +56,7 @@
 - **恢复中途进程退出**：请勿手动删除 `<base_files_dir>/.ark_restore/` 目录；使用当前版本冷启动会自动按 `.ark_restore/pending/plan.json` 完成回滚并归还原文件。
 - **未来备份或配置版本**：遇到高版本备份（`schema_version > 2`）或高版本配置文档时，加载器会保留现有文件并拒绝覆盖；如需退回旧版，请在当前版本使用默认 `v1` 格式重新导出备份（详见仓库 `docs/BACKUP_FORMAT.md` 与 `docs/MIGRATION_3_0.md`）。
 - **原生扩展 ABI 不兼容**：原生扩展必须在进入 `ark_mod_init()` 前导出 `ark_mod_min_api_version()` 并匹配宿主 C-ABI（当前 `v2.2`）；不兼容的二进制会在初始化前被安全拒绝并给出所需与实际版本。
+
+### Q11：Android 11+ / 15 系统禁止文件管理器访问 `Android/data` 目录，怎么导出崩溃日志？
+- **诊断拓展（`ark.diagnostics`）**：进入 Mod 管理器 → `ark.diagnostics` → 配置，点击 **「获取日志」** 或 **「自选目录导出」**，系统会通过 Android SAF 目录选择器（或 iOS「文件」导出面板）让你直接选择 `Download/` 等任意外部可访问目录；也可在「自定义导出目录」填入固定外部路径持久保存。
+- **启动崩溃安全恢复面板**：启动前连击逃生门或在崩溃后呼出「ArkModLoader 安全恢复面板」，选择「导出崩溃与启动日志」同样默认弹出系统目录选择器（并保留手动输入目录与系统分享回退），无需任何额外存储权限或 `AndroidManifest.xml` 修改。

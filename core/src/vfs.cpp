@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <mutex>
 #include <set>
@@ -1105,6 +1106,232 @@ size_t VirtualFileSystem::mount_count() const {
 size_t VirtualFileSystem::rewrite_rule_count() const {
     std::shared_lock lock(table_mutex_);
     return rewrite_rules_.size();
+}
+
+bool VirtualFileSystem::owner_matches_scope_public(std::string_view entry_owner,
+                                                   std::string_view target_owner) noexcept {
+    return owner_matches_scope(entry_owner, target_owner);
+}
+
+size_t VirtualFileSystem::invalidate_scope(std::string_view mod_id,
+                                           std::string_view scope,
+                                           bool unmount,
+                                           bool clear_rewrites) {
+    size_t removed = 0;
+    if (!mod_id.empty()) {
+        std::string owner(mod_id);
+        if (!scope.empty()) {
+            if (!is_valid_scope(scope)) return 0;
+            owner += ":";
+            owner += scope;
+        }
+        if (unmount) {
+            const size_t before_m = mount_count();
+            const size_t before_r = rewrite_rule_count();
+            unmount_mod(owner);
+            const size_t after_m = mount_count();
+            const size_t after_r = rewrite_rule_count();
+            if (before_m > after_m) removed += (before_m - after_m);
+            if (before_r > after_r) removed += (before_r - after_r);
+        } else if (clear_rewrites) {
+            removed += clear_rewrite_scope(owner);
+        }
+    }
+    mount_generation_.fetch_add(1, std::memory_order_release);
+    clear_caches();
+    notify_mutated();
+    return removed;
+}
+
+VfsAssetDescription VirtualFileSystem::describe_asset(std::string_view raw_game_path,
+                                                      bool allow_rewrite_rules) const {
+    VfsAssetDescription desc{};
+    desc.mount_generation = mount_generation_.load(std::memory_order_acquire);
+    const auto norm = normalize_virtual_path(raw_game_path);
+    if (!norm) return desc;
+    desc.virtual_path = *norm;
+
+    std::string scene_snap;
+    {
+        std::lock_guard slock(scene_mutex_);
+        scene_snap = active_scene_;
+    }
+    desc.active_scene = scene_snap;
+
+    struct DirCandidate {
+        MountEntry entry;
+        size_t rel_offset = 0;
+    };
+
+    std::vector<MountEntry> exact_candidates;
+    std::vector<DirCandidate> dir_candidates;
+    std::vector<RewriteRuleEntry> rewrite_candidates;
+
+    {
+        std::shared_lock lock(table_mutex_);
+        desc.mount_generation = mount_generation_.load(std::memory_order_acquire);
+        if (!exact_files_.empty()) {
+            if (auto it = exact_files_.find(*norm); it != exact_files_.end()) {
+                exact_candidates = it->second;
+            }
+        }
+        if (!dir_mounts_.empty()) {
+            auto collect_bucket = [&](const std::string& prefix, size_t rel_offset) {
+                auto it = dir_mounts_.find(prefix);
+                if (it == dir_mounts_.end()) return;
+                for (const auto& e : it->second) {
+                    dir_candidates.push_back(DirCandidate{e, rel_offset});
+                }
+            };
+            const bool root_only = (dir_mounts_.size() == 1 && dir_mounts_.contains(""));
+            if (!root_only) {
+                std::string prefix_buf;
+                size_t pos = norm->rfind('/');
+                while (pos != std::string::npos) {
+                    prefix_buf.assign(norm->data(), pos);
+                    collect_bucket(prefix_buf, pos + 1);
+                    if (pos == 0) break;
+                    pos = norm->rfind('/', pos - 1);
+                }
+            }
+            static const std::string kEmptyPrefix;
+            collect_bucket(kEmptyPrefix, 0);
+        }
+        if (allow_rewrite_rules && !rewrite_rules_.empty() && !is_protected_rewrite_path(*norm)) {
+            for (const auto& rule : rewrite_rules_) {
+                if (!rule.scene_filters.empty()) {
+                    if (scene_snap.empty() ||
+                        std::find(rule.scene_filters.begin(), rule.scene_filters.end(), scene_snap) ==
+                            rule.scene_filters.end()) {
+                        continue;
+                    }
+                }
+                if (!rule_matches_path(rule, *norm)) continue;
+                if (rule.is_virtual_alias && rule.target == *norm) continue;
+                rewrite_candidates.push_back(rule);
+            }
+        }
+    }
+
+    auto extract_scope = [](std::string_view owner) -> std::string {
+        const size_t colon = owner.find(':');
+        if (colon == std::string_view::npos || colon + 1 >= owner.size()) return {};
+        return std::string(owner.substr(colon + 1));
+    };
+
+    const MountEntry* best_entry = nullptr;
+    std::string best_host_path;
+    uint32_t matching_layers = 0;
+
+    for (const auto& e : exact_candidates) {
+        if (e.is_virtual_alias || !storage_ || storage_->file_exists(e.host_path)) {
+            ++matching_layers;
+            if (!best_entry) {
+                best_entry = &e;
+                best_host_path = e.host_path;
+            }
+        }
+    }
+
+    std::string candidate;
+    for (const auto& dc : dir_candidates) {
+        const std::string_view rel = std::string_view(*norm).substr(dc.rel_offset);
+        if (dir_mount_has_file(dc.entry, rel, candidate)) {
+            ++matching_layers;
+            if (!best_entry || entry_beats(dc.entry, *best_entry)) {
+                best_entry = &dc.entry;
+                best_host_path = candidate;
+            }
+        }
+    }
+
+    const RewriteRuleEntry* winning_rule = nullptr;
+    for (const auto& rule : rewrite_candidates) {
+        if (!rule.is_virtual_alias && storage_ && !storage_->file_exists(rule.target)) continue;
+        ++matching_layers;
+        if (!winning_rule && (!best_entry || rule.priority > best_entry->priority)) {
+            winning_rule = &rule;
+        }
+    }
+
+    desc.layer_count = matching_layers;
+    if (winning_rule) {
+        desc.exists = true;
+        desc.is_override = true;
+        desc.source = VfsAssetSource::RewriteRule;
+        desc.owner_mod_id = winning_rule->mod_id;
+        desc.scope = extract_scope(winning_rule->mod_id);
+        desc.priority = winning_rule->priority;
+        desc.is_virtual_alias = winning_rule->is_virtual_alias;
+        if (winning_rule->is_virtual_alias) {
+            desc.virtual_target = winning_rule->target;
+            if (auto hopped = resolve_normalized(winning_rule->target, false);
+                hopped && !hopped->is_virtual_alias) {
+                desc.host_path = hopped->host_path;
+            }
+        } else {
+            desc.host_path = winning_rule->target;
+        }
+    } else if (best_entry) {
+        desc.exists = true;
+        desc.is_override = true;
+        desc.source = best_entry->is_directory ? VfsAssetSource::DirectoryMount : VfsAssetSource::ExactFile;
+        desc.owner_mod_id = best_entry->mod_id;
+        desc.scope = extract_scope(best_entry->mod_id);
+        desc.priority = best_entry->priority;
+        desc.is_virtual_alias = best_entry->is_virtual_alias;
+        if (best_entry->is_virtual_alias) {
+            desc.virtual_target = best_host_path;
+            if (auto hopped = resolve_normalized(best_host_path, false);
+                hopped && !hopped->is_virtual_alias) {
+                desc.host_path = hopped->host_path;
+            }
+        } else {
+            desc.host_path = std::move(best_host_path);
+        }
+    } else {
+        // Check APK/bundle lister if configured.
+        VfsApkAssetLister lister;
+        {
+            std::lock_guard lock(callback_mutex_);
+            lister = apk_asset_lister_;
+        }
+        if (lister) {
+            const size_t slash = norm->rfind('/');
+            const std::string_view dir_prefix = (slash == std::string::npos) ? std::string_view{} : std::string_view(*norm).substr(0, slash);
+            bool found_in_apk = false;
+            lister(dir_prefix, false, [&](std::string_view item) -> bool {
+                if (auto n = normalize_virtual_path(item); n && *n == *norm) {
+                    found_in_apk = true;
+                    return false;
+                }
+                return true;
+            });
+            if (found_in_apk) {
+                desc.exists = true;
+                desc.source = VfsAssetSource::ApkOrBase;
+            }
+        }
+    }
+
+    if (!desc.host_path.empty()) {
+        std::error_code ec;
+        const auto hp = path_from_utf8(desc.host_path);
+        if (std::filesystem::is_regular_file(hp, ec) && !ec) {
+            const auto fsz = std::filesystem::file_size(hp, ec);
+            if (!ec) desc.size_bytes = fsz;
+            ec.clear();
+            const auto ftime = std::filesystem::last_write_time(hp, ec);
+            if (!ec) {
+                const auto sys_now = std::chrono::system_clock::now();
+                const auto file_now = std::filesystem::file_time_type::clock::now();
+                const auto adjusted = std::chrono::time_point_cast<std::chrono::milliseconds>(
+                    ftime - file_now + sys_now);
+                desc.mtime_ms = adjusted.time_since_epoch().count();
+            }
+        }
+    }
+    return desc;
 }
 
 } // namespace ark::core

@@ -4,8 +4,10 @@
 #include "chart_service/aff_document.hpp"
 #include "chart_service/catalog_service.hpp"
 #include "chart_service/custom_chart_service.hpp"
+#include "chart_service/parser_extension_port.hpp"
 #include "sandbox_service/isolation_port.hpp"
 
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -74,6 +76,45 @@ void read_string_list(lua_State* L, int table_idx, const char* key, std::vector<
     lua_pop(L, 1);
 }
 
+// The editable map represents the last value of each key. Keep the original
+// sequence so repeated extension headers survive unrelated edits.
+void read_aff_headers(lua_State* L, AffDocument& doc) {
+    std::map<std::string, std::string> values;
+    lua_getfield(L, 1, "headers");
+    if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            if (lua_type(L, -2) == LUA_TSTRING && lua_isstring(L, -1)) {
+                const std::string key = lua_tostring(L, -2);
+                if (key != "AudioOffset" && key != "TimingPointDensityFactor") {
+                    values[key] = lua_tostring(L, -1);
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, 1, "source_headers");
+    if (lua_istable(L, -1)) {
+        for (size_t i = 1, count = lua_rawlen(L, -1); i <= count; ++i) {
+            lua_rawgeti(L, -1, static_cast<lua_Integer>(i));
+            if (lua_istable(L, -1)) {
+                auto key = lua_bind::string_field(L, -1, "key");
+                if (values.contains(key)) {
+                    doc.extra_headers.emplace_back(std::move(key), lua_bind::string_field(L, -1, "value"));
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+    for (auto it = doc.extra_headers.rbegin(); it != doc.extra_headers.rend(); ++it) {
+        if (auto node = values.extract(it->first); node) it->second = std::move(node.mapped());
+    }
+    doc.extra_headers.insert(doc.extra_headers.end(), values.begin(), values.end());
+}
+
 } // namespace
 
 namespace lua_bind {
@@ -109,16 +150,44 @@ void push_song_table(lua_State* L, const CatalogSong& s) {
     push_list_map("search_artist", s.search_artist);
 }
 
-void push_aff_document(lua_State* L, const AffDocument& doc, bool include_arctype) {
-    lua_createtable(L, 0, include_arctype ? 8 : 7);
+static void set_source_range(lua_State* L, const AffSourceRange& range) {
+    if (!range.line) return;
+    lua_pushinteger(L, range.line); lua_setfield(L, -2, "source_line");
+    lua_pushinteger(L, range.first); lua_setfield(L, -2, "source_start");
+    lua_pushinteger(L, range.last); lua_setfield(L, -2, "source_end");
+}
+
+void push_aff_document(lua_State* L, const AffDocument& doc, const AffSourceMap* source) {
+    lua_createtable(L, 0, 10);
+    if (source) {
+        auto push_range = [&](const char* key, const AffSourceRange& range) {
+            if (!range.line) return;
+            lua_createtable(L, 0, 3);
+            set_source_range(L, range);
+            lua_setfield(L, -2, key);
+        };
+        push_range("source_audio_offset", source->audio_offset);
+        push_range("source_density_factor", source->density_factor);
+    }
     lua_pushinteger(L, doc.audio_offset); lua_setfield(L, -2, "audio_offset");
     if (doc.has_density_factor) { lua_pushnumber(L, doc.timing_point_density_factor); lua_setfield(L, -2, "density_factor"); }
     lua_createtable(L, 0, static_cast<int>(doc.extra_headers.size()));
     for (const auto& [k, v] : doc.extra_headers) { lua_pushlstring(L, v.data(), v.size()); lua_setfield(L, -2, k.c_str()); }
     lua_setfield(L, -2, "headers");
+    lua_createtable(L, static_cast<int>(doc.extra_headers.size()), 0);
+    for (size_t i = 0; i < doc.extra_headers.size(); ++i) {
+        const auto& [key, value] = doc.extra_headers[i];
+        lua_createtable(L, 0, 5);
+        if (source) set_source_range(L, source->extra_headers[i]);
+        set_string_field(L, "key", key);
+        set_string_field(L, "value", value);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    lua_setfield(L, -2, "source_headers");
     lua_createtable(L, static_cast<int>(doc.timing_groups.size()), 0);
     for (size_t i = 0; i < doc.timing_groups.size(); ++i) {
-        lua_createtable(L, 0, 2);
+        lua_createtable(L, 0, 5);
+        if (source) set_source_range(L, source->timing_groups[i]);
         lua_pushinteger(L, doc.timing_groups[i].id); lua_setfield(L, -2, "id");
         lua_pushstring(L, doc.timing_groups[i].attributes.c_str()); lua_setfield(L, -2, "attributes");
         lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
@@ -131,6 +200,7 @@ void push_aff_document(lua_State* L, const AffDocument& doc, bool include_arctyp
         lua_pushstring(L, aff_type_name(ev.type)); lua_setfield(L, -2, "type");
         lua_pushinteger(L, ev.timing_group); lua_setfield(L, -2, "timing_group");
         lua_pushinteger(L, ev.time_ms); lua_setfield(L, -2, "time_ms");
+        if (source) set_source_range(L, source->events[i]);
         switch (ev.type) {
             case AffEventType::Timing:
                 lua_pushnumber(L, ev.bpm); lua_setfield(L, -2, "bpm");
@@ -150,7 +220,8 @@ void push_aff_document(lua_State* L, const AffDocument& doc, bool include_arctyp
                 lua_pushstring(L, ev.easing.c_str()); lua_setfield(L, -2, "easing");
                 lua_pushinteger(L, ev.color); lua_setfield(L, -2, "color");
                 lua_pushstring(L, ev.fx.c_str()); lua_setfield(L, -2, "fx");
-                if (include_arctype) { lua_pushstring(L, !ev.arctype.empty() ? ev.arctype.c_str() : (ev.is_skyline ? "true" : "false")); lua_setfield(L, -2, "arctype"); }
+                set_string_field(L, "arctype", ev.arctype.empty() ? (ev.is_skyline ? "true" : "false") : ev.arctype);
+                set_string_field(L, "source_arctype", ev.arctype);
                 lua_pushboolean(L, ev.is_skyline ? 1 : 0); lua_setfield(L, -2, "is_skyline");
                 lua_createtable(L, static_cast<int>(ev.arctaps.size()), 0);
                 for (size_t j = 0; j < ev.arctaps.size(); ++j) { lua_pushinteger(L, ev.arctaps[j]); lua_rawseti(L, -2, static_cast<lua_Integer>(j + 1)); }
@@ -203,7 +274,19 @@ AffEvent parse_aff_event(lua_State* L, int idx) {
         ev.easing = lua_bind::string_field(L, abs, "easing"); if (ev.easing.empty()) ev.easing = "s";
         ev.color = lua_bind::int_field(L, abs, "color", 0);
         ev.fx = lua_bind::string_field(L, abs, "fx"); if (ev.fx.empty()) ev.fx = "none";
-        lua_getfield(L, abs, "is_skyline"); ev.is_skyline = lua_isboolean(L, -1) && lua_toboolean(L, -1) != 0; lua_pop(L, 1);
+        ev.arctype = lua_bind::string_field(L, abs, "arctype");
+        ev.is_skyline = ev.arctype == "true" || ev.arctype == "1";
+        lua_getfield(L, abs, "is_skyline");
+        if (lua_isboolean(L, -1)) {
+            const bool skyline = lua_toboolean(L, -1) != 0;
+            // An explicitly edited token wins. Older mods only toggle is_skyline.
+            if (skyline != ev.is_skyline && (ev.arctype.empty() ||
+                ev.arctype == lua_bind::string_field(L, abs, "source_arctype"))) {
+                ev.is_skyline = skyline;
+                ev.arctype = skyline ? "true" : "false";
+            }
+        }
+        lua_pop(L, 1);
         lua_getfield(L, abs, "arctaps");
         if (lua_istable(L, -1)) {
             for (lua_Integer j = 1, an = luaL_len(L, -1); j <= an; ++j) {
@@ -237,14 +320,39 @@ AffEvent parse_aff_event(lua_State* L, int idx) {
 int lua_aff_parse(lua_State* L) {
     size_t len = 0;
     const char* src = luaL_checklstring(L, 1, &len);
+    std::string working(src ? src : "", len);
     std::vector<std::string> warnings;
-    lua_bind::push_aff_document(L, AffDocument::parse(std::string_view(src, len), &warnings), false);
+    if (auto* host = lua_bind::get_host(L)) {
+        if (auto* pext = host->service<IParserExtensionPort>(); pext && pext->has_hooks_for("aff")) {
+            ParserSourceContext pctx;
+            pctx.target = "aff";
+            pctx.origin = "direct_parse";
+            pctx.format = "aff";
+            pctx.owner_mod_id = lua_bind::caller_mod_id(L);
+            auto pres = pext->process_source("aff", working, pctx);
+            if (!pres.text.empty()) working = std::move(pres.text);
+            for (const auto& d : pres.diagnostics) {
+                if (d.code != "aff_warning") {
+                    warnings.push_back(d.severity + ":" + d.code + ": " + d.message);
+                }
+            }
+            if (!pres.ok && !pres.error.empty()) {
+                warnings.push_back("error: " + pres.error);
+            }
+        }
+    }
+    AffSourceMap source;
+    const auto doc = AffDocument::parse(working, &warnings, &source);
+    lua_bind::push_aff_document(L, doc, &source);
+    push_string_list(L, warnings);
+    lua_setfield(L, -2, "warnings");
     return 1;
 }
 
 int lua_aff_serialize(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
     AffDocument doc;
+    read_aff_headers(L, doc);
     doc.audio_offset = lua_bind::int_field(L, 1, "audio_offset", 0);
     lua_getfield(L, 1, "density_factor");
     if (lua_isnumber(L, -1)) { doc.timing_point_density_factor = static_cast<float>(lua_tonumber(L, -1)); doc.has_density_factor = true; }

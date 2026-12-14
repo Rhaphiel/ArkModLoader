@@ -5,6 +5,9 @@ local M = {
     version = "2.3.0",
     modules = {
         "event_helpers",
+        "text_edits",
+        "data",
+        "parser_kit",
         "layout_presets",
         "ui_components",
         "theme_kit",

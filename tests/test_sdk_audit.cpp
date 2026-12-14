@@ -1012,6 +1012,30 @@ void test_longnote_judgement_and_extended_chart_rules() {
         const std::string src = files::read_text_file(resolve_audit_repo_file("tests/fixtures/mods/ark.extended_chart_rules/main.lua"));
         ARK_CHECK(!src.empty());
         std::string err;
+        ARK_CHECK(lua.execute_script("ark.extended_chart_rules", 50, R"(
+            local s = ark.chart_pipeline.status()
+            assert(s.aff_parse_hooked == false and s.ast_parse_hooked == false)
+            assert(s.arc_material_hooked == false and s.arc_mesh_hooked == false)
+            assert(s.scene_control_gate_available == false and s.camera_control_gate_available == false)
+            assert(s.authored_arctap_gate_available == false)
+        )", &err));
+        lua.set_mod_experimental_apis("mod.source", true);
+        lua.set_mod_capabilities("mod.source", ARK_CAP_CUSTOM_CHART);
+        ARK_CHECK(lua.execute_script("mod.source", 1, R"(
+            local previous = 0
+            assert(ark.chart_pipeline.on_aff_preprocess(function(text, ctx)
+                assert(ctx.origin == "native_parse" and ctx.pass_id > previous)
+                assert(ctx.song_id == nil and ctx.scene_generation == nil and ctx.difficulty == nil)
+                previous = ctx.pass_id
+                return text .. tostring(ctx.parse_mode)
+            end) > 0)
+        )", &err));
+        for (uint32_t mode : {0u, 1u}) {
+            std::string result;
+            ARK_CHECK(chart.run_aff_preprocessors("input", result, {.origin="native_parse", .parse_mode=mode}));
+            ARK_CHECK(result == "input" + std::to_string(mode));
+        }
+        ARK_CHECK(chart.unregister_mod("mod.source") == 1);
         ARK_CHECK(lua.execute_script("ark.extended_chart_rules", 50, src, &err));
         ARK_CHECK(!chart.active_extended_chart_rules().any());
         ARK_CHECK(!chart.is_extended_ast_mode_active());

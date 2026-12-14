@@ -267,7 +267,7 @@ int lua_game_get_chart_doc(lua_State* L) {
     auto* game = host ? host->service<ILiveChartPort>() : nullptr;
     if (matches_optional_scene(L, 1, game)) {
         if (auto chart = game->live_chart_snapshot()) {
-            lua_bind::push_aff_document(L, chart->document, /*include_arctype=*/true);
+            lua_bind::push_aff_document(L, chart->document);
             lua_pushinteger(L, static_cast<lua_Integer>(chart->revision));
             lua_setfield(L, -2, "revision");
             return 1;

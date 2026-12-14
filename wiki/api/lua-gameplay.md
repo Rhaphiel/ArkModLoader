@@ -1,6 +1,6 @@
 # Lua SDK：玩法、时间轴与输入
 
-> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，接口细节仍可能调整）。本页包含 **5 个命名空间 / 106 个 Lua 函数**。
+> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，接口细节仍可能调整）。本页包含 **5 个命名空间 / 107 个 Lua 函数**。
 
 涵盖打歌实时遥测与时间轴控制（`ark.game`）、程序化启动游玩（`ark.play`）、独立结算场景（`ark.results`）、多点触控手势与动态判定区（`ark.input_pipeline`）以及 SpecialScene 异常演出钩子（`ark.anomaly`）。
 
@@ -8,7 +8,7 @@
 
 | 命名空间 | 函数数 | 引入版本 | 功能简介 |
 | :--- | :---: | :---: | :--- |
-| [`ark.game`](#arkgame) | 76 | `0.1` | Live GameScene state, telemetry, timeline seek/rewind, and 3D tracks |
+| [`ark.game`](#arkgame) | 77 | `0.1` | Live GameScene state, telemetry, timeline seek/rewind, and 3D tracks |
 | [`ark.play`](#arkplay) | 6 | `0.1` | Programmatic play launch, intro cutscene hooks, and result listeners |
 | [`ark.results`](#arkresults) | 5 | `0.2` | Independent Results scene snapshot and return routing |
 | [`ark.input_pipeline`](#arkinput_pipeline) | 14 | `0.5` | Multi-touch gesture recognizers and dynamic hitboxes |
@@ -36,7 +36,7 @@ end
 
 ## `ark.game`
 
-Live GameScene state, telemetry, timeline seek/rewind, and 3D tracks *（引入版本：`0.1`，所属契约域：`gameplay`，共 76 个函数）*
+Live GameScene state, telemetry, timeline seek/rewind, and 3D tracks *（引入版本：`0.1`，所属契约域：`gameplay`，共 77 个函数）*
 
 | 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
@@ -104,11 +104,12 @@ Live GameScene state, telemetry, timeline seek/rewind, and 3D tracks *（引入�
 | `ark.game.restart_at` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | - | - |
 | `ark.game.is_relaunching` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | - | - |
 | `ark.game.prepare_segment` | `(start_ms: integer, opts?: table) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | `ArkGameplayAPI.prepare_segment` | Prepare a practice segment with real-time wall-clock lead-in, 6K enwiden freeze, in-place pre-A suppression, and optional strict_end_ms B cutoff |
-| `ark.game.set_timing_policy` | `(opts: table) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | `ArkGameplayAPI.set_timing_policy` | Configure playback-rate device-offset scaling and 32ms-throttled smooth audio drift synchronization |
+| `ark.game.set_timing_policy` | `(opts: table) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | `ArkGameplayAPI.set_timing_policy` | Patch clock policy: sample_interval_ms (-1 auto, 0 every tick), deadband_ms, max_step_ms, hard_sync_ms, reject_drift_ms (0 disabled), sample_at_unity (read-only at 1x), scale_device_offset and smooth_audio_sync. |
 | `ark.game.set_no_fail` | `(enabled: boolean) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | `ArkGameplayAPI.set_no_fail` | Override the active offline game's native No-Fail flag or restore its original value |
 | `ark.game.is_no_fail` | `() -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | `ArkGameplayAPI.is_no_fail` | Read the active offline game's native No-Fail flag |
 | `ark.game.quit_to_song_select` | `() -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | `ArkGameplayAPI.quit_to_song_select` | Exit an active offline game through the native quit route and latch NOT SAVED |
 | `ark.game.set_judgement_suppressed` | `(enabled: boolean, opts?: table) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | `ArkGameplayAPI.set_judgement_suppressed` | Independently suppress judgement settlement, visual feedback, and hit sounds in an offline session |
+| `ark.game.get_clock_sample` | `() -> table?` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | - | Read the last cached audio clock observation without polling. Reports sequence, monotonic_ms, chart_ms, audio_ms, audio_origin_ms, drift_ms, correction_ms and rejected. Nil until sampled or after reset. |
 | `ark.game.get_timing_policy` | `() -> table` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | - | Query the active GameplayTimingService offset scaling and smooth audio sync policy |
 | `ark.game.set_note_hide_after_ms` | `(cutoff_ms?: integer) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | - | Set or clear optional strict B upper-bound cutoff so notes and judgements strictly after B are suppressed |
 | `ark.game.get_note_hide_after_ms` | `() -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-offline">offline</span> | `timeline_control` | `main_gl` | - | Return the active strict B upper-bound cutoff timestamp in milliseconds (INT32_MAX when disabled) |

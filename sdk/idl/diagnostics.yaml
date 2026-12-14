@@ -13,7 +13,7 @@ c_api:
     - stdint.h
   mod_id: ark
   api_name: diagnostics
-  version: "1.0"
+  version: "1.1"
   declarations:
     - kind: macro
       name: ARK_DIAGNOSTICS_API_MOD_ID
@@ -23,7 +23,7 @@ c_api:
       value: "\"diagnostics\""
     - kind: macro
       name: ARK_DIAGNOSTICS_API_VERSION
-      value: "0x00010000u"
+      value: "0x00010001u"
     - kind: struct
       name: ArkDiagnosticsStatus
       fields:
@@ -81,6 +81,18 @@ c_api:
           return_type: bool
           params: "const char* reason, char* out_report_id, size_t out_id_cap, char* out_err, size_t out_err_cap"
           lua_equiv: ark.diagnostics.queue_report
+        - name: export_logs_to_dir
+          return_type: bool
+          params: "const char* dest_dir, char* out_path, size_t out_path_cap, char* out_notice, size_t out_notice_cap"
+          lua_equiv: ark.diagnostics.export_logs
+        - name: set_export_dir
+          return_type: bool
+          params: "const char* dest_dir, char* out_err, size_t out_err_cap"
+          lua_equiv: ark.diagnostics.set_export_dir
+        - name: get_export_dir
+          return_type: bool
+          params: "char* out_dir, size_t out_dir_cap"
+          lua_equiv: ark.diagnostics.get_export_dir
 lua:
   codecs:
     encoders:
@@ -151,9 +163,9 @@ lua:
           since: "1.2"
           stability: stable
           auto_gate: false
-          signature: "ark.diagnostics.export_logs() -> boolean, string, string"
-          doc: "Exports previous and current launch logs atomically and copies/notifies the exported file."
-          c_equiv: ArkDiagnosticsAPI.export_logs
+          signature: "ark.diagnostics.export_logs(dest_dir?: string) -> boolean, string, string"
+          doc: "Exports previous and current launch logs atomically to dest_dir (or configured/default directory) and copies/notifies the exported file."
+          c_equiv: ArkDiagnosticsAPI.export_logs_to_dir
         - name: configure
           c_fn: lua_diagnostics_configure
           capability: ARK_CAP_NET_ROUTE
@@ -194,3 +206,39 @@ lua:
           signature: "ark.diagnostics.queue_report(reason?: string) -> string|nil, string?"
           doc: "Snapshots current and previous launch sessions into the pending crash report queue."
           c_equiv: ArkDiagnosticsAPI.queue_crash_report
+        - name: set_export_dir
+          c_fn: lua_diagnostics_set_export_dir
+          capability: ARK_CAP_PLATFORM_UI
+          tier: standard
+          thread: any
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "ark.diagnostics.set_export_dir(dest_dir: string) -> boolean, string?"
+          doc: "Configures a persistent custom directory for diagnostic log exports (empty string resets to OS directory picker/default)."
+          c_equiv: ArkDiagnosticsAPI.set_export_dir
+          bind:
+            method: set_export_dir
+            args: [[opt_string_view, 1, ""]]
+            result: bool_error
+        - name: get_export_dir
+          c_fn: lua_diagnostics_get_export_dir
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: any
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "ark.diagnostics.get_export_dir() -> string"
+          doc: "Returns the configured custom diagnostic log export directory (empty string if using OS directory picker/default)."
+          c_equiv: ArkDiagnosticsAPI.get_export_dir
+        - name: export_logs_to_picked_dir
+          c_fn: lua_diagnostics_export_logs_to_picked_dir
+          capability: ARK_CAP_PLATFORM_UI
+          tier: standard
+          thread: any
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "ark.diagnostics.export_logs_to_picked_dir() -> boolean, string"
+          doc: "Snapshots logs and opens the OS directory picker (Android SAF / iOS Files) so the user can choose an accessible export folder."

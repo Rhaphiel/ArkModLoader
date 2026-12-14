@@ -1770,6 +1770,12 @@ lua:
                 - TimingPolicyPatch
                 - - [opt_bool, scale_device_offset, scale_device_offset]
                   - [opt_bool, smooth_audio_sync, smooth_audio_sync]
+                  - [opt_i32, sample_interval_ms, sample_interval_ms]
+                  - [opt_i32, deadband_ms, deadband_ms]
+                  - [opt_i32, max_step_ms, max_step_ms]
+                  - [opt_i32, hard_sync_ms, hard_sync_ms]
+                  - [opt_i32, reject_drift_ms, reject_drift_ms]
+                  - [opt_bool, sample_at_unity, sample_at_unity]
             read_order: [3, 1, 2]
             before_service: 1
             result: bool
@@ -1781,7 +1787,7 @@ lua:
           stability: stable
           auto_gate: false
           signature: "(opts: table) -> boolean"
-          doc: "Configure playback-rate device-offset scaling and 32ms-throttled smooth audio drift synchronization"
+          doc: "Patch clock policy: sample_interval_ms (-1 auto, 0 every tick), deadband_ms, max_step_ms, hard_sync_ms, reject_drift_ms (0 disabled), sample_at_unity (read-only at 1x), scale_device_offset and smooth_audio_sync."
           c_equiv: ArkGameplayAPI.set_timing_policy
         - name: set_no_fail
           bind:
@@ -1849,6 +1855,29 @@ lua:
           signature: "(enabled: boolean, opts?: table) -> boolean"
           doc: "Independently suppress judgement settlement, visual feedback, and hit sounds in an offline session"
           c_equiv: ArkGameplayAPI.set_judgement_suppressed
+        - name: get_clock_sample
+          bind:
+            service: IGameplayTimingPort
+            method: clock_sample
+            result: optional_record
+            fields:
+              - [integer, sequence, sequence]
+              - [integer, monotonic_ms, monotonic_ms]
+              - [integer, chart_ms, chart_ms]
+              - [integer, audio_ms, audio_ms]
+              - [integer, audio_origin_ms, audio_origin_ms]
+              - [integer, drift_ms, drift_ms]
+              - [integer, correction_ms, correction_ms]
+              - [bool, rejected, rejected]
+          c_fn: lua_game_get_clock_sample
+          capability: ARK_CAP_TIMELINE_CONTROL
+          tier: offline
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "() -> table?"
+          doc: "Read the last cached audio clock observation without polling. Reports sequence, monotonic_ms, chart_ms, audio_ms, audio_origin_ms, drift_ms, correction_ms and rejected. Nil until sampled or after reset."
         - name: get_timing_policy
           bind:
             service: IGameplayTimingPort
@@ -1857,6 +1886,12 @@ lua:
             fields:
               - [bool, scale_device_offset, scale_device_offset]
               - [bool, smooth_audio_sync, smooth_audio_sync]
+              - [integer, sample_interval_ms, sample_interval_ms]
+              - [integer, deadband_ms, deadband_ms]
+              - [integer, max_step_ms, max_step_ms]
+              - [integer, hard_sync_ms, hard_sync_ms]
+              - [integer, reject_drift_ms, reject_drift_ms]
+              - [bool, sample_at_unity, sample_at_unity]
             missing: default
           c_fn: lua_game_get_timing_policy
           capability: ARK_CAP_TIMELINE_CONTROL

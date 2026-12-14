@@ -24,7 +24,7 @@ ArkModLoader 在 **`ops`（网络运维）扩展组** 中提供两个**完全可
   - **内核层**：汇总 `CrashGuard` 连续崩溃计数、崩溃信号、归因 Mod 与安全模式原因。
   - **Android**：采集当前进程与上次进程 PID 过滤的 `logcat`，在 Android 11+ (API 30+) 通过 `ActivityManager.getHistoricalProcessExitReasons()` 采集上次进程异常退出记录与墓碑摘要。
   - **iOS**：通过运行时反射（无硬链接符号依赖）采集 `OSLogStore`（iOS 15+）当前进程日志与 `MXMetricManager`（iOS 14+）历史崩溃诊断载荷。
-- **本地导出与分享**：一键将上次与本次会话日志原子拼接导出至 `exports/`，并自动复制到系统剪贴板或呼起系统分享面板（Android `FileProvider`/剪贴板，iOS `UIActivityViewController`）。
+- **自选目录导出与分享（绕开受限 `Android/data`）**：支持 `ark.diagnostics.export_logs_to_picked_dir()` 与持久化自定义目录（`set_export_dir` / `get_export_dir` / `export_logs(dest_dir?)`）。未设定固定目录时，诊断面板「获取日志」与 Android/iOS **安全恢复面板**均默认呼起系统目录选择器——Android 使用 SAF `ACTION_OPEN_DOCUMENT_TREE` + `DocumentsContract.createDocument`（自动回退 `ACTION_CREATE_DOCUMENT`，**无需修改 `AndroidManifest.xml`**），iOS 使用 `UIDocumentPickerViewController` 导出模式——允许用户直接将日志导出到 `Download/` 或 iCloud/本地「文件」目录，避免受限系统禁止访问应用私有 `data` 目录。
 - **断点续传 HTTPS 上报器**：将待上报崩溃报告持久化至 `pending/<32-hex>.log`，以 **128 KiB 分片**通过 `PUT /v1/reports/<id>?offset=<n>&size=<total>` 上传；支持指数退避重试、离线保留与收到 `complete: true` 回执后自动清理。
 - **官方服隔离与传输安全**：强制要求 `https://`（仅允许 `127.0.0.1` / `localhost` 使用 `http://` 用于本地调试），**硬性拒绝任何指向 `*.lowiro.com` 的地址**。
 
@@ -134,7 +134,7 @@ python tools/patcher/ark_patcher.py patch `
     - `server_url`：接收服务根地址（例如 `https://diag.example.org`，不要带尾部斜杠）
     - `upload_token`：服务端分发的 `UPLOAD_TOKEN`（至少 32 位可见 ASCII 字符）
     - `auto_upload`：是否检测到上次异常崩溃后自动后台分片上报
-  - 随时可点击 **「导出日志」** 仅做本地导出分享（无需配置任何服务器），或点击 **「立即上传待发报告」** 手动触发上报。
+  - 随时可点击 **「获取日志」**（未设固定目录时弹出系统目录选择器）、**「自选目录导出」** 或在 **「自定义导出目录」** 填写持久化目标目录（无需配置任何服务器），也可点击 **「立即上传待发报告」** 手动触发上报。
 
 ### 2. 通过 Lua 脚本快速配置
 
@@ -200,23 +200,39 @@ python tools/patcher/ark_patcher.py build-bridge-dex --with-updater --out build/
 
 # 2. 打包发布清单与 Ed25519 签名（--copy-artifacts 会把全部可发布文件复制到 dist/artifacts/）
 python tools/release_packager.py build `
-  --version 3.0.0-beta `
+  --version 3.1.0-beta `
   --channel beta `
-  --notes "初步的 iOS 可用性（静态 FMOD、AOT 静态虚表桥与全仓二进制审计修复）、ArkRuntimeServicesAPI v1.8 与 Hidden+/校准沙盒修复" `
-  --base-url https://releases.example.org/v3.0.0-beta `
+  --notes "Lua SDK 3.1.0-beta：E1 事务数据编辑、E2 通用解析器接管/IR/ark.object、E3 目录监听/VFS 溯源/主题 6K 还原、自选目录日志导出与双端模拟器自动测试" `
+  --base-url https://releases.example.org/v3.1.0-beta `
   --android-build-dir build/release-android `
   --ios-build-dir build/ios-arm64-cross `
   --bridge-dex build/ark_platform_bridge.dex `
-  --out-dir ./dist/v3.0.0-beta `
+  --out-dir ./dist/v3.1.0-beta `
   --key ./release_keys/community-release-v1.priv.json `
   --copy-artifacts
 
 # 3. 本地自检清单签名与所有产物 SHA-256
 python tools/release_packager.py verify `
-  ./dist/v3.0.0-beta/release-manifest.json `
+  ./dist/v3.1.0-beta/release-manifest.json `
   --pubkey ./release_keys/community-release-v1.pub.json `
-  --artifacts-dir ./dist/v3.0.0-beta/artifacts
+  --artifacts-dir ./dist/v3.1.0-beta/artifacts
 ```
+
+::: tip 一键全流程脚本（`tools/package_release.py`）
+如需一次性完成 `llvm-strip` 裁剪、ELF/Mach-O 导出检查、Bridge DEX 构建、双端 Release ZIP 打包、GitHub Releases + 独立静态托管两套 Ed25519 签名 `release-manifest.json` 生成，以及（可选）本地品牌 `AMLoader` APK/IPA 重打包，可直接运行 `tools/package_release.py`：
+
+```powershell
+python tools/package_release.py `
+  --version 3.1.0-beta `
+  --channel beta `
+  --android-build-dir build/android-arm64 `
+  --ios-standalone-dir build/ios-arm64-standalone `
+  --ios-monolithic-dir build/ios-arm64-cross `
+  --out-dir Others/3.1.0-beta
+```
+
+脚本会在 `Others/3.1.0-beta/release/` 输出平铺 GitHub Releases 产物与签名清单，在 `Others/3.1.0-beta/updater/` 输出可直接同步至静态 Web 服务器的 `release-manifest.json` + `.sig` + `artifacts/` 目录（若额外传入 `--source-apk` / `--source-ipa`，还会输出品牌 `AMLoader` 安装包）。
+:::
 
 仅更新加载器内核时，将本次发布的加载器文件单独放进传给 `--android-build-dir` 或 `--ios-build-dir` 的目录。已有社区自更新能力的 Android 母包继续使用现有 Bridge DEX，生成清单时省略 `--bridge-dex`。
 
@@ -231,15 +247,15 @@ python tools/release_packager.py verify `
 
 #### 方案 A：GitHub Releases（零成本推荐）
 
-1. 将 `--base-url` 设为 `https://github.com/<owner>/<repo>/releases/download/v3.0.0-beta` 重新执行 `build`。
-2. 创建 Tag `v3.0.0-beta` 的 GitHub Release，上传 `release-manifest.json`、`release-manifest.json.sig` 以及 `dist/v3.0.0-beta/artifacts/` 下的全部 `.so` / `.dylib` / `.dex` / `.amod`。
+1. 将 `--base-url` 设为 `https://github.com/<owner>/<repo>/releases/download/v3.1.0-beta` 重新执行 `build`。
+2. 创建 Tag `v3.1.0-beta` 的 GitHub Release，上传 `release-manifest.json`、`release-manifest.json.sig` 以及 `dist/v3.1.0-beta/artifacts/` 下的全部 `.so` / `.dylib` / `.dex` / `.amod`。
 3. 将测试版标为预发布。客户端 `manifest_url` 使用该 Tag 下的清单地址。
-   `https://github.com/<owner>/<repo>/releases/download/v3.0.0-beta/release-manifest.json`
+   `https://github.com/<owner>/<repo>/releases/download/v3.1.0-beta/release-manifest.json`
    GitHub 的 `latest` 路径只选择正式发布。
 
 #### 方案 B：自托管 Nginx / Caddy / 对象存储（R2 / S3 / OSS）
 
-将 `release-manifest.json`、`release-manifest.json.sig` 与 `artifacts/*` 上传至静态站点目录 `/var/www/ark-releases/v3.0.0-beta/`，同时保留软链 `/var/www/ark-releases/latest/` 指向最新版本。
+将 `release-manifest.json`、`release-manifest.json.sig` 与 `artifacts/*` 上传至静态站点目录 `/var/www/ark-releases/v3.1.0-beta/`，同时保留软链 `/var/www/ark-releases/latest/` 指向最新版本。
 
 Nginx 参考配置：
 

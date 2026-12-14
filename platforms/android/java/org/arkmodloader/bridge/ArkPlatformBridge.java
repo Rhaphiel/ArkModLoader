@@ -96,6 +96,8 @@ public final class ArkPlatformBridge {
     private static final String FRAG_TAG = "ark_platform_saf_picker";
     private static final int REQ_PICK_TREE = 7101;
     private static final int REQ_PICK_FILE = 7102;
+    private static final int REQ_EXPORT_TO_TREE = 7103;
+    private static final int REQ_CREATE_DOC = 7104;
     private static final int REQ_STORAGE_PERM = 7109;
     private static final String PERM_MANAGE_STORAGE = "android.permission.MANAGE_EXTERNAL_STORAGE";
     private static final String PERM_READ_STORAGE = "android.permission.READ_EXTERNAL_STORAGE";
@@ -103,8 +105,13 @@ public final class ArkPlatformBridge {
     private static final int MAX_ENTRIES = 4096;
     private static final int MAX_DEPTH = 10;
 
+    private interface ExportCallback {
+        void onComplete(boolean ok, String exportedLocation, String error);
+    }
+
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final AtomicBoolean PICKER_BUSY = new AtomicBoolean(false);
+    private static volatile ExportCallback sActiveExportCallback;
     private static volatile WeakReference<Activity> sActivity = new WeakReference<>(null);
     private static volatile File sStagingRoot;
     private static volatile File sBaseFilesDir;
@@ -391,6 +398,82 @@ public final class ArkPlatformBridge {
 
     public static void openSafFilePicker(final long reqId, final String mimeType) {
         launchPicker(reqId, false, (mimeType == null || mimeType.isEmpty()) ? "*/*" : mimeType);
+    }
+
+    public static void exportFileToDirectoryAsync(final long reqId, final String srcPath,
+                                                  final String suggestedName, final String mimeType) {
+        launchExportToDirectory(srcPath, suggestedName, mimeType,
+            (ok, exportedLocation, error) -> safePickerCallback(reqId, ok ? 1 : 0, exportedLocation, error));
+    }
+
+    private static String sanitizeExportFileName(String raw, File srcFile) {
+        String name = (raw == null || raw.isEmpty()) ? srcFile.getName() : raw;
+        if (name == null || name.isEmpty()) name = "ark_export.dat";
+        StringBuilder sb = new StringBuilder(name.length());
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c == '/' || c == '\\' || c == ':' || c == '\r' || c == '\n' || c == '\t' || c == '\0') {
+                sb.append('_');
+            } else {
+                sb.append(c);
+            }
+        }
+        String clean = sb.toString();
+        if (clean.isEmpty() || ".".equals(clean) || "..".equals(clean)) clean = "ark_export.dat";
+        if (clean.length() > 160) clean = clean.substring(clean.length() - 160);
+        return clean;
+    }
+
+    private static void launchExportToDirectory(final String srcPath, final String suggestedName,
+                                                final String mimeType, final ExportCallback callback) {
+        if (srcPath == null || srcPath.isEmpty()) {
+            if (callback != null) callback.onComplete(false, "", "Source file path is empty");
+            return;
+        }
+        final File srcFile = new File(srcPath);
+        if (!srcFile.isFile()) {
+            if (callback != null) callback.onComplete(false, "", "Source file does not exist");
+            return;
+        }
+        final String fileName = sanitizeExportFileName(suggestedName, srcFile);
+        final String mime = (mimeType == null || mimeType.isEmpty()) ? "application/octet-stream" : mimeType;
+        Activity a = owner();
+        if (a == null) {
+            if (callback != null) callback.onComplete(false, "", "Activity unavailable");
+            return;
+        }
+        a.runOnUiThread(() -> {
+            if (a.isFinishing() || a.isDestroyed()) {
+                if (callback != null) callback.onComplete(false, "", "Activity unavailable");
+                return;
+            }
+            if (!PICKER_BUSY.compareAndSet(false, true)) {
+                if (callback != null) callback.onComplete(false, "", "Another file picker is already active");
+                return;
+            }
+            if (a.getFragmentManager().findFragmentByTag(FRAG_TAG) != null) {
+                PICKER_BUSY.set(false);
+                if (callback != null) callback.onComplete(false, "", "Picker fragment already attached");
+                return;
+            }
+            sActiveExportCallback = callback;
+            PickerFragment frag = new PickerFragment();
+            Bundle args = new Bundle();
+            args.putString("mode", "export_tree");
+            args.putString("srcPath", srcPath);
+            args.putString("fileName", fileName);
+            args.putString("mime", mime);
+            frag.setArguments(args);
+            try {
+                a.getFragmentManager().beginTransaction().add(frag, FRAG_TAG).commitAllowingStateLoss();
+            } catch (Throwable t) {
+                sActiveExportCallback = null;
+                PICKER_BUSY.set(false);
+                if (callback != null) {
+                    callback.onComplete(false, "", t.getMessage() == null ? "Failed to open picker" : t.getMessage());
+                }
+            }
+        });
     }
 
     private static void launchPicker(final long reqId, final boolean isDirectory, final String mimeType) {
@@ -1161,11 +1244,7 @@ public final class ArkPlatformBridge {
                             final String finalPath = path;
                             a.runOnUiThread(() -> {
                                 if (!finalPath.isEmpty()) {
-                                    new AlertDialog.Builder(a)
-                                        .setTitle("诊断日志已导出")
-                                        .setMessage("日志包路径:\n" + finalPath)
-                                        .setPositiveButton("确定", null)
-                                        .show();
+                                    exportEscapeHatchLogWithPicker(a, finalPath);
                                 } else {
                                     showToast("日志导出失败", true);
                                 }
@@ -1177,6 +1256,113 @@ public final class ArkPlatformBridge {
                 .setOnCancelListener(d -> sEscapeHatchShowing = false)
                 .show();
         });
+    }
+
+    private static void exportEscapeHatchLogWithPicker(final Activity a, final String localZipPath) {
+        if (a == null || a.isFinishing() || a.isDestroyed()) return;
+        final File srcFile = new File(localZipPath);
+        final String fileName = srcFile.getName();
+        showToast("请选择日志导出目录（避开受限 data 目录）", false);
+        launchExportToDirectory(localZipPath, fileName, "application/zip", (ok, exportedLocation, error) ->
+            a.runOnUiThread(() -> {
+                if (a.isFinishing() || a.isDestroyed()) return;
+                if (ok) {
+                    new AlertDialog.Builder(a)
+                        .setTitle("诊断日志已导出")
+                        .setMessage("已导出至自选目录:\n" + exportedLocation + "\n\n应用内备份路径:\n" + localZipPath)
+                        .setPositiveButton("确定", null)
+                        .setNeutralButton("导出到其他目录", (d, w) -> exportEscapeHatchLogWithPicker(a, localZipPath))
+                        .show();
+                } else {
+                    final boolean cancelled = "Cancelled".equals(error);
+                    final String header = cancelled
+                        ? "已取消选择导出目录。"
+                        : ("无法写入所选目录: " + (error == null ? "未知错误" : error));
+                    new AlertDialog.Builder(a)
+                        .setTitle(cancelled ? "未选择导出目录" : "自选目录导出失败")
+                        .setMessage(header + "\n\n日志包已暂存至应用内路径:\n" + localZipPath
+                            + "\n\n如系统限制访问 data 目录，可重新选择目录或手动输入可访问目录路径。")
+                        .setPositiveButton("重新选择目录", (d, w) -> exportEscapeHatchLogWithPicker(a, localZipPath))
+                        .setNeutralButton("手动输入目录", (d, w) -> promptManualExportDirectoryDialog(a, localZipPath))
+                        .setNegativeButton("关闭", null)
+                        .show();
+                }
+            })
+        );
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void promptManualExportDirectoryDialog(final Activity a, final String localZipPath) {
+        if (a == null || a.isFinishing() || a.isDestroyed()) return;
+        final EditText input = new EditText(a);
+        input.setSingleLine(true);
+        input.setSelectAllOnFocus(true);
+        String defaultDir = "/storage/emulated/0/Download";
+        try {
+            File dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (dl != null && dl.getAbsolutePath() != null && !dl.getAbsolutePath().isEmpty()) {
+                defaultDir = dl.getAbsolutePath();
+            }
+        } catch (Throwable ignored) {}
+        input.setHint("输入可写目录绝对路径");
+        input.setText(defaultDir);
+
+        final float density = a.getResources().getDisplayMetrics().density;
+        final int padH = Math.round(20f * density);
+        final int padV = Math.round(8f * density);
+        final FrameLayout container = new FrameLayout(a);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(padH, padV, padH, padV);
+        container.addView(input, lp);
+
+        new AlertDialog.Builder(a)
+            .setTitle("手动指定日志导出目录")
+            .setMessage("请输入可写目录路径（如 /storage/emulated/0/Download）：")
+            .setView(container)
+            .setPositiveButton("导出", (d, w) -> {
+                final String dirStr = input.getText().toString().trim();
+                IO.execute(() -> {
+                    try {
+                        if (dirStr.isEmpty()) throw new Exception("目录路径不能为空");
+                        File dir = new File(dirStr);
+                        if (!dir.isDirectory() && !dir.mkdirs()) {
+                            throw new Exception("无法创建或访问该目录（系统可能拒绝直接访问，请改用系统目录选择器）");
+                        }
+                        File src = new File(localZipPath);
+                        File dst = new File(dir, src.getName());
+                        try (FileInputStream in = new FileInputStream(src);
+                             FileOutputStream out = new FileOutputStream(dst)) {
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                            out.getFD().sync();
+                        }
+                        final String outAbs = dst.getAbsolutePath();
+                        a.runOnUiThread(() -> {
+                            if (a.isFinishing() || a.isDestroyed()) return;
+                            new AlertDialog.Builder(a)
+                                .setTitle("诊断日志已导出")
+                                .setMessage("已保存至指定目录:\n" + outAbs)
+                                .setPositiveButton("确定", null)
+                                .show();
+                        });
+                    } catch (Throwable t) {
+                        final String msg = t.getMessage() == null ? "写入失败" : t.getMessage();
+                        a.runOnUiThread(() -> {
+                            if (a.isFinishing() || a.isDestroyed()) return;
+                            new AlertDialog.Builder(a)
+                                .setTitle("手动目录导出失败")
+                                .setMessage(msg + "\n\n应用内备份路径:\n" + localZipPath)
+                                .setPositiveButton("使用系统目录选择器", (dd, ww) -> exportEscapeHatchLogWithPicker(a, localZipPath))
+                                .setNegativeButton("关闭", null)
+                                .show();
+                        });
+                    }
+                });
+            })
+            .setNegativeButton("取消", null)
+            .show();
     }
 
     public static boolean declaresExternalStoragePermission(Context ctx) {
@@ -1581,6 +1767,38 @@ public final class ArkPlatformBridge {
         }
     }
 
+    private static void streamFileToUri(Activity a, File src, Uri dstUri) throws Exception {
+        try (FileInputStream in = new FileInputStream(src);
+             OutputStream out = a.getContentResolver().openOutputStream(dstUri, "w")) {
+            if (out == null) throw new Exception("Cannot open output stream for selected directory");
+            byte[] buf = new byte[65536];
+            int read;
+            while ((read = in.read(buf)) != -1) {
+                out.write(buf, 0, read);
+            }
+            out.flush();
+        }
+    }
+
+    private static String formatExportedTreeLocation(String treeDocId, String displayName, Uri docUri) {
+        if (treeDocId != null && !treeDocId.isEmpty()) {
+            String rel = treeDocId;
+            int colon = rel.indexOf(':');
+            if (colon >= 0) {
+                String vol = rel.substring(0, colon);
+                String path = rel.substring(colon + 1);
+                if ("primary".equalsIgnoreCase(vol)) {
+                    rel = path.isEmpty() ? "/storage/emulated/0" : ("/storage/emulated/0/" + path);
+                } else {
+                    rel = path.isEmpty() ? vol : (vol + "/" + path);
+                }
+            }
+            if (!rel.endsWith("/")) rel = rel + "/";
+            return rel + displayName;
+        }
+        return docUri != null ? docUri.toString() : displayName;
+    }
+
     private static String queryDisplayName(Activity a, Uri uri) {
         try (Cursor c = a.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (c != null && c.moveToFirst()) {
@@ -1627,6 +1845,38 @@ public final class ArkPlatformBridge {
             super.onCreate(savedInstanceState);
             if (savedInstanceState == null) {
                 Bundle args = getArguments();
+                String mode = args != null ? args.getString("mode", "") : "";
+                if ("export_tree".equals(mode)) {
+                    String mime = args.getString("mime", "application/octet-stream");
+                    String fileName = args.getString("fileName", "ark_export.dat");
+                    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    try {
+                        startActivityForResult(intent, REQ_EXPORT_TO_TREE);
+                        return;
+                    } catch (Exception treeErr) {
+                        Intent createIntent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                        createIntent.addCategory(Intent.CATEGORY_OPENABLE);
+                        createIntent.setType(mime == null || mime.isEmpty() ? "*/*" : mime);
+                        createIntent.putExtra(Intent.EXTRA_TITLE, fileName);
+                        createIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                        try {
+                            startActivityForResult(createIntent, REQ_CREATE_DOC);
+                            return;
+                        } catch (Exception createErr) {
+                            ExportCallback cb = sActiveExportCallback;
+                            sActiveExportCallback = null;
+                            PICKER_BUSY.set(false);
+                            if (cb != null) {
+                                cb.onComplete(false, "", "Failed to launch SAF export picker: " + createErr.getMessage());
+                            }
+                            getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();
+                            return;
+                        }
+                    }
+                }
                 boolean isDir = args != null && args.getBoolean("isDir", true);
                 String mime = args != null ? args.getString("mime", "*/*") : "*/*";
                 Intent intent = new Intent(isDir ? Intent.ACTION_OPEN_DOCUMENT_TREE : Intent.ACTION_OPEN_DOCUMENT);
@@ -1649,6 +1899,66 @@ public final class ArkPlatformBridge {
         @Override
         public void onActivityResult(int requestCode, int resultCode, Intent data) {
             super.onActivityResult(requestCode, resultCode, data);
+            if (requestCode == REQ_EXPORT_TO_TREE || requestCode == REQ_CREATE_DOC) {
+                Bundle args = getArguments();
+                final String srcPath = args != null ? args.getString("srcPath", "") : "";
+                final String fileName = args != null ? args.getString("fileName", "ark_export.dat") : "ark_export.dat";
+                final String mime = args != null ? args.getString("mime", "application/octet-stream") : "application/octet-stream";
+                final ExportCallback cb = sActiveExportCallback;
+                sActiveExportCallback = null;
+
+                if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+                    PICKER_BUSY.set(false);
+                    if (cb != null) cb.onComplete(false, "", "Cancelled");
+                    getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();
+                    return;
+                }
+
+                final Uri uri = data.getData();
+                final Activity act = getActivity();
+                final boolean isTree = (requestCode == REQ_EXPORT_TO_TREE);
+                IO.execute(() -> {
+                    try {
+                        if (act == null) throw new Exception("Activity unavailable");
+                        File srcFile = new File(srcPath);
+                        if (!srcFile.isFile()) throw new Exception("Source file disappeared before export");
+                        if (isTree) {
+                            try {
+                                act.getContentResolver().takePersistableUriPermission(
+                                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                            } catch (Throwable ignored) {}
+                            String treeDocId = DocumentsContract.getTreeDocumentId(uri);
+                            Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(uri, treeDocId);
+                            Uri created = DocumentsContract.createDocument(
+                                act.getContentResolver(), parentDocUri, mime, fileName);
+                            if (created == null) {
+                                throw new Exception("Failed to create file in selected directory");
+                            }
+                            streamFileToUri(act, srcFile, created);
+                            String actualName = queryDisplayName(act, created);
+                            if (actualName == null || actualName.isEmpty() || "picked_file.bin".equals(actualName)) {
+                                actualName = fileName;
+                            }
+                            String loc = formatExportedTreeLocation(treeDocId, actualName, created);
+                            if (cb != null) cb.onComplete(true, loc, "");
+                        } else {
+                            streamFileToUri(act, srcFile, uri);
+                            String actualName = queryDisplayName(act, uri);
+                            String loc = (actualName != null && !actualName.isEmpty() && !"picked_file.bin".equals(actualName))
+                                ? actualName : uri.toString();
+                            if (cb != null) cb.onComplete(true, loc, "");
+                        }
+                    } catch (Throwable e) {
+                        if (cb != null) {
+                            cb.onComplete(false, "", e.getMessage() == null ? "Export failed" : e.getMessage());
+                        }
+                    } finally {
+                        PICKER_BUSY.set(false);
+                    }
+                });
+                getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();
+                return;
+            }
             if (requestCode != REQ_PICK_TREE && requestCode != REQ_PICK_FILE) return;
             Bundle args = getArguments();
             final long reqId = args != null ? args.getLong("reqId", 0) : 0;

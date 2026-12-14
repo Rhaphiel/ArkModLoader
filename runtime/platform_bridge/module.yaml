@@ -11,6 +11,7 @@ includes:
   - runtime/platform_bridge/include
 sources:
   - runtime/platform_bridge/platform_bridge_service.cpp
+  - runtime/platform_bridge/platform_store_watcher.cpp
   - runtime/platform_bridge/platform_bridge_module.cpp
 order_depends:
   - director_tick

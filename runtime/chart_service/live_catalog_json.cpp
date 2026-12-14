@@ -341,4 +341,383 @@ std::optional<std::string> rewrite_live_song_pack_json(std::string_view raw_json
     return normalize_live_song_json(json::serialize(song_val), expected_song_id, new_pack_id, out_error);
 }
 
+namespace {
+
+std::string format_json_pointer(const std::vector<std::string>& segments, size_t count) {
+    if (count == 0) return "/";
+    std::string out;
+    for (size_t i = 0; i < count && i < segments.size(); ++i) {
+        out.push_back('/');
+        for (char c : segments[i]) {
+            if (c == '~') out += "~0";
+            else if (c == '/') out += "~1";
+            else out.push_back(c);
+        }
+    }
+    return out;
+}
+
+bool parse_array_index(std::string_view seg, size_t& out) {
+    if (seg.empty()) return false;
+    size_t v = 0;
+    for (char c : seg) {
+        if (c < '0' || c > '9') return false;
+        const size_t digit = static_cast<size_t>(c - '0');
+        if (v > (SIZE_MAX - digit) / 10u) return false;
+        v = v * 10u + digit;
+    }
+    out = v;
+    return true;
+}
+
+void merge_json_objects(JsonObject& dst, const JsonObject& src) {
+    for (const auto& [k, v] : src) {
+        if (auto* existing = find_field(dst, k)) {
+            if (existing->is_obj() && v.is_obj()) {
+                merge_json_objects(std::get<JsonObject>(existing->v), std::get<JsonObject>(v.v));
+            } else {
+                *existing = v;
+            }
+        } else {
+            dst.emplace_back(k, v);
+        }
+    }
+}
+
+void push_issue(std::vector<CatalogValidationIssue>& out,
+                std::string code,
+                std::string record_kind,
+                std::string_view record_id,
+                std::string field_path,
+                std::string message,
+                int32_t op_index,
+                std::string severity = "error") {
+    out.push_back(CatalogValidationIssue{
+        .code = std::move(code),
+        .severity = std::move(severity),
+        .record_kind = std::move(record_kind),
+        .record_id = std::string(record_id),
+        .field_path = std::move(field_path),
+        .message = std::move(message),
+        .op_index = op_index,
+    });
+}
+
+} // namespace
+
+std::optional<std::string> apply_json_patch_to_string(std::string_view raw_json,
+                                                      const std::vector<JsonPatchOp>& ops,
+                                                      std::string* out_error,
+                                                      std::string* out_field_path) {
+    JsonVal root;
+    std::string parse_err;
+    if (!json::MiniJsonParser(raw_json).parse(root, &parse_err) || !root.is_obj()) {
+        if (out_error) *out_error = "Invalid target JSON: " + (parse_err.empty() ? "expected object" : parse_err);
+        if (out_field_path) *out_field_path = "/";
+        return std::nullopt;
+    }
+
+    for (const auto& op : ops) {
+        if (op.path.empty()) {
+            if (op.kind == JsonPatchOp::Kind::Delete) {
+                if (out_error) *out_error = "Cannot delete root JSON object";
+                if (out_field_path) *out_field_path = "/";
+                return std::nullopt;
+            }
+            JsonVal val;
+            std::string verr;
+            if (!json::MiniJsonParser(op.value_json).parse(val, &verr) || !val.is_obj()) {
+                if (out_error) *out_error = "Root patch value must be a JSON object: " + verr;
+                if (out_field_path) *out_field_path = "/";
+                return std::nullopt;
+            }
+            if (op.kind == JsonPatchOp::Kind::Set) {
+                root = std::move(val);
+            } else {
+                merge_json_objects(std::get<JsonObject>(root.v), std::get<JsonObject>(val.v));
+            }
+            continue;
+        }
+
+        JsonVal* cur = &root;
+        for (size_t i = 0; i + 1 < op.path.size(); ++i) {
+            const std::string& seg = op.path[i];
+            if (cur->is_obj()) {
+                auto& obj = std::get<JsonObject>(cur->v);
+                JsonVal* next = find_field(obj, seg);
+                if (!next) {
+                    if (op.kind == JsonPatchOp::Kind::Delete) {
+                        cur = nullptr;
+                        break;
+                    }
+                    next = upsert_field(obj, seg, JsonVal{JsonObject{}});
+                }
+                cur = next;
+            } else if (cur->is_arr()) {
+                size_t idx = 0;
+                auto& arr = std::get<JsonArray>(cur->v);
+                if (!parse_array_index(seg, idx) || idx >= arr.size()) {
+                    if (op.kind == JsonPatchOp::Kind::Delete) {
+                        cur = nullptr;
+                        break;
+                    }
+                    if (out_error) *out_error = "Array index out of range in patch path";
+                    if (out_field_path) *out_field_path = format_json_pointer(op.path, i + 1);
+                    return std::nullopt;
+                }
+                cur = &arr[idx];
+            } else {
+                if (out_error) *out_error = "Cannot traverse non-container JSON field";
+                if (out_field_path) *out_field_path = format_json_pointer(op.path, i);
+                return std::nullopt;
+            }
+        }
+        if (!cur) continue; // Deleting an already-absent nested path is a safe no-op
+
+        const std::string& leaf = op.path.back();
+        if (op.kind == JsonPatchOp::Kind::Delete) {
+            if (cur->is_obj()) {
+                erase_field(std::get<JsonObject>(cur->v), leaf);
+            } else if (cur->is_arr()) {
+                size_t idx = 0;
+                auto& arr = std::get<JsonArray>(cur->v);
+                if (!parse_array_index(leaf, idx) || idx >= arr.size()) {
+                    if (out_error) *out_error = "Array index out of range for delete";
+                    if (out_field_path) *out_field_path = format_json_pointer(op.path, op.path.size());
+                    return std::nullopt;
+                }
+                arr.erase(arr.begin() + static_cast<ptrdiff_t>(idx));
+            } else {
+                if (out_error) *out_error = "Cannot delete field on non-container JSON value";
+                if (out_field_path) *out_field_path = format_json_pointer(op.path, op.path.size() - 1);
+                return std::nullopt;
+            }
+            continue;
+        }
+
+        JsonVal val;
+        std::string verr;
+        if (!json::MiniJsonParser(op.value_json).parse(val, &verr)) {
+            if (out_error) *out_error = "Invalid patch value JSON: " + verr;
+            if (out_field_path) *out_field_path = format_json_pointer(op.path, op.path.size());
+            return std::nullopt;
+        }
+
+        if (cur->is_obj()) {
+            auto& obj = std::get<JsonObject>(cur->v);
+            if (op.kind == JsonPatchOp::Kind::Merge) {
+                if (!val.is_obj()) {
+                    if (out_error) *out_error = "Merge patch value must be a JSON object";
+                    if (out_field_path) *out_field_path = format_json_pointer(op.path, op.path.size());
+                    return std::nullopt;
+                }
+                if (auto* existing = find_field(obj, leaf); existing && existing->is_obj()) {
+                    merge_json_objects(std::get<JsonObject>(existing->v), std::get<JsonObject>(val.v));
+                } else {
+                    upsert_field(obj, leaf, std::move(val));
+                }
+            } else {
+                upsert_field(obj, leaf, std::move(val));
+            }
+        } else if (cur->is_arr()) {
+            auto& arr = std::get<JsonArray>(cur->v);
+            size_t idx = 0;
+            if (leaf == "-") {
+                arr.push_back(std::move(val));
+            } else if (parse_array_index(leaf, idx) && idx <= arr.size()) {
+                if (idx == arr.size()) {
+                    arr.push_back(std::move(val));
+                } else if (op.kind == JsonPatchOp::Kind::Merge && arr[idx].is_obj() && val.is_obj()) {
+                    merge_json_objects(std::get<JsonObject>(arr[idx].v), std::get<JsonObject>(val.v));
+                } else {
+                    arr[idx] = std::move(val);
+                }
+            } else {
+                if (out_error) *out_error = "Invalid array index in patch path";
+                if (out_field_path) *out_field_path = format_json_pointer(op.path, op.path.size());
+                return std::nullopt;
+            }
+        } else {
+            if (out_error) *out_error = "Cannot set field on non-container JSON value";
+            if (out_field_path) *out_field_path = format_json_pointer(op.path, op.path.size() - 1);
+            return std::nullopt;
+        }
+    }
+
+    return json::serialize(root);
+}
+
+std::optional<std::string> validate_and_normalize_live_song_json(
+    std::string_view raw_json,
+    std::string_view expected_song_id,
+    std::string_view expected_pack_id,
+    int32_t op_index,
+    std::vector<CatalogValidationIssue>& out_issues) {
+    if (raw_json.empty()) {
+        push_issue(out_issues, "invalid_field", "song", expected_song_id, "/", "song_json is empty", op_index);
+        return std::nullopt;
+    }
+
+    JsonVal root;
+    std::string parse_err;
+    if (!json::MiniJsonParser(raw_json).parse(root, &parse_err) || !root.is_obj()) {
+        push_issue(out_issues, "invalid_json", "song", expected_song_id, "/",
+                   "Invalid song_json: " + (parse_err.empty() ? "expected JSON object" : parse_err), op_index);
+        return std::nullopt;
+    }
+
+    JsonVal song_val = std::move(root);
+    if (auto* songs_field = song_val.find_mut("songs")) {
+        if (!songs_field->is_arr() || songs_field->as_arr()->size() != 1 || !(*songs_field->as_arr())[0].is_obj()) {
+            push_issue(out_issues, "invalid_field", "song", expected_song_id, "/songs",
+                       "song_json 'songs' must be a 1-element object array", op_index);
+            return std::nullopt;
+        }
+        JsonVal inner = std::move(std::get<JsonArray>(songs_field->v)[0]);
+        song_val = std::move(inner);
+    }
+
+    const size_t before_errors = out_issues.size();
+    auto& song = std::get<JsonObject>(song_val.v);
+    if (auto* id_v = find_field(song, "id")) {
+        if (!id_v->is_str() || std::get<std::string>(id_v->v) != expected_song_id) {
+            push_issue(out_issues, "id_mismatch", "song", expected_song_id, "/id",
+                       "song_json id does not match song_id", op_index);
+        }
+    }
+    if (auto* set_v = find_field(song, "set")) {
+        if (set_v->is_str() && std::get<std::string>(set_v->v) != expected_pack_id) {
+            push_issue(out_issues, "pack_mismatch", "song", expected_song_id, "/set",
+                       "song_json set does not match pack_id", op_index);
+        }
+    }
+    if (auto* bb = find_field(song, "bpm_base")) {
+        if (!bb->is_num() || !std::isfinite(std::get<double>(bb->v)) || std::get<double>(bb->v) <= 0.0) {
+            push_issue(out_issues, "invalid_field", "song", expected_song_id, "/bpm_base",
+                       "bpm_base must be a positive finite number", op_index);
+        }
+    }
+    if (auto* side_v = find_field(song, "side")) {
+        if (!side_v->is_num() || !std::isfinite(side_v->as_num()) ||
+            std::trunc(side_v->as_num()) != side_v->as_num() ||
+            side_v->as_num() < 0.0 || side_v->as_num() > 3.0) {
+            push_issue(out_issues, "invalid_field", "song", expected_song_id, "/side",
+                       "side must be an integer in 0..3", op_index);
+        }
+    }
+
+    auto* diffs_v = find_field(song, "difficulties");
+    if (!diffs_v || !diffs_v->is_arr() || diffs_v->as_arr()->empty() || diffs_v->as_arr()->size() > 5) {
+        push_issue(out_issues, "invalid_difficulty", "song", expected_song_id, "/difficulties",
+                   "song_json 'difficulties' must contain 1 to 5 entries", op_index);
+    } else {
+        std::array<bool, 5> seen_rc{};
+        const auto& diffs = *diffs_v->as_arr();
+        for (size_t i = 0; i < diffs.size(); ++i) {
+            const std::string dpath = "/difficulties/" + std::to_string(i);
+            if (!diffs[i].is_obj()) {
+                push_issue(out_issues, "invalid_difficulty", "song", expected_song_id, dpath,
+                           "difficulty entry must be an object", op_index);
+                continue;
+            }
+            const auto* rc_v = diffs[i].find("ratingClass");
+            if (!rc_v || !rc_v->is_num() || !std::isfinite(rc_v->as_num()) ||
+                std::trunc(rc_v->as_num()) != rc_v->as_num() ||
+                rc_v->as_num() < 0.0 || rc_v->as_num() > 4.0) {
+                push_issue(out_issues, "invalid_difficulty", "song", expected_song_id, dpath + "/ratingClass",
+                           "difficulty ratingClass must be an integer in 0..4", op_index);
+                continue;
+            }
+            const size_t rc = static_cast<size_t>(rc_v->as_num());
+            if (seen_rc[rc]) {
+                push_issue(out_issues, "duplicate_difficulty", "song", expected_song_id, dpath + "/ratingClass",
+                           "duplicate difficulty ratingClass " + std::to_string(rc), op_index);
+                continue;
+            }
+            seen_rc[rc] = true;
+        }
+    }
+
+    if (out_issues.size() != before_errors) {
+        return std::nullopt;
+    }
+
+    std::string err;
+    auto normalized = normalize_live_song_json(json::serialize(song_val), expected_song_id, expected_pack_id, &err);
+    if (!normalized) {
+        push_issue(out_issues, "invalid_field", "song", expected_song_id, "/", err, op_index);
+        return std::nullopt;
+    }
+    return normalized;
+}
+
+std::optional<std::string> validate_and_normalize_live_pack_json(
+    std::string_view raw_json,
+    std::string_view expected_pack_id,
+    int32_t op_index,
+    std::vector<CatalogValidationIssue>& out_issues) {
+    if (raw_json.empty()) {
+        push_issue(out_issues, "invalid_field", "pack", expected_pack_id, "/", "pack_json is empty", op_index);
+        return std::nullopt;
+    }
+
+    JsonVal root;
+    std::string parse_err;
+    if (!json::MiniJsonParser(raw_json).parse(root, &parse_err) || !root.is_obj()) {
+        push_issue(out_issues, "invalid_json", "pack", expected_pack_id, "/",
+                   "Invalid pack_json: " + (parse_err.empty() ? "expected JSON object" : parse_err), op_index);
+        return std::nullopt;
+    }
+
+    JsonVal pack_val = std::move(root);
+    if (auto* packs_field = pack_val.find_mut("packs")) {
+        if (!packs_field->is_arr() || packs_field->as_arr()->size() != 1 || !(*packs_field->as_arr())[0].is_obj()) {
+            push_issue(out_issues, "invalid_field", "pack", expected_pack_id, "/packs",
+                       "pack_json 'packs' must be a 1-element object array", op_index);
+            return std::nullopt;
+        }
+        JsonVal inner = std::move(std::get<JsonArray>(packs_field->v)[0]);
+        pack_val = std::move(inner);
+    }
+
+    const size_t before_errors = out_issues.size();
+    auto& pack = std::get<JsonObject>(pack_val.v);
+    if (auto* id_v = find_field(pack, "id")) {
+        if (!id_v->is_str() || std::get<std::string>(id_v->v) != expected_pack_id) {
+            push_issue(out_issues, "id_mismatch", "pack", expected_pack_id, "/id",
+                       "pack_json id does not match pack_id", op_index);
+        }
+    }
+    if (auto* parent_v = find_field(pack, "pack_parent")) {
+        if (!parent_v->is_null() && !parent_v->is_str()) {
+            push_issue(out_issues, "invalid_field", "pack", expected_pack_id, "/pack_parent",
+                       "pack_parent must be a string or null", op_index);
+        } else if (parent_v->is_str() && parent_v->as_str() == expected_pack_id) {
+            push_issue(out_issues, "pack_parent_cycle", "pack", expected_pack_id, "/pack_parent",
+                       "Pack cannot be its own parent", op_index);
+        }
+    }
+
+    if (out_issues.size() != before_errors) {
+        return std::nullopt;
+    }
+
+    std::string err;
+    auto normalized = normalize_live_pack_json(json::serialize(pack_val), expected_pack_id, &err);
+    if (!normalized) {
+        push_issue(out_issues, "invalid_field", "pack", expected_pack_id, "/", err, op_index);
+        return std::nullopt;
+    }
+    return normalized;
+}
+
+std::string extract_pack_parent_from_json(std::string_view pack_json) {
+    auto root = json::parse(pack_json);
+    if (!root || !root->is_obj()) return {};
+    if (const auto* pp = root->find("pack_parent"); pp && pp->is_str()) {
+        return pp->as_str();
+    }
+    return {};
+}
+
 } // namespace ark::runtime

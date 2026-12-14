@@ -11,7 +11,7 @@
 #include "ark/core/hal.hpp"
 #include "ark/core/native_hook_registry.hpp"
 #include "game/views/gameplay_views.hpp"
-#include "gameplay_service/timing_port.hpp"
+#include "gameplay_service/audio_clock_sync.hpp"
 
 namespace ark::runtime {
 
@@ -59,6 +59,7 @@ public:
     [[nodiscard]] bool is_relaunching() const noexcept override;
     bool set_timing_policy(TimingPolicy policy) override;
     [[nodiscard]] TimingPolicy timing_policy() const noexcept override;
+    [[nodiscard]] std::optional<ClockSample> clock_sample() const override;
     [[nodiscard]] static int32_t compute_seek_delta(int32_t current_time_ms,
                                                     int32_t current_seek_ms,
                                                     int32_t target_ms) noexcept;
@@ -82,6 +83,7 @@ public:
 
 private:
     void reset_controls();
+    void reset_clock_history(bool reset_offsets);
     bool require_offline_and_latch(std::string_view reason);
     void* active_game_model() const;
     void* active_chart_clock() const;
@@ -110,11 +112,9 @@ private:
     std::atomic<bool> previewing_notes_{false};
     std::atomic<int32_t> chart_time_ms_{-3000};
     std::atomic<int64_t> last_real_ms_{0};
-    std::atomic<int64_t> last_smooth_sync_ms_{0};
+    AudioClockSync sync_;
     std::atomic<int64_t> relaunch_guard_until_{0};
     std::atomic<void*> relaunching_scene_{nullptr};
-    std::atomic<bool> scale_device_offset_{true};
-    std::atomic<bool> smooth_audio_sync_{true};
     bool captured_base_offset_ = false;
     int32_t base_total_offset_ms_ = 0;
     int32_t base_aff_offset_ms_ = 0;

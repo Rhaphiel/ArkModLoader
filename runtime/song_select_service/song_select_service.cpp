@@ -145,7 +145,7 @@ bool evaluate_launch_gates(SongSelectRuntimeState& st, const PlayLaunchRequest& 
                            std::string* out_reason) {
     if (catalog && !req.song_id.empty()) {
         std::string hint;
-        if (!catalog->evaluate_song_unlocked(req.song_id, &hint)) {
+        if (!catalog->evaluate_chart_unlocked(req.song_id, req.difficulty, &hint)) {
             if (out_reason) *out_reason = hint.empty() ? "Locked by custom unlock rule" : hint;
             return false;
         }
@@ -1078,8 +1078,21 @@ std::vector<SongViewEntry> SongSelectService::get_visible_songs(std::string_view
         }
 
         std::string hint;
-        e.unlocked = catalog_->evaluate_song_unlocked(s.id, &hint);
+        e.unlocked = catalog_->evaluate_chart_unlocked(s.id, score_diff, &hint);
         e.lock_hint = std::move(hint);
+
+        if (parser_ext_ && parser_ext_->has_field_appliers("song", "song_select_display")) {
+            const auto rec_json = catalog_->read_record_json(CatalogRecordKind::Song, s.id);
+            FieldApplyDisplayState ds{e.display_title, e.display_artist, e.display_jacket, e.unlocked, e.lock_hint, false};
+            parser_ext_->apply_song_select_display(s.id, score_diff, rec_json ? std::string_view(*rec_json) : std::string_view{}, ds);
+            if (ds.changed) {
+                e.display_title = std::move(ds.title);
+                e.display_artist = std::move(ds.artist);
+                e.display_jacket = std::move(ds.jacket);
+                e.unlocked = ds.unlocked;
+                e.lock_hint = std::move(ds.lock_hint);
+            }
+        }
         out.push_back(std::move(e));
     });
 
@@ -1274,6 +1287,24 @@ void SongSelectService::cache_native_song_ptr(std::string_view song_id, void* so
     state_->song_ptr_cache[std::string(song_id)] = song_ptr;
 }
 
+void SongSelectService::invalidate_song_cache(const std::vector<std::string>& song_ids) {
+    std::lock_guard lock(state_->mutex);
+    if (song_ids.empty()) {
+        state_->song_ptr_cache.clear();
+        state_->last_validated_song_ptr = nullptr;
+        return;
+    }
+    for (const auto& id : song_ids) {
+        auto it = state_->song_ptr_cache.find(id);
+        if (it != state_->song_ptr_cache.end()) {
+            if (state_->last_validated_song_ptr == it->second) {
+                state_->last_validated_song_ptr = nullptr;
+            }
+            state_->song_ptr_cache.erase(it);
+        }
+    }
+}
+
 void* SongSelectService::resolve_native_song(std::string_view song_id) const {
     if (song_id.empty()) return nullptr;
     NativeSongLookupFn override_fn;
@@ -1367,25 +1398,48 @@ bool SongSelectService::launch_song_with_options(std::string_view song_id,
     }
 
     const int32_t clamped_diff = std::clamp(difficulty, 0, 4);
-    if (options.partner_id) {
-        (void)set_partner(*options.partner_id);
+    PlayLaunchOptions effective_opts = options;
+    if (parser_ext_ && parser_ext_->has_field_appliers("song", "before_launch")) {
+        const auto rec_json = catalog_ ? catalog_->read_record_json(CatalogRecordKind::Song, song_id) : std::nullopt;
+        FieldApplyLaunchState ls{};
+        ls.scroll_speed = effective_opts.scroll_speed;
+        parser_ext_->apply_before_launch(
+            song_id, clamped_diff, effective_opts.game_mode,
+            rec_json ? std::string_view(*rec_json) : std::string_view{}, ls);
+        if (!ls.allow) {
+            if (out_error) {
+                *out_error = ls.deny_reason.empty()
+                                 ? "Launch blocked by extension field consumer"
+                                 : ls.deny_reason;
+            }
+            return false;
+        }
+        if (ls.scroll_speed) effective_opts.scroll_speed = ls.scroll_speed;
+        if (ls.title) effective_opts.title = *ls.title;
+        if (ls.artist) effective_opts.artist = *ls.artist;
+        if (ls.jacket_path) effective_opts.jacket_path = *ls.jacket_path;
+        if (ls.aff_override) effective_opts.aff_override = *ls.aff_override;
+    }
+
+    if (effective_opts.partner_id) {
+        (void)set_partner(*effective_opts.partner_id);
     }
 
     PlayLaunchRequest req;
     req.song_id = std::string(song_id);
     req.difficulty = clamped_diff;
-    req.game_mode = options.game_mode;
+    req.game_mode = effective_opts.game_mode;
     req.programmatic = true;
-    req.partner_id = options.partner_id.value_or(get_partner());
-    req.has_aff_override = !options.aff_override.empty();
-    req.scroll_speed = options.scroll_speed.value_or(0.0f);
+    req.partner_id = effective_opts.partner_id.value_or(get_partner());
+    req.has_aff_override = !effective_opts.aff_override.empty();
+    req.scroll_speed = effective_opts.scroll_speed.value_or(0.0f);
 
     if (!check_launch_gates(req, out_error)) {
         return false;
     }
 
     bool queued_pending_opts = false;
-    if (options.has_offline_gameplay_overrides()) {
+    if (effective_opts.has_offline_gameplay_overrides()) {
         if (!gameplay_) {
             if (out_error) *out_error = "GameplayContext unavailable for offline launch overrides";
             return false;
@@ -1393,15 +1447,15 @@ bool SongSelectService::launch_song_with_options(std::string_view song_id,
         SandboxLaunchOptions sb;
         sb.song_id = req.song_id;
         sb.difficulty = clamped_diff;
-        sb.side = options.side;
-        sb.track_texture = options.track_texture;
-        sb.background_texture = options.background_texture;
-        sb.title = options.title;
-        sb.artist = options.artist;
-        sb.difficulty_text = options.difficulty_text;
-        sb.jacket_path = options.jacket_path;
-        sb.aff_override = options.aff_override;
-        sb.scroll_speed = options.scroll_speed;
+        sb.side = effective_opts.side;
+        sb.track_texture = effective_opts.track_texture;
+        sb.background_texture = effective_opts.background_texture;
+        sb.title = effective_opts.title;
+        sb.artist = effective_opts.artist;
+        sb.difficulty_text = effective_opts.difficulty_text;
+        sb.jacket_path = effective_opts.jacket_path;
+        sb.aff_override = effective_opts.aff_override;
+        sb.scroll_speed = effective_opts.scroll_speed;
         sb.blank = false;
         sb.suppress_finish = false;
         if (!gameplay_->queue_pending_launch_options(std::move(sb), out_error)) {
@@ -1420,25 +1474,25 @@ bool SongSelectService::launch_song_with_options(std::string_view song_id,
         {
             std::lock_guard lock(st.mutex);
             st.last_launch = req;
-            st.last_launch_options = options;
+            st.last_launch_options = effective_opts;
             st.cur_song_id = req.song_id;
             st.cur_difficulty = clamped_diff;
         }
         // ARM64 disassembly of SongSelectScene::songSelected (0x15A00E8):
         //   15a0120: tbz w5, #0, 0x15a0150
         // w5 (arg5) MUST be true to enter the GameScene launch path; false only previews/checks song state!
-        orig(scene, song_ptr, clamped_diff, options.game_mode, nullptr, /*confirm_play=*/true, false);
+        orig(scene, song_ptr, clamped_diff, effective_opts.game_mode, nullptr, /*confirm_play=*/true, false);
         return true;
     }
 
     {
         std::lock_guard lock(st.mutex);
         st.last_launch = req;
-        st.last_launch_options = options;
+        st.last_launch_options = effective_opts;
         st.cur_song_id = req.song_id;
         st.cur_difficulty = clamped_diff;
     }
-    const bool launched = fallback_launcher(req.song_id, clamped_diff, options.game_mode, out_error);
+    const bool launched = fallback_launcher(req.song_id, clamped_diff, effective_opts.game_mode, out_error);
     if (!launched && queued_pending_opts && gameplay_) {
         gameplay_->clear_pending_sandbox();
     }
@@ -1462,7 +1516,7 @@ bool SongSelectService::retry_last_song(std::string* out_error) {
 
 void SongSelectService::notify_play_result(const PlayResultInfo& result, int32_t gauge_type) {
     if (catalog_ && !result.song_id.empty()) {
-        catalog_->record_play_progress(result.song_id, result.score, result.cleared);
+        catalog_->record_play_progress(result.song_id, result.score, result.cleared, result.difficulty);
     }
 
     CompletedRunRecord rec;

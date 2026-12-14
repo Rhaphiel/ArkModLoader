@@ -8,8 +8,25 @@ local perf_monitor = require("ui.perf_monitor")
 
 local M = {}
 
-local function try_share_zip(zip_path, title)
-    if ark.platform and ark.platform.share_file and type(zip_path) == "string" and zip_path ~= "" then
+local function try_share_zip(zip_path, title, ctx_rebuild)
+    if type(zip_path) ~= "string" or zip_path == "" then return end
+    local state = common.state
+    local pst = (ark.platform and ark.platform.status) and ark.platform.status() or nil
+    if pst and pst.jni_bridge_available and ark.platform.export_file_to_directory then
+        local fname = common.basename_of(zip_path)
+        local req_id = ark.platform.export_file_to_directory(
+            zip_path, fname, "application/zip",
+            function(ok, exported_path, err)
+                if ok and type(exported_path) == "string" and exported_path ~= "" then
+                    state.status_text = (title or "导出") .. "已保存至: " .. common.truncate_str(exported_path, 48)
+                elseif err and err ~= "" and err ~= "Cancelled" then
+                    state.status_text = "自选目录导出失败，已保留默认路径: " .. common.basename_of(zip_path)
+                end
+                if state.panel_open and ctx_rebuild then ctx_rebuild(true) end
+            end)
+        if req_id then return end
+    end
+    if ark.platform and ark.platform.share_file then
         pcall(ark.platform.share_file, zip_path, "application/zip", title or "ArkModLoader")
     end
 end
@@ -85,7 +102,7 @@ function M.render(ctx)
                 if res and res.ok then
                     state.status_text = string.format("备份成功：%s（%d 个文件，%d 个 Mod）",
                         common.basename_of(res.archive_path), res.file_count or 0, #(res.included_mods or {}))
-                    try_share_zip(res.archive_path, "ArkModLoader 全量备份")
+                    try_share_zip(res.archive_path, "ArkModLoader 全量备份", ctx.rebuild_panel)
                 else
                     state.status_text = "备份失败: " .. common.truncate_str((res and res.error) or "未知错误", 42)
                 end
@@ -189,7 +206,7 @@ function M.render(ctx)
                 if res and res.ok then
                     state.status_text = string.format("日志已导出：%s（%d 个文件）",
                         common.basename_of(res.archive_path), res.file_count or 0)
-                    try_share_zip(res.archive_path, "ArkModLoader 诊断日志")
+                    try_share_zip(res.archive_path, "ArkModLoader 诊断日志", ctx.rebuild_panel)
                 else
                     state.status_text = "导出日志失败: " .. common.truncate_str((res and res.error) or "未知错误", 42)
                 end

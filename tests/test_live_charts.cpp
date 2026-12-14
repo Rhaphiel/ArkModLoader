@@ -22,6 +22,7 @@
 #include "ark/core/rtti_resolver.hpp"
 #include "ark/core/signature_resolver.hpp"
 #include "ark/core/vfs.hpp"
+#include "chart_pipeline/chart_compilation_service.hpp"
 #include "chart_service/catalog_service.hpp"
 #include "cocos312/game_string.hpp"
 #include "cocos312/node_abi.hpp"
@@ -533,7 +534,10 @@ void test_live_chart_mutation_hot_rebuild_and_scroll_speed_decoupling() {
     });
     ARK_CHECK(catalog.reload());
 
+    ChartCompilationService pipeline(&isolator);
+    pipeline.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
     GameplayContext gctx(&bridge, &isolator);
+    gctx.bind_chart_pipeline(&pipeline);
     gctx.bind_vfs(&vfs_svc);
     gctx.set_sandbox_mode(ARK_SANDBOX_STANDARD);
     gctx.attach_game_scene(scene_buf.data(), "sayonarahatsukoi", 2);
@@ -582,8 +586,11 @@ void test_live_chart_mutation_hot_rebuild_and_scroll_speed_decoupling() {
     sb.ui = &bridge;
     sb.gameplay = &gctx;
     sb.catalog = &catalog;
+    sb.chart_pipeline = &pipeline;
     sb.sandbox_mode = ARK_SANDBOX_OFFLINE;
     ark::tests::TestLuaHost lua(std::move(sb));
+    lua.set_mod_capabilities("m23_mod", ARK_CAP_TIMELINE_CONTROL | ARK_CAP_CUSTOM_CHART);
+    lua.set_mod_experimental_apis("m23_mod", true);
     lua.dispatch_scene_enter("GameScene", gs_root);
 
     std::string err;
@@ -595,6 +602,7 @@ void test_live_chart_mutation_hot_rebuild_and_scroll_speed_decoupling() {
         -- Read live doc loaded from VFS
         local doc = ark.game.get_chart_doc()
         assert(doc ~= nil and doc.revision == 3 and doc.audio_offset == 10)
+        assert(doc.events[1].source_start == nil) -- a live snapshot has no stable source buffer
         assert(#doc.events == 3)
 
         -- Verify decoupled scroll timing state via ark.game.get_scroll_speed() & ark.game.get_scene()
@@ -646,9 +654,25 @@ void test_live_chart_mutation_hot_rebuild_and_scroll_speed_decoupling() {
         local spd2 = ark.game.get_scroll_speed()
         assert(math.abs(spd2 - 5.5) < 0.01)
 
+        -- Every callback gets an independent view of the same pass.
+        local pass, seen = nil, 0
+        local pipe = ark.chart_pipeline
+        assert(pipe.on_aff_preprocess(function(text, ctx)
+            assert(ctx.origin == "rebuild" and ctx.song_id == "sayonarahatsukoi")
+            assert(ctx.revision == 7 and ctx.scene_generation == ark.game.get_scene_generation())
+            assert(ctx.difficulty == 2 and ctx.parse_mode == nil)
+            pass, ctx.song_id = ctx.pass_id, "local edit"
+            return text .. "(900,3);\n"
+        end, 10) > 0)
+        assert(pipe.on_aff_preprocess(function(text, ctx)
+            assert(pass and ctx.pass_id == pass and ctx.song_id == "sayonarahatsukoi")
+            assert(text:find("(900,3);", 1, true))
+            seen = seen + 1
+        end, 0) > 0)
+
         -- Replace whole AFF text cleanly
         local ok3, r3 = ark.game.apply_chart_aff("AudioOffset:0\n-\ntiming(0,200.00,4.00);\n(500,1);\n", { expected_revision = 7 })
-        assert(ok3 and r3 == 8)
+        assert(ok3 and r3 == 8 and seen == 1)
         assert(#ark.game.get_chart_doc().events == 2)
 
         -- Save root handle for stale post-exit test
@@ -658,6 +682,7 @@ void test_live_chart_mutation_hot_rebuild_and_scroll_speed_decoupling() {
     ARK_CHECK(swap_count == 5); // add_note + edit_chart + clear bpm_base + scroll_speed + apply_chart_aff
     ARK_CHECK(std::fabs(last_swapped_speed - 5.5f) < 1e-4f);
     ARK_CHECK(last_swapped_aff.find("timing(0,200.00,4.00);") != std::string::npos);
+    ARK_CHECK(last_swapped_aff.find("(900,3);") != std::string::npos);
 
     // 3. Stale GameScene root write MUST fail explicitly after GameScene exits!
     lua.dispatch_scene_exit("GameScene", gs_root);

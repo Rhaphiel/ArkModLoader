@@ -9,6 +9,7 @@
 #include "host/runtime_module.hpp"
 #include "host/service_locator.hpp"
 #include "song_select_service/song_select_port.hpp"
+#include "ui_service/scene_lifecycle_port.hpp"
 #include "ui_service/ui_tree_port.hpp"
 #include "vfs_service/vfs_port.hpp"
 
@@ -16,6 +17,7 @@ namespace ark::runtime {
 
 struct I18nThemeDeps {
     IAudioPort* audio = nullptr;
+    ISceneLifecyclePort* scene_lifecycle = nullptr;
     ISongSelectPort* song_select = nullptr;
     IUiTreePort* ui_tree = nullptr;
     IVfsPort* vfs = nullptr;
@@ -34,6 +36,7 @@ public:
         (void)services;
         (void)facets;
         deps_.audio = services.get<IAudioPort>();
+        deps_.scene_lifecycle = services.get<ISceneLifecyclePort>();
         deps_.song_select = services.get<ISongSelectPort>();
         deps_.ui_tree = services.get<IUiTreePort>();
         deps_.vfs = services.get<IVfsPort>();

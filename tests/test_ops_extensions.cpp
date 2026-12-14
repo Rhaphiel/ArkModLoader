@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "ark/core/crypto.hpp"
+#include "ark/core/json.hpp"
 #include "ark/core/loader.hpp"
 #include "ark_diagnostics_api.h"
 #include "ark_platform_bridge_api.h"
@@ -313,9 +314,15 @@ void test_diagnostics_extension_export_and_chunked_upload() {
     const auto summary = host.start(std::move(cfg));
     ARK_CHECK(summary.error.empty() && host.is_started());
 
-    // Attach mock platform callbacks for clipboard / share / platform diagnostics
+    // Attach mock platform callbacks for clipboard / share / directory export / platform diagnostics
     std::string clipboard_text;
     std::string shared_file;
+    std::string alert_body;
+    std::string picked_export_src;
+    std::string picked_export_name;
+    const fs::path custom_dir = root / "user_chosen_exports";
+    const fs::path picked_dir = root / "saf_picked_exports";
+    fs::create_directories(picked_dir, ec);
     auto* pb = host.service<PlatformBridgeService>();
     ARK_CHECK(pb != nullptr);
     PlatformBridgeService::JniDispatch disp;
@@ -326,6 +333,20 @@ void test_diagnostics_extension_export_and_chunked_upload() {
     disp.share_file = [&](const std::string& p, const std::string&, const std::string&, std::string&) {
         shared_file = p;
         return true;
+    };
+    disp.show_alert = [&](uint64_t req_id, const std::string&, const std::string& msg, const std::string&) {
+        alert_body = msg;
+        pb->post_dialog_result(req_id, true, "");
+    };
+    disp.export_file_to_directory = [&](uint64_t req_id, const std::string& src_path,
+                                        const std::string& suggested_name, const std::string&) {
+        picked_export_src = src_path;
+        picked_export_name = suggested_name;
+        const fs::path dst = picked_dir / suggested_name;
+        std::error_code copy_ec;
+        fs::copy_file(src_path, dst, fs::copy_options::overwrite_existing, copy_ec);
+        pb->post_picker_result(req_id, !copy_ec, copy_ec ? "" : dst.generic_string(),
+                               copy_ec ? copy_ec.message() : "");
     };
     pb->bind_jni_dispatch(std::move(disp));
 
@@ -350,6 +371,65 @@ void test_diagnostics_extension_export_and_chunked_upload() {
     const std::string exported = read_text_file(exp_path);
     ARK_CHECK(exported.find("TAIL_MARKER_OK") != std::string::npos);
     ARK_CHECK(!clipboard_text.empty() || !shared_file.empty());
+
+    // Custom export directory via C-ABI: explicit dest_dir & persisted set_export_dir/get_export_dir
+    ARK_CHECK(ARK_API_HAS_FIELD(diag_api, ArkDiagnosticsAPI, export_logs_to_dir));
+    ARK_CHECK(ARK_API_HAS_FIELD(diag_api, ArkDiagnosticsAPI, set_export_dir));
+    ARK_CHECK(ARK_API_HAS_FIELD(diag_api, ArkDiagnosticsAPI, get_export_dir));
+    char custom_exp_path[512]{};
+    ARK_CHECK(diag_api->export_logs_to_dir(custom_dir.generic_string().c_str(),
+                                           custom_exp_path, sizeof(custom_exp_path), notice, sizeof(notice)));
+    ARK_CHECK(fs::is_regular_file(custom_exp_path));
+    ARK_CHECK(fs::path(custom_exp_path).parent_path() == custom_dir);
+    ARK_CHECK(read_text_file(custom_exp_path).find("TAIL_MARKER_OK") != std::string::npos);
+
+    ARK_CHECK(diag_api->set_export_dir(custom_dir.generic_string().c_str(), err_buf, sizeof(err_buf)));
+    char saved_dir[512]{};
+    ARK_CHECK(diag_api->get_export_dir(saved_dir, sizeof(saved_dir)));
+    ARK_CHECK(std::string_view(saved_dir) == custom_dir.generic_string());
+    char default_via_saved[512]{};
+    ARK_CHECK(diag_api->export_logs(default_via_saved, sizeof(default_via_saved), notice, sizeof(notice)));
+    ARK_CHECK(fs::is_regular_file(default_via_saved));
+    ARK_CHECK(fs::path(default_via_saved).parent_path() == custom_dir);
+    ARK_CHECK(diag_api->set_export_dir("", err_buf, sizeof(err_buf)));
+    ARK_CHECK(diag_api->get_export_dir(saved_dir, sizeof(saved_dir)));
+    ARK_CHECK(saved_dir[0] == '\0');
+
+    // Interactive OS directory picker export via PlatformBridgeAPI::export_file_to_directory + Escape Hatch ZIP export
+    const auto eh_res = host.execute_escape_hatch_action(EscapeHatchAction::ExportLogs);
+    ARK_CHECK(eh_res.ok && fs::is_regular_file(eh_res.artifact_path));
+    bool picker_done = false;
+    bool picker_ok = false;
+    std::string picker_out;
+    const uint64_t exp_req = pb->export_file_to_directory(
+        "ark.diagnostics", eh_res.artifact_path, "escape_hatch_logs.zip", "application/zip",
+        [&](uint64_t, bool ok, const std::string& exported_loc, const std::string&) {
+            picker_done = true;
+            picker_ok = ok;
+            picker_out = exported_loc;
+        });
+    ARK_CHECK(exp_req != 0);
+    ARK_CHECK(pump_until(host, [&]() { return picker_done; }));
+    ARK_CHECK(picker_ok && fs::is_regular_file(picker_out));
+    ARK_CHECK(fs::path(picker_out).parent_path() == picked_dir);
+    ARK_CHECK(fs::path(picker_out).filename() == "escape_hatch_logs.zip");
+
+    // Lua ark.diagnostics.export_logs_to_picked_dir() triggers OS picker & updates last_export_path
+    auto* sh = host.lua_host();
+    ARK_CHECK(sh != nullptr);
+    sh->set_mod_capabilities("diag_tester", ARK_CAP_PLATFORM_UI);
+    std::string lua_err;
+    ARK_CHECK(sh->execute_script(
+        "diag_tester", 0,
+        "local ok, note = ark.diagnostics.export_logs_to_picked_dir()\n"
+        "assert(ok == true and type(note) == 'string')\n",
+        &lua_err));
+    ARK_CHECK(pump_until(host, [&]() {
+        ArkDiagnosticsStatus st{};
+        return diag_api->get_status(&st) &&
+               std::string_view(st.last_export_path).find("saf_picked_exports") != std::string_view::npos;
+    }));
+    ARK_CHECK(alert_body.find("saf_picked_exports") != std::string::npos);
 
     // Official *.lowiro.com and non-HTTPS remote URLs must be rejected
     ARK_CHECK(!diag_api->configure_uploader("https://webapi.lowiro.com/diag", "tok", true, err_buf, sizeof(err_buf)));
@@ -774,6 +854,68 @@ void test_runtime_unaffected_without_ops_extensions() {
     fs::remove_all(root, ec);
 }
 
+void test_emulator_test_mod_boot_suites_pass_on_host() {
+    using namespace runtime;
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path root = fs::temp_directory_path() / ("ark-emu-mod-host-" + std::to_string(stamp));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "mods", ec);
+
+    const fs::path src_mod = fs::path(__FILE__).parent_path() / "fixtures" / "sdk_310_emulator_test_mod";
+    ARK_CHECK(fs::is_regular_file(src_mod / "mod.json") && fs::is_regular_file(src_mod / "main.lua"));
+    const fs::path dst_mod = root / "mods" / "ark.sdk_310_emulator_test";
+    fs::copy(src_mod, dst_mod, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    ARK_CHECK(!ec);
+
+    // Enable the automated emulator test mod and grant its file_import (1<<13 = 8192) consent
+    {
+        std::ofstream st(root / "mods_state.dat", std::ios::binary | std::ios::trunc);
+        st << "ark.sdk_310_emulator_test=1\n";
+        st << "consent:ark.sdk_310_emulator_test=8192\n";
+    }
+
+    RuntimeHostConfig cfg;
+    configure_first_party_extensions(cfg);
+    cfg.open_first_party_extension = make_test_first_party_dso_opener();
+    cfg.platform = "host-test";
+    cfg.base_files_dir = root.generic_string();
+    cfg.auto_provision_builtin_manager = false;
+    cfg.image = std::make_unique<DummyBinaryImage>();
+    cfg.hook_backend = std::make_unique<NullHookBackend>();
+    cfg.storage = std::make_unique<TempDirectoryStorage>(root);
+
+    RuntimeHost host;
+    const auto summary = host.start(std::move(cfg));
+    ARK_CHECK(summary.error.empty() && host.is_started());
+
+    const fs::path report_file =
+        root / "mod_data" / "ark.sdk_310_emulator_test" / "files" / "last_emulator_report.json";
+    if (!fs::is_regular_file(report_file)) {
+        std::cerr << "[test_emulator_test_mod_boot_suites_pass_on_host] missing report_file; discovered="
+                  << summary.reload.discovered << " loaded=" << summary.reload.loaded
+                  << " quarantined=" << summary.reload.quarantined << "\n";
+    }
+    ARK_CHECK(fs::is_regular_file(report_file));
+    const std::string raw = read_text_file(report_file);
+    auto parsed = core::json::parse(raw);
+    ARK_CHECK(parsed && parsed->is_obj());
+    const auto* totals = parsed->find("totals");
+    ARK_CHECK(totals && totals->is_obj());
+    const int passed = static_cast<int>(totals->find("passed") ? totals->find("passed")->as_num(0) : 0);
+    const int failed = static_cast<int>(totals->find("failed") ? totals->find("failed")->as_num(0) : -1);
+    if (failed != 0) {
+        std::cerr << "[test_emulator_test_mod_boot_suites_pass_on_host] report=" << raw << "\n";
+    }
+    ARK_CHECK(failed == 0);
+    ARK_CHECK(passed >= 8);
+
+    host.shutdown();
+    fs::remove_all(root, ec);
+}
+
+ARK_REGISTER_TEST(ops_extensions, test_emulator_test_mod_boot_suites_pass_on_host);
 ARK_REGISTER_TEST(ops_extensions, test_runtime_unaffected_without_ops_extensions);
 ARK_REGISTER_TEST(ops_extensions, test_ops_extensions_survive_safe_mode);
 ARK_REGISTER_TEST(ops_extensions, test_diagnostics_extension_export_and_chunked_upload);

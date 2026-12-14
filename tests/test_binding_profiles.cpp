@@ -1930,6 +1930,8 @@ void test_multi_version_gate_patches_and_upload_rvas() {
         NativeHookRegistry reg(&img, &backend);
         ChartCompilationService svc;
         (void)svc.install(img, reg, nullptr);
+        ARK_CHECK(svc.status().camera_control_gate_available && svc.status().scene_control_gate_available);
+        ARK_CHECK(!svc.status().aff_parse_hooked && !svc.status().arc_material_hooked);
 
         svc.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
         ExtendedChartRulesConfig rules{};
@@ -1953,6 +1955,7 @@ void test_multi_version_gate_patches_and_upload_rvas() {
         }
         svc.uninstall();
 
+        ARK_CHECK(!svc.status().camera_control_gate_available && !svc.status().scene_control_gate_available);
         SyntheticGateImage incomplete(true);
         class InlineCapableBackend final : public IHookBackend {
         public:
@@ -1968,6 +1971,7 @@ void test_multi_version_gate_patches_and_upload_rvas() {
         ARK_CHECK(!patches.has_patch("ChartCompile.camera_control_gate"));
         ARK_CHECK(!patches.apply_patch("test.mod", "ChartCompile.camera_control_gate"));
         (void)svc.install(incomplete, incomplete_reg, nullptr);
+        ARK_CHECK(!svc.status().camera_control_gate_available && svc.status().scene_control_gate_available);
         ARK_CHECK(!svc.set_extended_chart_rules("test.mod", rules));
         ARK_CHECK(!svc.camera_control_gate_patch());
         svc.uninstall();

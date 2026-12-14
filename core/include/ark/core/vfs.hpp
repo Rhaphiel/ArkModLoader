@@ -24,6 +24,32 @@ struct VfsResolution {
     bool is_virtual_alias = false;
 };
 
+enum class VfsAssetSource : uint8_t {
+    Missing = 0,
+    ExactFile = 1,
+    DirectoryMount = 2,
+    RewriteRule = 3,
+    ApkOrBase = 4,
+};
+
+struct VfsAssetDescription {
+    bool exists = false;
+    std::string virtual_path;
+    VfsAssetSource source = VfsAssetSource::Missing;
+    std::string owner_mod_id;
+    std::string scope;
+    std::string host_path;
+    std::string virtual_target;
+    int32_t priority = 0;
+    uint32_t layer_count = 0;
+    uint64_t mount_generation = 0;
+    uint64_t size_bytes = 0;
+    int64_t mtime_ms = 0;
+    bool is_override = false;
+    bool is_virtual_alias = false;
+    std::string active_scene;
+};
+
 struct VfsMountOptions {
     bool dynamic_host_dir = false;
 };
@@ -113,14 +139,25 @@ public:
     void unmount_mod(std::string_view mod_id);
     void clear();
     void invalidate_caches() const;
+    size_t invalidate_scope(std::string_view mod_id,
+                            std::string_view scope = {},
+                            bool unmount = false,
+                            bool clear_rewrites = false);
 
     [[nodiscard]] std::optional<VfsResolution> resolve(std::string_view raw_game_path,
                                                        bool allow_rewrite_rules = true) const;
     [[nodiscard]] std::optional<VfsResolution> resolve_normalized(const std::string& canonical_path,
                                                                   bool allow_rewrite_rules = true) const;
+    [[nodiscard]] VfsAssetDescription describe_asset(std::string_view raw_game_path,
+                                                     bool allow_rewrite_rules = true) const;
+    [[nodiscard]] static bool owner_matches_scope_public(std::string_view entry_owner,
+                                                         std::string_view target_owner) noexcept;
 
     [[nodiscard]] size_t mount_count() const;
     [[nodiscard]] size_t rewrite_rule_count() const;
+    [[nodiscard]] uint64_t mount_generation() const noexcept {
+        return mount_generation_.load(std::memory_order_acquire);
+    }
 
 private:
     struct MountEntry {

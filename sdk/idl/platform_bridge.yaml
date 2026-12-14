@@ -12,7 +12,7 @@ c_api:
     - stdint.h
   mod_id: ark
   api_name: platform_bridge
-  version: "1.4"
+  version: "1.5"
   declarations:
     - kind: macro
       name: ARK_PLATFORM_BRIDGE_API_MOD_ID
@@ -22,7 +22,7 @@ c_api:
       value: "\"platform_bridge\""
     - kind: macro
       name: ARK_PLATFORM_BRIDGE_API_VERSION
-      value: "0x00010004u"
+      value: "0x00010005u"
     - kind: struct
       name: ArkFormFieldSpec
       fields:
@@ -298,6 +298,10 @@ c_api:
           return_type: int32_t
           params: "ArkSafeAreaInsets* out_insets"
           lua_equiv: ark.platform.get_safe_area_insets
+        - name: export_file_to_directory
+          return_type: uint64_t
+          params: "const char* owner_mod_id, const char* src_path, const char* suggested_name, const char* mime_type, ArkPickerResultFn cb, void* user_data"
+          lua_equiv: ark.platform.export_file_to_directory
 lua:
   codecs:
     encoders:
@@ -375,6 +379,8 @@ lua:
           source_file: runtime/lua_projection/import_assets_lua_bind.cpp
         - name: read_import_text
           c_fn: lua_platform_read_import_text
+          signature: "(directory: string, relative: string) -> string?, string?"
+          doc: "Read authorized text. UTF-16 LE/BE with BOM is converted to UTF-8. NUL is rejected. Input and output limit: 2 MiB, or 16 MiB for .aff."
           capability: ARK_CAP_FILE_IMPORT
           tier: privileged
           thread: main_gl
@@ -852,6 +858,91 @@ lua:
           c_equiv: ArkPlatformBridgeAPI.get_safe_area_insets
           signature: "() -> table"
           doc: "Query display cutout / notch / Dynamic Island safe area insets (top, bottom, left, right) mapped to Cocos2d-x design coordinates"
+        - name: export_file_to_directory
+          bind:
+            service: PlatformBridgeService
+            function: export_file_to_directory_lua
+            args:
+              - [host]
+              - [mod_id]
+              - [lua_state]
+            capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'"]
+            missing: "platform_bridge unavailable"
+            result: nil_error
+            nil_error_kind: integer
+          c_fn: lua_platform_export_file_to_directory
+          capability: ARK_CAP_PLATFORM_UI
+          tier: privileged
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/platform_lua_bind.cpp
+          c_equiv: ArkPlatformBridgeAPI.export_file_to_directory
+          signature: "(src_path: string, suggested_name?: string, mime_type?: string, callback: function) -> integer?, string?"
+          doc: "Open the OS directory picker (Android SAF / iOS Files) and export a local file into the user-selected directory"
+        - name: watch_store
+          bind:
+            service: PlatformBridgeService
+            function: watch_store_lua
+            args:
+              - [host]
+              - [mod_id]
+              - [lua_state]
+            capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'"]
+            missing: "platform_bridge unavailable"
+            result: nil_error
+            nil_error_kind: integer
+          c_fn: lua_platform_watch_store
+          capability: ARK_CAP_FILE_IMPORT
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/platform_lua_bind.cpp
+          signature: "(opts_or_cb: table|function, callback?: function) -> integer?, string?"
+          doc: "Observe coalesced external file additions, modifications, and removals within the caller mod's authorized store, staging, or data scope; automatically unregisters on mod unload and deduplicates on hot reload"
+        - name: unwatch_store
+          bind:
+            service: PlatformBridgeService
+            method: unwatch_store
+            args:
+              - [mod_id]
+              - [pos_u64, 1]
+            read_order: [2, 1]
+            before_service: 1
+            capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'", bool]
+            result: bool
+          c_fn: lua_platform_unwatch_store
+          capability: ARK_CAP_FILE_IMPORT
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/platform_lua_bind.cpp
+          signature: "(watch_id: integer) -> boolean"
+          doc: "Cancel an active store watch registered by the caller mod"
+        - name: poll_store_watches
+          bind:
+            service: PlatformBridgeService
+            function: poll_store_watches_lua
+            args:
+              - [mod_id]
+              - [lua_state]
+            capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'"]
+            result: integer
+          c_fn: lua_platform_poll_store_watches
+          capability: ARK_CAP_FILE_IMPORT
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/platform_lua_bind.cpp
+          signature: "(watch_id?: integer) -> integer"
+          doc: "Force an immediate coalesced scan of active store watches owned by the caller mod and return how many watches detected changes"
     - path: storage
       since: "0.1"
       doc: "Per-mod sandboxed persistent key-value storage"

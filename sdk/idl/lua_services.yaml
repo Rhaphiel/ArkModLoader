@@ -116,6 +116,8 @@ lua:
         fields:
           - [number, requested_rate, requested_rate]
           - [number, applied_rate, applied_rate]
+          - [number, source_rate, source_rate]
+          - [bool, source_override, source_override]
           - [integer, pitch_dsp_stages, pitch_dsp_stages]
           - [bool, pitch_preserve, pitch_preserve]
           - [bool, fallback_active, fallback_active]
@@ -507,7 +509,7 @@ lua:
           stability: stable
           auto_gate: false
           signature: "() -> table"
-          doc: "Return active playback rate, PitchShift DSP stage count, and rollback diagnostic code if dual-stage 2.01x-2.50x DSP failed"
+          doc: "Return requested and applied timeline rates, source_override, source_rate (source ms per media ms), PitchShift stages and fallback diagnostics"
         - name: extract_waveform
           c_fn: lua_audio_extract_waveform
           capability: ARK_CAP_AUDIO_CONTROL

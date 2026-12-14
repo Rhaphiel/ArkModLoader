@@ -1,0 +1,21 @@
+{
+  "manifest_version": 2,
+  "id": "ark.sdk_310_emulator_test",
+  "name": "ArkModLoader 3.1.0 Automated Emulator & Device Test Suite",
+  "version": "1.0.0",
+  "loader_api": "^1.2.0",
+  "enabled": true,
+  "experimental_apis": true,
+  "description": "Modular automated verification mod for Android Emulator / iOS Simulator / physical devices covering E1 data transactions, E2 parser replacement & managed objects, E3 resource watching & theme/6K restore, custom-directory log export, and live scene checks.",
+  "entry_script": "main.lua",
+  "asset_root": "",
+  "permissions": [
+    "vfs_overlay",
+    "hud_overlay",
+    "file_import",
+    "platform_ui",
+    "custom_chart",
+    "song_select",
+    "audio_control"
+  ]
+}

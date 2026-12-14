@@ -380,6 +380,8 @@ inline std::string owner_or_unknown(const char* caller_mod_id) {
 
 static bool lua_diagnostics_export_logs(ArkLuaCallContext* call, const char* caller_mod_id, const ArkValue* args, size_t argc, void* user_data);
 static bool lua_diagnostics_queue_report(ArkLuaCallContext* call, const char* caller_mod_id, const ArkValue* args, size_t argc, void* user_data);
+static bool lua_diagnostics_get_export_dir(ArkLuaCallContext* call, const char* caller_mod_id, const ArkValue* args, size_t argc, void* user_data);
+static bool lua_diagnostics_export_logs_to_picked_dir(ArkLuaCallContext* call, const char* caller_mod_id, const ArkValue* args, size_t argc, void* user_data);
 
 [[maybe_unused]] inline ArkLuaTableHandle encode_diagnostics_status(const ArkHostLuaBridgeAPI* lua, ArkLuaCallContext* call, const ArkDiagnosticsStatus& value) {
     const ArkLuaTableHandle tbl = lua->lua_create_table(call, 0, 10);
@@ -452,15 +454,31 @@ static bool lua_diagnostics_upload_now(ArkLuaCallContext* call, const char* call
     return true;
 }
 
+static bool lua_diagnostics_set_export_dir(ArkLuaCallContext* call, const char* caller_mod,
+                       const ArkValue* args, size_t argc, void* ud) {
+    (void)call; (void)caller_mod; (void)args; (void)argc; (void)ud;
+    auto* ext = active_extension();
+    if (!ext || !ext->lua_bridge()) return false;
+    const ArkHostLuaBridgeAPI* lua = ext->lua_bridge();
+    const std::string_view arg1 = idl_bridge::opt_string_arg(args, argc, 0, "");
+    std::string error;
+    const bool ok = ext->set_export_dir(arg1, &error);
+    idl_bridge::push_mutation_status(lua, call, ok, error);
+    return true;
+}
+
 static bool idl_register_diagnostics(const ArkModContext* ctx, const ArkHostLuaBridgeAPI* lua) {
     if (!ctx || !lua || !lua->register_lua_namespace) return false;
     static constexpr ArkNativeLuaFunctionSpec k_diagnostics_functions[] = {
         {"status", lua_diagnostics_status, nullptr, ARK_CAP_NONE, ARK_LUA_TIER_STANDARD, ARK_LUA_THREAD_ANY, ARK_LUA_STABILITY_STABLE, "ark.diagnostics.status() -> table", "1.2", "Returns current diagnostics session, crash detection, pending queue count, and upload state.", false, {0, 0, 0, 0, 0, 0, 0}},
         {"record", lua_diagnostics_record, nullptr, ARK_CAP_NONE, ARK_LUA_TIER_STANDARD, ARK_LUA_THREAD_ANY, ARK_LUA_STABILITY_STABLE, "ark.diagnostics.record(section: string, text: string) -> boolean, string?", "1.2", "Appends or writes a diagnostic section log into the active launch session.", false, {0, 0, 0, 0, 0, 0, 0}},
-        {"export_logs", lua_diagnostics_export_logs, nullptr, ARK_CAP_PLATFORM_UI, ARK_LUA_TIER_STANDARD, ARK_LUA_THREAD_ANY, ARK_LUA_STABILITY_STABLE, "ark.diagnostics.export_logs() -> boolean, string, string", "1.2", "Exports previous and current launch logs atomically and copies/notifies the exported file.", false, {0, 0, 0, 0, 0, 0, 0}},
+        {"export_logs", lua_diagnostics_export_logs, nullptr, ARK_CAP_PLATFORM_UI, ARK_LUA_TIER_STANDARD, ARK_LUA_THREAD_ANY, ARK_LUA_STABILITY_STABLE, "ark.diagnostics.export_logs(dest_dir?: string) -> boolean, string, string", "1.2", "Exports previous and current launch logs atomically to dest_dir (or configured/default directory) and copies/notifies the exported file.", false, {0, 0, 0, 0, 0, 0, 0}},
         {"configure", lua_diagnostics_configure, nullptr, ARK_CAP_NET_ROUTE, ARK_LUA_TIER_STANDARD, ARK_LUA_THREAD_ANY, ARK_LUA_STABILITY_STABLE, "ark.diagnostics.configure(server_url: string, upload_token?: string, auto_upload?: boolean) -> boolean, string?", "1.2", "Configures HTTPS crash report receiver URL, Bearer upload token, and auto-upload flag.", false, {0, 0, 0, 0, 0, 0, 0}},
         {"upload_now", lua_diagnostics_upload_now, nullptr, ARK_CAP_NET_ROUTE, ARK_LUA_TIER_STANDARD, ARK_LUA_THREAD_ANY, ARK_LUA_STABILITY_STABLE, "ark.diagnostics.upload_now() -> boolean, string?", "1.2", "Triggers an immediate upload attempt for pending crash reports.", false, {0, 0, 0, 0, 0, 0, 0}},
         {"queue_report", lua_diagnostics_queue_report, nullptr, ARK_CAP_NONE, ARK_LUA_TIER_STANDARD, ARK_LUA_THREAD_ANY, ARK_LUA_STABILITY_STABLE, "ark.diagnostics.queue_report(reason?: string) -> string|nil, string?", "1.2", "Snapshots current and previous launch sessions into the pending crash report queue.", false, {0, 0, 0, 0, 0, 0, 0}},
+        {"set_export_dir", lua_diagnostics_set_export_dir, nullptr, ARK_CAP_PLATFORM_UI, ARK_LUA_TIER_STANDARD, ARK_LUA_THREAD_ANY, ARK_LUA_STABILITY_STABLE, "ark.diagnostics.set_export_dir(dest_dir: string) -> boolean, string?", "1.3", "Configures a persistent custom directory for diagnostic log exports (empty string resets to OS directory picker/default).", false, {0, 0, 0, 0, 0, 0, 0}},
+        {"get_export_dir", lua_diagnostics_get_export_dir, nullptr, ARK_CAP_NONE, ARK_LUA_TIER_STANDARD, ARK_LUA_THREAD_ANY, ARK_LUA_STABILITY_STABLE, "ark.diagnostics.get_export_dir() -> string", "1.3", "Returns the configured custom diagnostic log export directory (empty string if using OS directory picker/default).", false, {0, 0, 0, 0, 0, 0, 0}},
+        {"export_logs_to_picked_dir", lua_diagnostics_export_logs_to_picked_dir, nullptr, ARK_CAP_PLATFORM_UI, ARK_LUA_TIER_STANDARD, ARK_LUA_THREAD_ANY, ARK_LUA_STABILITY_STABLE, "ark.diagnostics.export_logs_to_picked_dir() -> boolean, string", "1.3", "Snapshots logs and opens the OS directory picker (Android SAF / iOS Files) so the user can choose an accessible export folder.", false, {0, 0, 0, 0, 0, 0, 0}},
     };
     const ArkNativeLuaNamespaceSpec ns{
         "diagnostics",

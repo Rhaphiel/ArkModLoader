@@ -10,6 +10,7 @@ boot_phase: 1
 includes:
   - runtime/gameplay_service/timing/include
 sources:
+  - runtime/gameplay_service/audio_clock_sync.cpp
   - runtime/gameplay_service/gameplay_timing_service.cpp
   - runtime/gameplay_service/timing_module.cpp
 depends:

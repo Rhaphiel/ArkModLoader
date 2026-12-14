@@ -282,7 +282,8 @@ void* hooked_aff_parse(const bindings::GameStdString* text, uint32_t mode) {
         if (!aff_view.empty()) {
             std::string preprocessed_aff;
             const bool preprocessed =
-                svc->has_aff_preprocessors() && svc->run_aff_preprocessors(aff_view, preprocessed_aff);
+                svc->has_aff_preprocessors() && svc->run_aff_preprocessors(
+                    aff_view, preprocessed_aff, {.origin = "native_parse", .parse_mode = mode});
             const std::string_view working_view = preprocessed ? std::string_view(preprocessed_aff) : aff_view;
 
             std::string lowered_aff;
@@ -651,7 +652,7 @@ bool ChartCompilationService::export_to_mod_bus(core::ModBus& mod_bus) {
 bool ChartCompilationService::install(const core::IBinaryImage& image,
                                       core::NativeHookRegistry& registry,
                                       core::ModBus* mod_bus) {
-    if (installed_) return true;
+    if (hooks_.installed) return true;
 
     bindings_.set_from_image(image);
     using S = bindings::ChartCompilationSignatures;
@@ -734,40 +735,42 @@ bool ChartCompilationService::install(const core::IBinaryImage& image,
         return true;
     };
 
-    const bool h_parse_ast = chain(S::kParseAst, reinterpret_cast<void*>(&hooked_parse_ast), st.next_parse_ast);
-    const bool h_aff_parse = chain(S::kAffParse, reinterpret_cast<void*>(&hooked_aff_parse), st.next_aff_parse);
+    hooks_.ast_parse_hooked = chain(S::kParseAst, reinterpret_cast<void*>(&hooked_parse_ast), st.next_parse_ast);
+    hooks_.aff_parse_hooked = chain(S::kAffParse, reinterpret_cast<void*>(&hooked_aff_parse), st.next_aff_parse);
     const bool h_ast_del   = chain(S::kAstDestroy, reinterpret_cast<void*>(&hooked_ast_destroy), st.next_ast_destroy);
     const bool h_cht_del   = chain(S::kChartDestroy, reinterpret_cast<void*>(&hooked_chart_destroy), st.next_chart_destroy);
     const bool h_stmt      = chain(S::kParseStatement, reinterpret_cast<void*>(&hooked_parse_statement), st.next_parse_statement);
     const bool h_note      = chain(S::kParseNote, reinterpret_cast<void*>(&hooked_parse_note), st.next_parse_note);
-    parser_stage_hooked_   = h_parse_ast && h_aff_parse && h_ast_del && h_cht_del && h_stmt && h_note;
+    hooks_.parser_stage_hooked = hooks_.ast_parse_hooked && hooks_.aff_parse_hooked &&
+                                 h_ast_del && h_cht_del && h_stmt && h_note;
 
     const bool h_group     = chain(S::kParseGroup, reinterpret_cast<void*>(&hooked_parse_group), st.next_parse_group);
     const bool h_split     = chain(S::kStringSplit, reinterpret_cast<void*>(&hooked_string_split), st.next_string_split);
-    timinggroup_stage_hooked_ = h_group && h_split && h_parse_ast;
+    hooks_.timinggroup_stage_hooked = h_group && h_split && hooks_.ast_parse_hooked;
 
-    logic_stage_hooked_    = chain(S::kLogicFactory, reinterpret_cast<void*>(&hooked_logic_factory), st.next_logic_factory);
-    arc_group_hooked_      = chain(S::kGetOrCreateArcGroup, reinterpret_cast<void*>(&hooked_get_or_create_arc_group),
+    hooks_.logic_stage_hooked = chain(S::kLogicFactory, reinterpret_cast<void*>(&hooked_logic_factory), st.next_logic_factory);
+    hooks_.arc_group_hooked = chain(S::kGetOrCreateArcGroup, reinterpret_cast<void*>(&hooked_get_or_create_arc_group),
                                    st.next_get_or_create_arc_group);
 
     const bool h_rfac      = chain(S::kRenderFactory, reinterpret_cast<void*>(&hooked_render_factory), st.next_render_factory);
     const bool h_atctor    = chain(S::kRenderArcTapCtor, reinterpret_cast<void*>(&hooked_render_arctap_ctor), st.next_render_arctap_ctor);
-    const bool h_mesh      = chain(S::kArcMeshInit, reinterpret_cast<void*>(&hooked_arc_mesh_init), st.next_arc_mesh_init);
-    const bool h_mat       = chain(S::kArcMaterial, reinterpret_cast<void*>(&hooked_arc_material), st.next_arc_material);
+    hooks_.arc_mesh_hooked = chain(S::kArcMeshInit, reinterpret_cast<void*>(&hooked_arc_mesh_init), st.next_arc_mesh_init);
+    hooks_.arc_material_hooked = chain(S::kArcMaterial, reinterpret_cast<void*>(&hooked_arc_material), st.next_arc_material);
     const bool h_atpos     = chain(S::kArcTapPosition, reinterpret_cast<void*>(&hooked_arctap_position), st.next_arctap_pos);
-    render_stage_hooked_   = h_rfac && h_atctor && h_mesh && h_mat && h_atpos;
+    hooks_.render_stage_hooked = h_rfac && h_atctor && h_atpos &&
+                                 hooks_.arc_mesh_hooked && hooks_.arc_material_hooked;
 
-    installed_ = parser_stage_hooked_ || timinggroup_stage_hooked_ ||
-                 logic_stage_hooked_ || render_stage_hooked_;
+    hooks_.installed = hooks_.parser_stage_hooked || hooks_.timinggroup_stage_hooked ||
+                       hooks_.logic_stage_hooked || hooks_.render_stage_hooked;
 
     log(ARK_LOG_INFO,
         "Installed M5.1 native chart pipeline hooks: parser=" +
-            std::string(parser_stage_hooked_ ? "1" : "0") +
-            " timinggroup=" + (timinggroup_stage_hooked_ ? "1" : "0") +
-            " logic=" + (logic_stage_hooked_ ? "1" : "0") +
-            " render=" + (render_stage_hooked_ ? "1" : "0") +
+            std::string(hooks_.parser_stage_hooked ? "1" : "0") +
+            " timinggroup=" + (hooks_.timinggroup_stage_hooked ? "1" : "0") +
+            " logic=" + (hooks_.logic_stage_hooked ? "1" : "0") +
+            " render=" + (hooks_.render_stage_hooked ? "1" : "0") +
             " total_hooks=" + std::to_string(hook_handles_.size()));
-    return installed_;
+    return hooks_.installed;
 }
 
 void ChartCompilationService::uninstall() {
@@ -782,12 +785,7 @@ void ChartCompilationService::uninstall() {
         hook_handles_.clear();
         registry_ = nullptr;
     }
-    installed_ = false;
-    parser_stage_hooked_ = false;
-    timinggroup_stage_hooked_ = false;
-    logic_stage_hooked_ = false;
-    render_stage_hooked_ = false;
-    arc_group_hooked_ = false;
+    hooks_ = {};
     authored_arctap_gate_ = 0;
     scene_control_gate_ = 0;
     camera_control_gate_ = 0;

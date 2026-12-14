@@ -15,6 +15,7 @@
 #include "chart_service/catalog_service.hpp"
 #include "chart_service/custom_chart_service.hpp"
 #include "chart_service/live_catalog_service.hpp"
+#include "chart_service/parser_extension_service.hpp"
 #include "gameplay_service/gameplay_context.hpp"
 #include "gameplay_service/gameplay_telemetry.hpp"
 #include "gameplay_service/gameplay_timing_service.hpp"
@@ -62,6 +63,7 @@ struct TestLuaBindings {
     ark::runtime::AdvancedInputService* input_pipeline = nullptr;
     ark::runtime::CatalogService* catalog = nullptr;
     ark::runtime::LiveCatalogService* live_catalog = nullptr;
+    ark::runtime::ParserExtensionService* parser_ext = nullptr;
     ark::runtime::SongSelectService* song_select = nullptr;
     ark::runtime::GameplayTelemetryService* telemetry = nullptr;
     ark::runtime::NativeMenuService* native_menu = nullptr;
@@ -133,6 +135,13 @@ public:
             provide_service<ark::runtime::ICatalogPort>(b.catalog);
         }
         if (b.live_catalog) provide_service(b.live_catalog);
+        if (b.parser_ext) {
+            provide_service(b.parser_ext);
+            provide_service<ark::runtime::IParserExtensionPort>(b.parser_ext);
+            if (b.live_catalog) b.live_catalog->set_parser_extensions(b.parser_ext);
+            if (b.song_select) b.song_select->bind_parser_extensions(b.parser_ext);
+            if (b.chart_pipeline) b.chart_pipeline->set_parser_extensions(b.parser_ext);
+        }
         if (b.song_select) {
             provide_service(b.song_select);
             provide_service<ark::runtime::ISongSelectPort>(b.song_select);

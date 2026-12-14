@@ -9,7 +9,7 @@ int lua_chart_pipeline_sky_ranges(lua_State* L);
 int lua_chart_pipeline_parse_timinggroup_attrs(lua_State* L);
 
 [[maybe_unused]] inline void encode_chart_pipeline_status(lua_State* L, const ChartCompilationStatus& value) {
-    lua_createtable(L, 0, 13);
+    lua_createtable(L, 0, 20);
     lua_pushboolean(L, static_cast<bool>(value.installed));
     lua_setfield(L, -2, "installed");
     lua_pushboolean(L, static_cast<bool>(value.parser_stage_hooked));
@@ -24,6 +24,20 @@ int lua_chart_pipeline_parse_timinggroup_attrs(lua_State* L);
     lua_setfield(L, -2, "extended_ast_mode");
     lua_pushboolean(L, static_cast<bool>(value.arc_group_hooked));
     lua_setfield(L, -2, "arc_group_hooked");
+    lua_pushboolean(L, static_cast<bool>(value.aff_parse_hooked));
+    lua_setfield(L, -2, "aff_parse_hooked");
+    lua_pushboolean(L, static_cast<bool>(value.ast_parse_hooked));
+    lua_setfield(L, -2, "ast_parse_hooked");
+    lua_pushboolean(L, static_cast<bool>(value.arc_mesh_hooked));
+    lua_setfield(L, -2, "arc_mesh_hooked");
+    lua_pushboolean(L, static_cast<bool>(value.arc_material_hooked));
+    lua_setfield(L, -2, "arc_material_hooked");
+    lua_pushboolean(L, static_cast<bool>(value.scene_control_gate_available));
+    lua_setfield(L, -2, "scene_control_gate_available");
+    lua_pushboolean(L, static_cast<bool>(value.camera_control_gate_available));
+    lua_setfield(L, -2, "camera_control_gate_available");
+    lua_pushboolean(L, static_cast<bool>(value.authored_arctap_gate_available));
+    lua_setfield(L, -2, "authored_arctap_gate_available");
     lua_pushinteger(L, static_cast<lua_Integer>(value.registered_directives));
     lua_setfield(L, -2, "registered_directives");
     lua_pushinteger(L, static_cast<lua_Integer>(value.registered_note_parsers));
@@ -132,9 +146,9 @@ static int lua_chart_pipeline_on_aff_preprocess(lua_State* L) {
     const auto arg1 = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
     auto arg3_ref = lua_bind::retain_lua_ref(L, host, 1);
     const std::string arg3_owner = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
-    auto arg3 = [host, arg3_ref, arg3_owner](std::string_view aff_text) -> std::optional<std::string> {
+    auto arg3 = [host, arg3_ref, arg3_owner](std::string_view aff_text, const AffPreprocessContext& context) -> std::optional<std::string> {
         std::optional<std::string> out_;
-        lua_bind::invoke_lua_callback_ret(host, arg3_ref, arg3_owner, "chart_pipeline.on_aff_preprocess error", 1, 1, [&](lua_State* vm_) { lua_pushlstring(vm_, aff_text.data(), aff_text.size()); }, [&](lua_State* vm_) { if (lua_isstring(vm_, -1)) { size_t n_ = 0; if (const char* s_ = lua_tolstring(vm_, -1, &n_); s_ && n_ > 0) out_.emplace(s_, n_); } }, false);
+        lua_bind::invoke_lua_callback_ret(host, arg3_ref, arg3_owner, "chart_pipeline.on_aff_preprocess error", 2, 1, [&](lua_State* vm_) { lua_pushlstring(vm_, aff_text.data(), aff_text.size()); push_aff_context(vm_, context); }, [&](lua_State* vm_) { if (lua_isstring(vm_, -1)) { size_t n_ = 0; if (const char* s_ = lua_tolstring(vm_, -1, &n_); s_ && n_ > 0) out_.emplace(s_, n_); } }, false);
         return out_;
     };
     lua_pushinteger(L, static_cast<lua_Integer>(service->register_aff_preprocess(arg1, arg2, std::move(arg3))));
@@ -157,7 +171,7 @@ static int lua_chart_pipeline_unregister(lua_State* L) {
 static void idl_register_chart_pipeline(ILuaBindingRegistrar& reg) {
     static constexpr LuaFunctionSpec k_chart_pipeline_functions[] = {
         {"is_ready", lua_chart_pipeline_is_ready, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Stable},
-        {"status", lua_chart_pipeline_status, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Stable},
+        {"status", lua_chart_pipeline_status, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "() -> table", "0.5", "Inspect installed stages, aff_parse_hooked, ast_parse_hooked, arc_mesh_hooked, arc_material_hooked and scene_control/camera_control/authored_arctap gate availability independently of requested rules.", false, LuaApiStability::Stable},
         {"set_extended_ast_mode", lua_chart_pipeline_set_extended_ast_mode, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Experimental},
         {"set_authored_arctap_spans", lua_chart_pipeline_set_authored_arctap_spans, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Experimental},
         {"set_extended_chart_rules", lua_chart_pipeline_set_extended_chart_rules, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Stable},
@@ -165,7 +179,7 @@ static void idl_register_chart_pipeline(ILuaBindingRegistrar& reg) {
         {"register_directive", lua_chart_pipeline_register_directive, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Experimental},
         {"on_timinggroup_attrs", lua_chart_pipeline_on_timinggroup_attrs, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Experimental},
         {"on_chart_build", lua_chart_pipeline_on_chart_build, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Experimental},
-        {"on_aff_preprocess", lua_chart_pipeline_on_aff_preprocess, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Experimental},
+        {"on_aff_preprocess", lua_chart_pipeline_on_aff_preprocess, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "(fn: function, priority?: integer) -> integer", "0.5", "Register fn(text, context) returning replacement text or nil. Context has origin and pass_id. song_id, difficulty, scene_generation, revision and parse_mode are present only when known.", false, LuaApiStability::Experimental},
         {"sky_ranges", lua_chart_pipeline_sky_ranges, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Experimental},
         {"parse_timinggroup_attrs", lua_chart_pipeline_parse_timinggroup_attrs, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Experimental},
         {"unregister", lua_chart_pipeline_unregister, ARK_CAP_CUSTOM_CHART, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Experimental},

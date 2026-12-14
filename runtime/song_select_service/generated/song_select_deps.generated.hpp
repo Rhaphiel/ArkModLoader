@@ -6,6 +6,7 @@
 
 #include "ark/core/core_facets.hpp"
 #include "chart_service/catalog_port.hpp"
+#include "chart_service/parser_extension_port.hpp"
 #include "gameplay_service/gameplay_port.hpp"
 #include "history_service/history_port.hpp"
 #include "hook_service/hook_arbitration_port.hpp"
@@ -21,6 +22,7 @@ struct SongSelectDeps {
     IHookArbitrationPort* hook_arbitration = nullptr;
     IUiBridgePort* ui_bridge = nullptr;
     IGameplayPort* gameplay = nullptr;
+    IParserExtensionPort* parser_extension = nullptr;
     core::IHookFacet* hook_facet = nullptr;
     const core::IRttiFacet* rtti_facet = nullptr;
 };
@@ -38,6 +40,7 @@ public:
         deps_.hook_arbitration = &services.require<IHookArbitrationPort>();
         deps_.ui_bridge = &services.require<IUiBridgePort>();
         deps_.gameplay = services.get<IGameplayPort>();
+        deps_.parser_extension = services.get<IParserExtensionPort>();
         deps_.hook_facet = facets.hook;
         deps_.rtti_facet = facets.rtti;
     }

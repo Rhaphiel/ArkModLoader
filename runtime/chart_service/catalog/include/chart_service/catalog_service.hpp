@@ -28,6 +28,8 @@ struct CustomUnlockRule {
     std::string target_song_id;
     int32_t min_score = 0;
     int32_t required_plays = 1;
+    int32_t rating_class = -1;        // -1 applies to the entire song
+    int32_t target_rating_class = -1; // -1 accepts progress on any difficulty
 };
 
 struct CustomUnlockState {
@@ -60,9 +62,19 @@ public:
     /* Reloads and indexes packs & songs from asset reader + CustomChartService entries. */
     bool reload() override;
     [[nodiscard]] bool is_loaded() const override;
+    void upsert_live_record(CatalogRecordKind kind,
+                            std::string_view id,
+                            std::string_view normalized_json,
+                            std::string_view owner_mod_id = {},
+                            std::string_view custom_category = {}) override;
+    void remove_live_record(CatalogRecordKind kind, std::string_view id) override;
+    void clear_live_records() override;
+    [[nodiscard]] uint64_t catalog_revision() const override;
 
     /* Pack & Song queries */
     [[nodiscard]] std::vector<CatalogPack> list_packs() const override;
+    [[nodiscard]] std::optional<std::string> read_record_json(CatalogRecordKind kind,
+                                                             std::string_view id) const override;
     [[nodiscard]] std::optional<CatalogPack> get_pack(std::string_view pack_id) const override;
     [[nodiscard]] std::vector<CatalogSong> list_songs(const CatalogSongFilter& filter = {}) const override;
     [[nodiscard]] std::optional<CatalogSong> get_song(std::string_view song_id) const override;
@@ -94,9 +106,12 @@ public:
     /* Custom/sandbox-only unlock rules (STRICTLY rejects official song IDs) */
     bool register_unlock_rule(CustomUnlockRule rule, std::string* out_error = nullptr);
     void unregister_mod(std::string_view mod_id);
-    bool set_rule_unlocked(std::string_view rule_id, bool unlocked);
-    bool record_play_progress(std::string_view played_song_id, int32_t score, bool cleared) override;
-    [[nodiscard]] bool evaluate_song_unlocked(std::string_view song_id, std::string* out_hint = nullptr) const override;
+    bool remove_unlock_rule(std::string_view owner, std::string_view rule_id);
+    bool set_rule_unlocked(std::string_view rule_id, bool unlocked, std::string_view owner = {});
+    bool record_play_progress(std::string_view played_song_id, int32_t score, bool cleared,
+                              int32_t difficulty = -1, std::string_view owner = {}) override;
+    [[nodiscard]] bool evaluate_chart_unlocked(std::string_view song_id, int32_t difficulty,
+                                               std::string* out_hint = nullptr) const override;
     [[nodiscard]] std::vector<CustomUnlockState> list_unlock_rules() const;
 
 private:
@@ -116,8 +131,22 @@ private:
     mutable bool loaded_ = false;
     mutable std::vector<CatalogPack> packs_;
     mutable std::vector<CatalogSong> songs_;
-    mutable std::unordered_map<std::string, size_t> pack_index_;
-    mutable std::unordered_map<std::string, size_t> song_index_;
+    // Keep extension fields out of the frequently copied song and pack view models.
+    struct RecordIndex {
+        size_t position;
+        std::string json;
+    };
+    mutable std::unordered_map<std::string, RecordIndex> pack_index_;
+    mutable std::unordered_map<std::string, RecordIndex> song_index_;
+    struct LiveOverlayRecord {
+        std::string id;
+        std::string json;
+        std::string owner_mod_id;
+        std::string custom_category;
+    };
+    std::vector<LiveOverlayRecord> live_packs_;
+    std::vector<LiveOverlayRecord> live_songs_;
+    mutable uint64_t catalog_revision_ = 0;
 
     std::vector<CustomUnlockState> unlock_rules_;
     std::vector<CatalogCustomCategory> custom_categories_;

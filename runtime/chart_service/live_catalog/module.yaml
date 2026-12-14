@@ -16,6 +16,7 @@ sources:
   - runtime/chart_service/live_catalog_assets.cpp
   - runtime/chart_service/live_catalog_packs.cpp
   - runtime/chart_service/live_catalog_songs.cpp
+  - runtime/chart_service/live_catalog_transactions.cpp
   - runtime/chart_service/live_catalog_module.cpp
 depends:
   - catalog
@@ -69,6 +70,7 @@ capability_binding_keys:
     - symbol:SongDatabase::packSongs
     - symbol:SongSelectScene::onPackClick
 optional_ports:
+  - IParserExtensionPort
   - ISandboxIsolationPort
   - ISceneLifecyclePort
 core_facets:

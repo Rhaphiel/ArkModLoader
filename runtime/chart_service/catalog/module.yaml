@@ -14,6 +14,10 @@ sources:
   - runtime/chart_service/aff_carrier_lowering.cpp
   - runtime/chart_service/catalog_service.cpp
   - runtime/chart_service/custom_chart_service.cpp
+  - runtime/chart_service/parser_extension_service.cpp
+  - runtime/chart_service/parser_extension_pipeline.cpp
+  - runtime/chart_service/parser_extension_objects.cpp
+  - runtime/chart_service/parser_extension_consumers.cpp
   - runtime/chart_service/catalog_module.cpp
 public_depends:
   - note_pipeline
@@ -28,6 +32,7 @@ extra_links:
 provides_ports:
   - ICatalogPort
   - ICustomChartPort
+  - IParserExtensionPort
 requires_ports:
   - IModStoragePort
 optional_ports:
@@ -40,3 +45,5 @@ lua_registrars:
   - charts
   - aff
   - unlocks
+  - parser
+  - object

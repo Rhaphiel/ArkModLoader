@@ -18,6 +18,9 @@
 @interface ArkIosDocumentPickerDelegate : NSObject <UIDocumentPickerDelegate>
 @property (nonatomic, assign) uint64_t requestId;
 @property (nonatomic, assign) BOOL directoryMode;
+@property (nonatomic, assign) BOOL exportMode;
+@property (nonatomic, copy) NSString* tempExportDirPath;
+@property (nonatomic, copy) void (^customExportCompletion)(BOOL ok, NSString* exportedPath, NSString* error);
 @end
 
 @interface ArkIosMetricSubscriber : NSObject <MXMetricManagerSubscriber>
@@ -67,6 +70,10 @@ void bind_ios_dialogs_and_ui_dispatch(runtime::PlatformBridgeService::JniDispatc
                                       const std::shared_ptr<IosBridgeState>& st);
 void bind_ios_files_and_media_dispatch(runtime::PlatformBridgeService::JniDispatch& dispatch,
                                        const std::shared_ptr<IosBridgeState>& st);
+void present_ios_export_file_picker(uint64_t req_id,
+                                    const std::string& src_path,
+                                    const std::string& suggested_name,
+                                    void (^custom_completion)(BOOL ok, NSString* exportedPath, NSString* error));
 
 } // namespace ark::ios
 

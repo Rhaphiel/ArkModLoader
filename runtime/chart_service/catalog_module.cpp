@@ -10,6 +10,7 @@
 
 #include "chart_service/catalog_service.hpp"
 #include "chart_service/custom_chart_service.hpp"
+#include "chart_service/parser_extension_service.hpp"
 #include "generated/catalog_deps.generated.hpp"
 
 namespace ark::runtime {
@@ -33,6 +34,7 @@ public:
         }
         catalog_service_ = std::make_unique<CatalogService>(
             chart_service_.get(), deps().mod_storage, ctx.logger);
+        parser_ext_ = std::make_unique<ParserExtensionService>(ctx.logger);
         if (vfs_hooks_) {
             catalog_service_->set_asset_reader([this](std::string_view vpath) -> std::optional<std::string> {
                 return vfs_hooks_ ? vfs_hooks_->read_effective_string(vpath) : std::nullopt;
@@ -45,12 +47,15 @@ public:
         ctx.publish->provide_port<ICustomChartPort>(chart_service_.get());
         ctx.publish->provide_service(catalog_service_.get());
         ctx.publish->provide_port<ICatalogPort>(catalog_service_.get());
+        ctx.publish->provide_service(parser_ext_.get());
+        ctx.publish->provide_port<IParserExtensionPort>(parser_ext_.get());
         if (ctx.events) {
             subs_.subscribe<SandboxChangedEvent>(*ctx.events, [this](const SandboxChangedEvent& ev) {
                 charts_materialized_.store(false, std::memory_order_release);
                 if (catalog_service_) catalog_service_->set_sandbox_mode(ev.mode);
             }, event_priority::kSandboxModule);
             subs_.subscribe<ModUnloadEvent>(*ctx.events, [this](const ModUnloadEvent& ev) {
+                if (parser_ext_) parser_ext_->unregister_mod(ev.mod_id);
                 if (catalog_service_) catalog_service_->unregister_mod(ev.mod_id);
                 if (chart_service_) chart_service_->unregister_mod(ev.mod_id);
             }, ctx.mod_unload_priority());
@@ -131,6 +136,7 @@ private:
     std::function<ArkSandboxMode()> effective_sandbox_mode_;
     std::unique_ptr<CustomChartService> chart_service_;
     std::unique_ptr<CatalogService> catalog_service_;
+    std::unique_ptr<ParserExtensionService> parser_ext_;
 };
 
 } // namespace

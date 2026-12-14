@@ -24,6 +24,14 @@ public:
         ctx.publish->provide_service(platform_bridge_.get());
         ctx.publish->provide_port<IPlatformInputPort>(platform_bridge_.get());
         if (ctx.events) {
+            subs_.subscribe_raw<FrameTickEvent>(
+                *ctx.events,
+                [](void* raw, const FrameTickEvent& ev) {
+                    if (auto* pb = static_cast<PlatformBridgeService*>(raw)) {
+                        pb->tick_store_watches(ev.dt);
+                    }
+                },
+                platform_bridge_.get());
             subs_.subscribe<ModUnloadEvent>(*ctx.events, [this](const ModUnloadEvent& ev) {
                 if (platform_bridge_) platform_bridge_->unregister_mod(ev.mod_id);
             }, ctx.mod_unload_priority());

@@ -17,11 +17,15 @@ int lua_audio_extract_waveform(lua_State* L);
 }
 
 [[maybe_unused]] inline void encode_audio_rate_status(lua_State* L, const AudioRateStatus& value) {
-    lua_createtable(L, 0, 6);
+    lua_createtable(L, 0, 8);
     lua_pushnumber(L, static_cast<lua_Number>(value.requested_rate));
     lua_setfield(L, -2, "requested_rate");
     lua_pushnumber(L, static_cast<lua_Number>(value.applied_rate));
     lua_setfield(L, -2, "applied_rate");
+    lua_pushnumber(L, static_cast<lua_Number>(value.source_rate));
+    lua_setfield(L, -2, "source_rate");
+    lua_pushboolean(L, static_cast<bool>(value.source_override));
+    lua_setfield(L, -2, "source_override");
     lua_pushinteger(L, static_cast<lua_Integer>(value.pitch_dsp_stages));
     lua_setfield(L, -2, "pitch_dsp_stages");
     lua_pushboolean(L, static_cast<bool>(value.pitch_preserve));
@@ -391,7 +395,7 @@ static void idl_register_audio(ILuaBindingRegistrar& reg) {
         {"has_sfx_hook", lua_audio_has_sfx_hook, ARK_CAP_AUDIO_CONTROL, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
         {"set_pitch_preserve", lua_audio_set_pitch_preserve, ARK_CAP_AUDIO_CONTROL, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(enabled: boolean) -> boolean", "1.1", "Enable or disable FMOD PitchShift DSP pitch preservation (auto-cascades dual DSP below 0.5x and above 2.0x up to 2.50x)", false, LuaApiStability::Stable},
         {"is_pitch_preserve", lua_audio_is_pitch_preserve, ARK_CAP_AUDIO_CONTROL, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "() -> boolean", "1.1", "Return whether pitch preservation is currently enabled", false, LuaApiStability::Stable},
-        {"get_rate_status", lua_audio_get_rate_status, ARK_CAP_AUDIO_CONTROL, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "() -> table", "2.3", "Return active playback rate, PitchShift DSP stage count, and rollback diagnostic code if dual-stage 2.01x-2.50x DSP failed", false, LuaApiStability::Stable},
+        {"get_rate_status", lua_audio_get_rate_status, ARK_CAP_AUDIO_CONTROL, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "() -> table", "2.3", "Return requested and applied timeline rates, source_override, source_rate (source ms per media ms), PitchShift stages and fallback diagnostics", false, LuaApiStability::Stable},
         {"extract_waveform", lua_audio_extract_waveform, ARK_CAP_AUDIO_CONTROL, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(source: table, opts?: table, callback: fun(res: table)) -> integer?, string?", "1.1", "Asynchronously extract normalized peak/RMS audio waveform envelope on a background worker with LRU caching", false, LuaApiStability::Stable},
         {"set_bgm_source_override", lua_audio_set_bgm_source_override, ARK_CAP_AUDIO_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "(song_id: string, difficulty: integer, rate: number, host_audio_path?: string) -> boolean", "1.1", "Register or clear a pre-rendered local BGM asset on the original source timeline for a song, difficulty, and playback rate", false, LuaApiStability::Experimental},
     };

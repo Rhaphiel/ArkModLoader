@@ -298,22 +298,10 @@ lua:
         - name: register
           bind:
             service: I18nThemeService
-            method: register_theme
+            function: register_theme_lua
             args:
-              - - move
-                - - table_struct
-                  - 2
-                  - ThemeSpec
-                  - - [arg_cstr, 1, id]
-                    - [owner, owner_mod_id]
-                    - [string, name, name]
-                    - [string, author, author]
-                    - [string, menu_bgm, menu_bgm]
-                    - [string, song_select_bgm, song_select_bgm]
-                    - [i32, priority, priority, strict_int]
-                    - [string_map, assets, assets]
-                    - [string_map, sfx, sfx]
-                    - [string_map, i18n, i18n]
+              - [owner]
+              - [lua_state]
             before_service: 1
             result: bool
           c_fn: lua_theme_register
@@ -434,3 +422,13 @@ lua:
           since: "0.6"
           stability: stable
           auto_gate: false
+        - name: restore
+          c_fn: lua_theme_restore
+          capability: ARK_CAP_HUD_OVERLAY
+          tier: standard
+          thread: main_gl
+          since: "1.3"
+          stability: stable
+          auto_gate: false
+          signature: "(opts?: table|string) -> table?, string?"
+          doc: "Restore base/scoped theme mounts and rewrite rules, purge VFS and TextureCache, clear optional caller VFS scopes, and report synchronized 4K/6K extra lane and judgement line asset states"

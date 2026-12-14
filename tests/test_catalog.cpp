@@ -275,6 +275,8 @@ void test_catalog_service_unlocks_and_lua_sdk() {
         assert(#hard == 2)
         local searched = ark.catalog.list_songs({ query = "grimoire" })
         assert(#searched == 1 and searched[1].id == "grievouslady")
+        local custom_record = ark.json.decode(ark.catalog.read_record_json("song", "custom_aurora"))
+        assert(custom_record.id == "custom_aurora" and custom_record.difficulties[1].ratingPlus)
         local custom_only = ark.catalog.list_songs({ custom_only = true })
         assert(#custom_only == 1 and custom_only[1].id == "custom_aurora")
 
@@ -293,6 +295,36 @@ void test_catalog_service_unlocks_and_lua_sdk() {
         local rebuilt = ark.aff.serialize(doc)
         local doc2 = ark.aff.parse(rebuilt)
         assert(doc2.stats.taps == 2 and doc2.stats.max_time_ms == 2000)
+
+        local ext = ark.aff.parse([[AudioOffset:-10
+Tag:first
+DeleteMe:x
+Tag:last
+-
+timing(0,100,4);
+arc(1,2,0,1,s,0,1,2,none,designant);
+arc(3,4,0,1,s,0,1,0,none,true);
+custom(5,x);
+]])
+        assert(#ext.warnings == 0 and ext.events[2].source_line == 7)
+        assert(ext.events[1].source_line == 6 and ext.events[4].source_line == 9)
+        assert(ext.events[2].arctype == "designant" and ext.events[2].color == 2)
+        assert(ext.headers.Tag == "last")
+        ext.headers.Tag, ext.headers.DeleteMe, ext.headers.Added = "changed", nil, "yes"
+        ext.events[3].is_skyline = false
+        local text = ark.aff.serialize(ext)
+        assert(text:find("Tag:first\nTag:changed\nAdded:yes\n", 1, true))
+        assert(not text:find("DeleteMe", 1, true))
+        local copy = ark.aff.parse(text)
+        assert(copy.events[2].arctype == "designant" and copy.events[3].arctype == "false")
+        copy.events[2].arctype = "hold_15"
+        copy.events[3].arctype = "true"
+        local changed = ark.aff.parse(ark.aff.serialize(copy))
+        assert(changed.events[2].arctype == "hold_15" and changed.events[3].is_skyline)
+        local broken = ark.aff.parse("-\ntiminggroup(noinput){\narc(1,2);\nx(")
+        assert(#broken.warnings == 3 and broken.warnings[1]:find("Line 3", 1, true))
+        assert(#ark.aff.parse("AudioOffset:0").warnings == 1)
+        assert(#ark.aff.parse("-\n" .. ("bad\n"):rep(200)).warnings == 129)
 
         -- Custom unlocks guardrail: official song MUST be refused!
         local ok_off, err_off = ark.unlocks.register_rule({
@@ -320,6 +352,39 @@ void test_catalog_service_unlocks_and_lua_sdk() {
         assert(unlocked2 == true)
         local rules = ark.unlocks.list_rules()
         assert(#rules == 1 and rules[1].unlocked == true)
+        assert(rules[1].min_score == 9500000 and rules[1].owner_mod_id == "demo.catalog_mod")
+        assert(ark.unlocks.register_rule({
+            id = "by_diff", song_id = "custom_aurora", rating_class = 3,
+            target_song_id = "grievouslady", target_rating_class = 2, condition_type = "play_count"
+        }))
+        assert(not ark.unlocks.register_rule({id="invalid", song_id="custom_aurora", rating_class=5}))
+        assert(ark.unlocks.evaluate("custom_aurora"))
+        assert(ark.unlocks.evaluate("custom_aurora", 2))
+        assert(not ark.unlocks.evaluate("custom_aurora", 3))
+        assert(not ark.unlocks.record_progress("grievouslady", 0, true, 1))
+    )", &err));
+    ARK_CHECK(lua.execute_script("demo.other", 50, R"(
+        assert(not ark.unlocks.set_unlocked("by_diff", true))
+        assert(not ark.unlocks.remove_rule("by_diff"))
+        assert(not ark.unlocks.record_progress("grievouslady", 0, true, 2))
+        assert(not ark.unlocks.evaluate("custom_aurora", 3))
+    )", &err));
+    ARK_CHECK(lua.execute_script("demo.catalog_mod", 50, R"(
+        assert(ark.unlocks.record_progress("grievouslady", 0, true, 2))
+        assert(ark.unlocks.evaluate("custom_aurora", 3))
+        assert(ark.unlocks.remove_rule("by_diff"))
+        assert(not ark.unlocks.remove_rule("by_diff"))
+    )", &err));
+    ARK_CHECK(lua.execute_script("demo.other", 50, R"(
+        assert(ark.unlocks.register_rule({id="by_diff", song_id="custom_aurora"}))
+        assert(not ark.unlocks.evaluate("custom_aurora"))
+        assert(ark.unlocks.remove_rule("by_diff"))
+        assert(ark.unlocks.evaluate("custom_aurora"))
+    )", &err));
+    ARK_CHECK(lua.execute_script("demo.catalog_mod", 50, R"(
+        assert(ark.unlocks.register_rule({id="by_diff", song_id="custom_aurora", rating_class=3}))
+        assert(ark.unlocks.evaluate("custom_aurora", 3))
+        assert(ark.unlocks.remove_rule("by_diff"))
     )", &err));
 
     fs::remove_all(tmp_dir, ec);
@@ -482,13 +547,15 @@ void test_song_select_service_takeover_and_play_launch_lua() {
 
         -- 3. Custom unlock gate blocks locked custom song launch!
         assert(ark.unlocks.register_rule({
-            id = "lock_boss",
+            id = "lock_boss", rating_class = 2, target_rating_class = 2,
             song_id = "custom_boss",
             title = "Boss Gate",
             hint = "Clear Sayonara Hatsukoi first",
             condition_type = "clear_song",
             target_song_id = "sayonarahatsukoi"
         }))
+        assert(ark.unlocks.evaluate("custom_boss", 1))
+        assert(not ark.unlocks.evaluate("custom_boss", 2))
         local ok_locked, err_locked = ark.play.launch("custom_boss", 2, 0)
         assert(ok_locked == false and err_locked == "Clear Sayonara Hatsukoi first")
 
@@ -538,7 +605,7 @@ void test_song_select_service_takeover_and_play_launch_lua() {
 
     ARK_CHECK(lua.execute_script("demo.movie_wall_verify", 40, R"(
         assert(RESULT_SCORE == nil) -- isolated per-mod _ENV
-        assert(ark.unlocks.evaluate("custom_boss") == true)
+        assert(ark.unlocks.evaluate("custom_boss", 2) == true)
         local ok_boss = ark.play.launch("custom_boss", 2, 0)
         assert(ok_boss == true)
         assert(ark.song_select.set_native_ui_visible(true) == true)
@@ -1158,6 +1225,476 @@ void test_live_catalog_pack_vfs_cleanup_and_concurrent_reads() {
     fs::remove_all(tmp, ec);
 }
 
+void test_live_song_hot_update_song_select_launch_and_failure_rollback() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    using namespace ark::bindings;
+    namespace fs = std::filesystem;
+
+    const fs::path tmp = files::make_temp_dir("ark_live_song_update");
+    const fs::path song_dir_v1 = tmp / "song_v1";
+    const fs::path song_dir_v2 = tmp / "song_v2";
+    files::write_text_file(song_dir_v1 / "2.aff", "AudioOffset:0\n-\ntiming(0,150.00,4.00);\n(1000,1);\n");
+    files::write_text_file(song_dir_v1 / "3.aff", "AudioOffset:0\n-\ntiming(0,150.00,4.00);\n(500,2);\n");
+    files::write_text_file(song_dir_v1 / "base.ogg", "ogg_v1");
+    files::write_text_file(song_dir_v1 / "base.jpg", "jpg_v1");
+    files::write_text_file(song_dir_v2 / "2.aff", "AudioOffset:10\n-\ntiming(0,190.00,4.00);\n(1000,3);\n");
+    files::write_text_file(song_dir_v2 / "base.ogg", "ogg_v2");
+    files::write_text_file(song_dir_v2 / "base.jpg", "jpg_v2");
+
+    VirtualFileSystem vfs;
+    CatalogService catalog;
+    catalog.set_asset_reader([](std::string_view p) -> std::optional<std::string> {
+        if (p == "songs/packlist") return R"({"packs":[{"id":"base","name_localized":{"en":"Arcaea"}}]})";
+        if (p == "songs/songlist") {
+            return R"({"songs":[{"id":"official_base_song","set":"base","title_localized":{"en":"Base"},"artist":"Orig","bpm":"120","bpm_base":120,"difficulties":[{"ratingClass":2,"rating":8}]}]})";
+        }
+        return std::nullopt;
+    });
+    catalog.set_original_asset_reader([](std::string_view p) -> std::optional<std::string> {
+        if (p == "songs/packlist") return R"({"packs":[{"id":"base","name_localized":{"en":"Arcaea"}}]})";
+        if (p == "songs/songlist") {
+            return R"({"songs":[{"id":"official_base_song","set":"base","title_localized":{"en":"Base"},"artist":"Orig","bpm":"120","bpm_base":120,"difficulties":[{"ratingClass":2,"rating":8}]}]})";
+        }
+        return std::nullopt;
+    });
+    ARK_CHECK(catalog.reload());
+
+    OnlineSyncIsolator isolator;
+    isolator.set_official_song_ids({"official_base_song"});
+    MainThreadDispatcher dispatcher;
+    dispatcher.bind_current_thread_as_main();
+    LiveCatalogService live(&vfs, &catalog, nullptr, &isolator, nullptr, &dispatcher);
+
+    // Wire SongSelectService + native launch mock + catalog invalidation
+    auto ops = std::make_unique<MockNodeOps>();
+    void* ss_scene = ops->alloc_node("SongSelectScene");
+    CocosBridge bridge(std::move(ops));
+    const ArkNodeHandle ss_root = bridge.register_scene_root(ss_scene, "SongSelectScene");
+    DummyBinaryImage img;
+    RttiResolver resolver(img);
+    WritableVTableHookBackend hooks;
+    NativeHookRegistry hook_reg(&img, &hooks);
+    SongSelectService ss_svc(img, resolver, hook_reg, &bridge, &catalog, nullptr);
+    void* ss_vt[SongSelectSeams::kSongSelectExpectedSlots]{};
+    ss_vt[SongSelectSeams::kSongSelectOnDiffChangedSlot] = reinterpret_cast<void*>(&mock_ss_on_diff_changed);
+    ss_vt[SongSelectSeams::kSongSelectSongSelectedSlot]  = reinterpret_cast<void*>(&mock_ss_song_selected);
+    ss_vt[SongSelectSeams::kSongSelectSelectSongSlot]    = reinterpret_cast<void*>(&mock_ss_select_song);
+    ARK_CHECK(ss_svc.install_on_vtable(ss_vt, SongSelectSeams::kSongSelectExpectedSlots));
+    ss_svc.attach_scene(ss_scene, ss_root);
+
+    int invalidation_events = 0;
+    int cover_invalidations = 0;
+    live.set_pack_cover_invalidator([&]() { ++cover_invalidations; });
+    live.set_catalog_invalidator([&](const CatalogInvalidation& inv) {
+        ++invalidation_events;
+        if (inv.song_select) ss_svc.invalidate_song_cache(inv.song_ids);
+    });
+
+    MockNativeSong native_v1{make_test_game_string("custom_editable")};
+    MockNativeSong native_v2{make_test_game_string("custom_editable")};
+    void* current_native_ptr = &native_v1;
+    ss_svc.set_song_lookup_override([&](std::string_view sid) -> void* {
+        if (sid == "custom_editable") return current_native_ptr;
+        return nullptr;
+    });
+    // Pre-cache v1 pointer to prove update invalidates SongSelect cache!
+    ss_svc.cache_native_song_ptr("custom_editable", &native_v1);
+
+    TestLuaBindings sb;
+    sb.vfs = &vfs;
+    sb.catalog = &catalog;
+    sb.live_catalog = &live;
+    sb.song_select = &ss_svc;
+    sb.isolator = &isolator;
+    sb.sandbox_mode = ARK_SANDBOX_OFFLINE;
+    TestLuaHost lua(std::move(sb));
+
+    g_m14_launch_calls = 0;
+    g_m14_last_launched_song = nullptr;
+    std::string err;
+    ARK_CHECK(lua.execute_script("mod.editor", 10,
+        "local dir1 = " + std::string("'") + song_dir_v1.generic_string() + "'\n" + R"LUA(
+        local c = ark.catalog
+        assert(c.get_revision() == 0)
+        assert(c.hot_register_pack({id = "pack_edit_a", json = '{"id":"pack_edit_a","name_localized":{"en":"Edit A"}}'}))
+        assert(c.hot_register_pack({id = "pack_edit_b", json = '{"id":"pack_edit_b","name_localized":{"en":"Edit B"}}'}))
+        assert(c.hot_register_song({
+            id = "custom_editable",
+            pack_id = "pack_edit_a",
+            directory = dir1,
+            aff_files = { [2] = "2.aff", [3] = "3.aff" },
+            json = '{"id":"custom_editable","set":"pack_edit_a","title_localized":{"en":"Title V1"},"artist":"Artist V1","bpm":"150","bpm_base":150,"custom_meta":{"ver":1},"difficulties":[{"ratingClass":2,"rating":8},{"ratingClass":3,"rating":10}]}'
+        }))
+        local r1 = c.get_revision()
+        assert(r1 >= 3 and c.live_status().revision == r1)
+
+        -- SongSelect & Catalog immediately reflect the live-registered song
+        local s1 = c.get_song("custom_editable")
+        assert(s1 and s1.title_localized.en == "Title V1" and s1.artist == "Artist V1" and s1.pack_id == "pack_edit_a")
+        local vis1 = ark.song_select.get_visible_songs("pack_edit_a", 2)
+        assert(#vis1 == 1 and vis1[1].display_title == "Title V1" and vis1[1].id == "custom_editable")
+        assert(ark.play.launch("custom_editable", 2, 0))
+    )LUA", &err));
+    if (!err.empty()) std::cerr << err << '\n';
+    ARK_CHECK(g_m14_launch_calls == 1 && g_m14_last_launched_song == &native_v1);
+    ARK_CHECK(vfs.resolve("songs/custom_editable/3.aff").has_value());
+
+    // Simulate updated native Song* object now present in SongDatabase
+    current_native_ptr = &native_v2;
+
+    // Hot-update in place: new title, artist, pack, unknown field, and single difficulty assets (removing 3.aff)
+    const uint64_t rev_before_update = live.catalog_revision();
+    ARK_CHECK(lua.execute_script("mod.editor", 10,
+        "local dir2 = '" + song_dir_v2.generic_string() + "'\n" + R"LUA(
+        local c = ark.catalog
+        local ok, uerr = c.hot_update_song("custom_editable", {
+            pack_id = "pack_edit_b",
+            directory = dir2,
+            aff_files = { [2] = "2.aff" },
+            jacket_filename = "base.jpg",
+            revision = "rev2",
+            json = '{"id":"custom_editable","set":"pack_edit_b","title_localized":{"en":"Title V2"},"artist":"Artist V2","bpm":"190","bpm_base":190,"custom_meta":{"ver":2,"tag":"updated"},"difficulties":[{"ratingClass":2,"rating":10,"ratingPlus":true}]}'
+        })
+        assert(ok, tostring(uerr))
+        local s2 = c.get_song("custom_editable")
+        assert(s2 and s2.title_localized.en == "Title V2" and s2.artist == "Artist V2" and s2.pack_id == "pack_edit_b")
+        assert(#s2.difficulties == 1 and s2.difficulties[1].rating == 10 and s2.difficulties[1].rating_plus == true)
+        local raw = ark.json.decode(c.read_record_json("song", "custom_editable"))
+        assert(raw.custom_meta.ver == 2 and raw.custom_meta.tag == "updated")
+
+        -- SongSelect visible lists reflect moved pack & updated metadata immediately
+        assert(#ark.song_select.get_visible_songs("pack_edit_a", 2) == 0)
+        local vis2 = ark.song_select.get_visible_songs("pack_edit_b", 2)
+        assert(#vis2 == 1 and vis2[1].display_title == "Title V2" and vis2[1].display_artist == "Artist V2")
+        assert(ark.play.launch("custom_editable", 2, 0))
+    )LUA", &err));
+    if (!err.empty()) std::cerr << err << '\n';
+    ARK_CHECK(live.catalog_revision() == rev_before_update + 1);
+    ARK_CHECK(g_m14_launch_calls == 2 && g_m14_last_launched_song == &native_v2);
+    // VFS remounted v2 and removed stale v1 3.aff mount!
+    const auto aff2 = vfs.resolve("songs/custom_editable/2.aff");
+    ARK_CHECK(aff2.has_value() && aff2->host_path == (song_dir_v2 / "2.aff").generic_string());
+    const auto aff3 = vfs.resolve("songs/custom_editable/3.aff");
+    ARK_CHECK(!aff3.has_value() || !fs::exists(fs::path(aff3->host_path)));
+    const auto custom_aff3 = live.resolve_custom_aff_path("custom_editable", 3);
+    ARK_CHECK(custom_aff3.has_value() && *custom_aff3 == (song_dir_v2 / "2.aff").generic_string());
+    ARK_CHECK(invalidation_events > 0);
+
+    // Failure cases must NOT corrupt existing object, revision, catalog, VFS, or launch!
+    const uint64_t rev_before_fail = live.catalog_revision();
+    ARK_CHECK(lua.execute_script("mod.editor", 10, R"LUA(
+        local c = ark.catalog
+        -- Duplicate difficulty ratingClass
+        local ok1, e1 = c.hot_update_song("custom_editable", {
+            json = '{"id":"custom_editable","set":"pack_edit_b","difficulties":[{"ratingClass":2,"rating":9},{"ratingClass":2,"rating":10}]}'
+        })
+        assert(not ok1 and e1)
+        -- Official song refused
+        local ok2, e2 = c.hot_update_song("official_base_song", {
+            json = '{"id":"official_base_song","set":"base","difficulties":[{"ratingClass":2,"rating":9}]}'
+        })
+        assert(not ok2 and e2)
+        -- Missing target pack refused
+        local ok3, e3 = c.hot_update_song("custom_editable", { pack_id = "nonexistent_pack" })
+        assert(not ok3 and e3)
+        -- Official target pack refused
+        local ok4, e4 = c.hot_update_song("custom_editable", { pack_id = "base" })
+        assert(not ok4 and e4)
+    )LUA", &err));
+    // Another mod cannot update mod.editor's song
+    ARK_CHECK(lua.execute_script("mod.intruder", 10, R"LUA(
+        local ok, e = ark.catalog.hot_update_song("custom_editable", {
+            json = '{"id":"custom_editable","set":"pack_edit_b","title_localized":{"en":"Hijacked"},"difficulties":[{"ratingClass":2,"rating":1}]}'
+        })
+        assert(not ok and e)
+    )LUA", &err));
+
+    ARK_CHECK(live.catalog_revision() == rev_before_fail);
+    const auto intact = catalog.get_song("custom_editable");
+    ARK_CHECK(intact.has_value() && intact->display_title() == "Title V2" && intact->pack_id == "pack_edit_b");
+    const auto intact_aff = vfs.resolve("songs/custom_editable/2.aff");
+    ARK_CHECK(intact_aff.has_value() && intact_aff->host_path == (song_dir_v2 / "2.aff").generic_string());
+    // Explicit targeted invalidation API works cleanly
+    ARK_CHECK(lua.execute_script("mod.editor", 10, R"LUA(
+        local res = ark.catalog.invalidate({ metadata = true, covers = true, song_select = true, song_ids = { "custom_editable" } })
+        assert(res.ok == true and res.revision >= 4)
+    )LUA", &err));
+    ARK_CHECK(cover_invalidations >= 1);
+
+    ss_svc.detach_scene(ss_scene);
+    ss_svc.uninstall();
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+}
+
+void test_live_catalog_atomic_transactions_patch_validation_and_undo() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+    namespace fs = std::filesystem;
+
+    const fs::path tmp = files::make_temp_dir("ark_live_tx_undo");
+    const fs::path song_dir = tmp / "tx_song";
+    const fs::path cover_png = tmp / "pack_cover.png";
+    files::write_text_file(song_dir / "2.aff", "AudioOffset:0\n-\ntiming(0,160.00,4.00);\n(1000,1);\n");
+    files::write_text_file(song_dir / "base.ogg", "ogg");
+    files::write_text_file(song_dir / "base.jpg", "jpg");
+    files::write_text_file(cover_png, "png");
+
+    VirtualFileSystem vfs;
+    CatalogService catalog;
+    catalog.set_asset_reader([](std::string_view p) -> std::optional<std::string> {
+        if (p == "songs/packlist") return R"({"packs":[{"id":"base","name_localized":{"en":"Arcaea"}}]})";
+        if (p == "songs/songlist") return R"({"songs":[{"id":"official_tx_base","set":"base","title_localized":{"en":"Base"},"difficulties":[{"ratingClass":2,"rating":7}]}]})";
+        return std::nullopt;
+    });
+    catalog.set_original_asset_reader([](std::string_view p) -> std::optional<std::string> {
+        if (p == "songs/packlist") return R"({"packs":[{"id":"base","name_localized":{"en":"Arcaea"}}]})";
+        if (p == "songs/songlist") return R"({"songs":[{"id":"official_tx_base","set":"base","title_localized":{"en":"Base"},"difficulties":[{"ratingClass":2,"rating":7}]}]})";
+        return std::nullopt;
+    });
+    ARK_CHECK(catalog.reload());
+
+    OnlineSyncIsolator isolator;
+    isolator.set_official_song_ids({"official_tx_base"});
+    MainThreadDispatcher dispatcher;
+    dispatcher.bind_current_thread_as_main();
+    LiveCatalogService live(&vfs, &catalog, nullptr, &isolator, nullptr, &dispatcher);
+
+    TestLuaBindings sb;
+    sb.vfs = &vfs;
+    sb.catalog = &catalog;
+    sb.live_catalog = &live;
+    sb.isolator = &isolator;
+    sb.sandbox_mode = ARK_SANDBOX_OFFLINE;
+    TestLuaHost lua(std::move(sb));
+
+    std::string err;
+    const std::string preamble =
+        "local song_dir = '" + song_dir.generic_string() + "'\n"
+        "local cover_png = '" + cover_png.generic_string() + "'\n";
+
+    const bool ok = lua.execute_script("mod.tx", 10, preamble + R"LUA(
+        local c = ark.catalog
+        assert(c.get_revision() == 0)
+
+        -- 1. Atomic multi-record insert (2 packs + 1 song) with verify_media = true
+        local r1 = c.apply_changes({
+            expected_revision = 0,
+            verify_media = true,
+            ops = {
+                { kind = "pack", op = "insert", id = "tx_pack_a", spec = {
+                    cover_path = cover_png,
+                    json = '{"id":"tx_pack_a","name_localized":{"en":"TX Pack A"},"extra_pack":{"keep":true}}'
+                }},
+                { kind = "pack", op = "insert", id = "tx_pack_b", spec = {
+                    json = '{"id":"tx_pack_b","pack_parent":"tx_pack_a","name_localized":{"en":"TX Pack B"}}'
+                }},
+                { kind = "song", op = "insert", id = "tx_song_1", spec = {
+                    pack_id = "tx_pack_a",
+                    directory = song_dir,
+                    aff_filename = "2.aff",
+                    audio_filename = "base.ogg",
+                    jacket_filename = "base.jpg",
+                    json = '{"id":"tx_song_1","set":"tx_pack_a","title_localized":{"en":"Init","ja":"初期"},"artist":"A","bpm":"160","bpm_base":160,"unknown_keep":{"a":1,"b":2,"del_me":3,"to_null":"x"},"difficulties":[{"ratingClass":2,"rating":9}]}'
+                }},
+            }
+        })
+        assert(r1.ok and r1.previous_revision == 0 and r1.revision == 1, tostring(r1.error))
+        assert(c.get_revision() == 1)
+        assert(c.get_song("tx_song_1").title_localized.en == "Init")
+
+        -- 2. Optimistic revision conflict must reject cleanly with zero mutations
+        local conflict = c.apply_changes({
+            expected_revision = 0,
+            ops = { { kind = "song", op = "remove", id = "tx_song_1" } }
+        })
+        assert(not conflict.ok and conflict.conflict and c.get_revision() == 1)
+        assert(c.get_song("tx_song_1") ~= nil)
+
+        -- 3. Nested JSON patch: omitted untouched, delete removes key, ark.json.null sets explicit JSON null, unknown fields preserved!
+        local r2 = c.apply_changes({
+            expected_revision = 1,
+            ops = {
+                {
+                    kind = "song", op = "patch", id = "tx_song_1",
+                    json_ops = {
+                        { op = "set", path = {"title_localized", "en"}, value = "Patched Title" },
+                        { op = "delete", path = {"unknown_keep", "del_me"} },
+                        { op = "set", path = {"unknown_keep", "to_null"}, value = ark.json.null },
+                        { op = "merge", path = {"unknown_keep"}, value = { added = "ok" } },
+                    }
+                }
+            }
+        })
+        assert(r2.ok and r2.revision == 2, tostring(r2.error))
+        local raw_str = c.read_record_json("song", "tx_song_1")
+        assert(raw_str:find('"to_null":null', 1, true) ~= nil)
+        assert(raw_str:find('"del_me"', 1, true) == nil)
+        local dec = ark.json.decode(raw_str)
+        assert(dec.title_localized.en == "Patched Title" and dec.title_localized.ja == "初期")
+        assert(dec.unknown_keep.a == 1 and dec.unknown_keep.b == 2 and dec.unknown_keep.added == "ok")
+        assert(dec.unknown_keep.del_me == nil and dec.unknown_keep.to_null == ark.json.null)
+
+        -- 4. Validation catches pack_parent cycle (tx_pack_a -> tx_pack_b -> tx_pack_a) & reports /pack_parent
+        local cyc = c.validate_changes({
+            ops = {
+                { kind = "pack", op = "patch", id = "tx_pack_a",
+                  json_ops = { { op = "set", path = "/pack_parent", value = "tx_pack_b" } } }
+            }
+        })
+        assert(not cyc.ok and #cyc.issues >= 1)
+        local saw_cycle = false
+        for _, iss in ipairs(cyc.issues) do
+            if iss.code == "pack_parent_cycle" and iss.field_path == "/pack_parent" then saw_cycle = true end
+        end
+        assert(saw_cycle)
+
+        -- 5. Validation catches missing media with exact field_path & atomicity rejects whole multi-op tx
+        local bad_media = c.apply_changes({
+            verify_media = true,
+            ops = {
+                { kind = "pack", op = "insert", id = "tx_pack_should_not_commit",
+                  spec = { json = '{"id":"tx_pack_should_not_commit"}' } },
+                { kind = "song", op = "insert", id = "tx_song_bad_media", spec = {
+                    pack_id = "tx_pack_should_not_commit",
+                    directory = song_dir,
+                    aff_files = { [2] = "missing_chart.aff" },
+                    json = '{"id":"tx_song_bad_media","set":"tx_pack_should_not_commit","difficulties":[{"ratingClass":2,"rating":8}]}'
+                }},
+            }
+        })
+        assert(not bad_media.ok and c.get_revision() == 2)
+        assert(c.get_pack("tx_pack_should_not_commit") == nil)
+        local saw_media = false
+        for _, iss in ipairs(bad_media.issues) do
+            if iss.code == "missing_media" and iss.field_path == "/aff_files/2" then saw_media = true end
+        end
+        assert(saw_media)
+
+        -- 6. Pack remove policies: reject -> fails; reassign -> atomically moves song to tx_pack_b and removes tx_pack_a
+        local rej = c.apply_changes({
+            ops = { { kind = "pack", op = "remove", id = "tx_pack_a", policy = "reject" } }
+        })
+        assert(not rej.ok and rej.issues[1].code == "pack_not_empty")
+
+        local reas = c.apply_changes({
+            expected_revision = 2,
+            ops = {
+                { kind = "pack", op = "patch", id = "tx_pack_b", json_ops = { { op = "delete", path = "/pack_parent" } } },
+                { kind = "pack", op = "remove", id = "tx_pack_a", policy = "reassign", reassign_pack_id = "tx_pack_b" },
+            }
+        })
+        assert(reas.ok and reas.revision == 3, tostring(reas.error))
+        assert(c.get_pack("tx_pack_a") == nil)
+        assert(c.get_song("tx_song_1").pack_id == "tx_pack_b")
+
+        -- 7. Undo revision 3: restores tx_pack_a (including cover & unknown field), restores tx_pack_b parent, moves tx_song_1 back!
+        local u3 = c.undo_changes(3)
+        assert(u3.ok and u3.revision == 4, tostring(u3.error))
+        assert(c.get_pack("tx_pack_a") ~= nil)
+        assert(ark.json.decode(c.read_record_json("pack", "tx_pack_a")).extra_pack.keep == true)
+        assert(c.get_pack("tx_pack_b").pack_parent == "tx_pack_a")
+        assert(c.get_song("tx_song_1").pack_id == "tx_pack_a")
+
+        -- 8. Cascade remove pack_a removes tx_song_1 too; undo restores BOTH and keeps disk assets usable!
+        local casc = c.apply_changes({
+            expected_revision = 4,
+            ops = {
+                { kind = "pack", op = "patch", id = "tx_pack_b", json_ops = { { op = "delete", path = "/pack_parent" } } },
+                { kind = "pack", op = "remove", id = "tx_pack_a", policy = "cascade", retain_assets = true },
+            }
+        })
+        assert(casc.ok and casc.revision == 5, tostring(casc.error))
+        assert(c.get_pack("tx_pack_a") == nil and c.get_song("tx_song_1") == nil)
+
+        local u5 = c.undo_changes()
+        assert(u5.ok and u5.revision == 6, tostring(u5.error))
+        assert(c.get_pack("tx_pack_a") ~= nil and c.get_song("tx_song_1") ~= nil)
+        assert(c.get_song("tx_song_1").title_localized.en == "Patched Title")
+    )LUA", &err);
+    if (!ok) std::cerr << err << '\n';
+    ARK_CHECK(ok);
+    // Verify VFS & disk assets were restored and preserved after cascade + undo!
+    ARK_CHECK(vfs.resolve("songs/tx_song_1/2.aff").has_value());
+    ARK_CHECK(vfs.resolve("img/pack/select_tx_pack_a.png").has_value());
+    ARK_CHECK(fs::is_regular_file(song_dir / "2.aff"));
+
+    // 9. Verify ark_stdlib.data high-level wrapper: open/ro/rw/close, schema, query, patch sentinels,
+    //    uncommitted rollback, undo, reload, invalidate, and interrupted-journal recovery!
+    ModStorageService storage((tmp / "storage").generic_string());
+    TestLuaBindings sb2;
+    sb2.vfs = &vfs;
+    sb2.catalog = &catalog;
+    sb2.live_catalog = &live;
+    sb2.storage = &storage;
+    sb2.isolator = &isolator;
+    sb2.sandbox_mode = ARK_SANDBOX_OFFLINE;
+    TestLuaHost lua2(std::move(sb2));
+    const bool ok_data = lua2.execute_script("mod.tx", 10, R"LUA(
+        local data = require("ark_stdlib.data")
+
+        -- Read-only source blocks writes & close enforces lifecycle
+        local ro = assert(data.open({ source = "catalog", mode = "ro", owner = "mod.tx" }))
+        assert(ro:is_open() and ro:status().mode == "ro")
+        local ro_tx, ro_err = ro:begin_transaction()
+        assert(ro_tx == nil and ro_err)
+        local found = assert(ro:query({ kind = "song", source = "live", difficulty = 2, include_json = true }))
+        assert(#found == 1 and found[1].id == "tx_song_1" and found[1].source == "live")
+        assert(found[1].raw.unknown_keep.added == "ok")
+        assert(ro:close())
+        assert(not ro:is_open())
+        local q_closed, q_err = ro:query({ kind = "song" })
+        assert(q_closed == nil and q_err)
+
+        -- Read-write source with declarative DELETE / NULL patch, rollback, commit, undo, reload, invalidate
+        local ds = assert(data.open({ source = "catalog", mode = "rw", owner = "mod.tx", journal_key = "tx_journal" }))
+        assert(ds:schema("pack").fields.pack_parent.acyclic == true)
+
+        -- Uncommitted rollback discards staged edits without changing revision
+        local rev0 = ds:revision()
+        local tx_aborted = assert(ds:begin_transaction())
+        assert(tx_aborted:patch("song", "tx_song_1", { artist = "Aborted" }))
+        assert(tx_aborted:pending_count() == 1)
+        assert(tx_aborted:rollback().rolled_back == true)
+        assert(ds:revision() == rev0 and ark.catalog.get_song("tx_song_1").artist == "A")
+
+        -- Declarative patch with data.DELETE and data.NULL preserves untouched unknown fields
+        local tx = assert(ds:begin_transaction())
+        assert(tx:patch("song", "tx_song_1", {
+            artist = "Stdlib Artist",
+            unknown_keep = { b = data.DELETE, added = data.NULL, fresh = 42 }
+        }))
+        assert(tx:validate().ok == true)
+        local cres = tx:commit()
+        assert(cres.ok and cres.revision == rev0 + 1, tostring(cres.error))
+        assert(not ds:has_pending_recovery())
+        local after = ark.json.decode(ark.catalog.read_record_json("song", "tx_song_1"))
+        assert(after.artist == "Stdlib Artist" and after.unknown_keep.a == 1 and after.unknown_keep.b == nil)
+        assert(after.unknown_keep.added == ark.json.null and after.unknown_keep.fresh == 42)
+
+        -- Simulate interrupted commit journal left in storage and verify ds:recover() rolls back & clears journal
+        ark.storage.set("tx_journal", ark.json.encode({ status = "pending", base_revision = rev0, op_count = 1 }))
+        ark.storage.save()
+        assert(ds:has_pending_recovery())
+        local rec = ds:recover({ undo = true })
+        assert(rec.ok and rec.recovered and rec.undone)
+        assert(not ds:has_pending_recovery())
+        assert(ark.catalog.get_song("tx_song_1").artist == "A")
+
+        -- Reload and invalidate helpers
+        local rel = ds:reload()
+        assert(rel.ok)
+        local inv = ds:invalidate({ metadata = true, song_select = true, song_ids = { "tx_song_1" } })
+        assert(inv.ok)
+    )LUA", &err);
+    if (!ok_data) std::cerr << err << '\n';
+    ARK_CHECK(ok_data);
+
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+}
+
 ARK_REGISTER_TEST(audio_catalog, test_custom_chart_service_merge_and_sandbox);
 ARK_REGISTER_TEST(audio_catalog, test_aff_document_parse_and_roundtrip_serialize);
 ARK_REGISTER_TEST(audio_catalog, test_catalog_service_unlocks_and_lua_sdk);
@@ -1168,5 +1705,7 @@ ARK_REGISTER_TEST(audio_catalog, test_offline_play_launch_cutscene_and_independe
 ARK_REGISTER_TEST(audio_catalog, test_catalog_pack_order_and_ownership);
 ARK_REGISTER_TEST(audio_catalog, test_native_pack_position);
 ARK_REGISTER_TEST(audio_catalog, test_live_catalog_pack_vfs_cleanup_and_concurrent_reads);
+ARK_REGISTER_TEST(audio_catalog, test_live_song_hot_update_song_select_launch_and_failure_rollback);
+ARK_REGISTER_TEST(audio_catalog, test_live_catalog_atomic_transactions_patch_validation_and_undo);
 
 } // namespace ark::tests

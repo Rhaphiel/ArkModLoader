@@ -10,11 +10,43 @@ namespace ark::runtime {
 struct TimingPolicy {
     bool scale_device_offset = true;
     bool smooth_audio_sync = true;
+    int32_t sample_interval_ms = -1;
+    int32_t deadband_ms = 12;
+    int32_t max_step_ms = 24;
+    int32_t hard_sync_ms = 180;
+    int32_t reject_drift_ms = 0;
+    bool sample_at_unity = false;
+
+    [[nodiscard]] int32_t poll_interval_ms() const noexcept {
+        return sample_interval_ms >= 0 ? sample_interval_ms : (smooth_audio_sync ? 32 : 0);
+    }
+
+    [[nodiscard]] bool valid() const noexcept {
+        return sample_interval_ms >= -1 && deadband_ms >= 0 && max_step_ms > 0 &&
+               hard_sync_ms > deadband_ms && reject_drift_ms >= 0;
+    }
 };
 
 struct TimingPolicyPatch {
     std::optional<bool> scale_device_offset;
     std::optional<bool> smooth_audio_sync;
+    std::optional<int32_t> sample_interval_ms;
+    std::optional<int32_t> deadband_ms;
+    std::optional<int32_t> max_step_ms;
+    std::optional<int32_t> hard_sync_ms;
+    std::optional<int32_t> reject_drift_ms;
+    std::optional<bool> sample_at_unity;
+};
+
+struct ClockSample {
+    uint64_t sequence = 0;
+    int64_t monotonic_ms = 0;
+    int32_t chart_ms = 0;
+    int32_t audio_ms = 0;
+    int32_t audio_origin_ms = 0;
+    int64_t drift_ms = 0;
+    int32_t correction_ms = 0;
+    bool rejected = false;
 };
 
 /**
@@ -62,8 +94,15 @@ public:
         TimingPolicy p = timing_policy();
         if (patch.scale_device_offset) p.scale_device_offset = *patch.scale_device_offset;
         if (patch.smooth_audio_sync) p.smooth_audio_sync = *patch.smooth_audio_sync;
+        if (patch.sample_interval_ms) p.sample_interval_ms = *patch.sample_interval_ms;
+        if (patch.deadband_ms) p.deadband_ms = *patch.deadband_ms;
+        if (patch.max_step_ms) p.max_step_ms = *patch.max_step_ms;
+        if (patch.hard_sync_ms) p.hard_sync_ms = *patch.hard_sync_ms;
+        if (patch.reject_drift_ms) p.reject_drift_ms = *patch.reject_drift_ms;
+        if (patch.sample_at_unity) p.sample_at_unity = *patch.sample_at_unity;
         return set_timing_policy(p);
     }
+    [[nodiscard]] virtual std::optional<ClockSample> clock_sample() const { return std::nullopt; }
     [[nodiscard]] virtual TimingPolicy timing_policy() const noexcept { return TimingPolicy{}; }
 };
 

@@ -401,7 +401,7 @@ ARK_STATIC_ASSERT(sizeof(ArkFormFieldSpec) == 40, "ArkFormFieldSpec 64-bit size 
 ARK_STATIC_ASSERT(sizeof(ArkImageProcessSpec) == 64, "ArkImageProcessSpec 64-bit size lock");
 ARK_STATIC_ASSERT(sizeof(ArkPlaceholderCoverSpec) == 72, "ArkPlaceholderCoverSpec 64-bit size lock");
 ARK_STATIC_ASSERT(sizeof(ArkSafeAreaInsets) == 16, "ArkSafeAreaInsets size lock");
-ARK_STATIC_ASSERT(sizeof(ArkPlatformBridgeAPI) == 208, "ArkPlatformBridgeAPI v1.4 size lock");
+ARK_STATIC_ASSERT(sizeof(ArkPlatformBridgeAPI) == 216, "ArkPlatformBridgeAPI v1.5 size lock");
 ARK_STATIC_ASSERT(offsetof(ArkPlatformBridgeAPI, unregister_mod) == 104, "ArkPlatformBridgeAPI v1.0 tail offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkPlatformBridgeAPI, show_form) == 112, "ArkPlatformBridgeAPI v1.1 tail offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkPlatformBridgeAPI, show_toast) == 120, "ArkPlatformBridgeAPI v1.2 show_toast offset lock");
@@ -409,6 +409,7 @@ ARK_STATIC_ASSERT(offsetof(ArkPlatformBridgeAPI, render_placeholder_cover) == 13
 ARK_STATIC_ASSERT(offsetof(ArkPlatformBridgeAPI, ed25519_verify_hex) == 144, "ArkPlatformBridgeAPI v1.3 ed25519_verify_hex offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkPlatformBridgeAPI, repackage_and_install_update) == 192, "ArkPlatformBridgeAPI v1.3 tail offset lock");
 ARK_STATIC_ASSERT(offsetof(ArkPlatformBridgeAPI, get_safe_area_insets) == 200, "ArkPlatformBridgeAPI v1.4 tail offset lock");
+ARK_STATIC_ASSERT(offsetof(ArkPlatformBridgeAPI, export_file_to_directory) == 208, "ArkPlatformBridgeAPI v1.5 tail offset lock");
 
 ARK_STATIC_ASSERT(sizeof(ArkI18nThemeAPI) == 96, "ArkI18nThemeAPI v1.0 size lock");
 ARK_STATIC_ASSERT(offsetof(ArkI18nThemeAPI, unregister_mod) == 88, "ArkI18nThemeAPI tail offset lock");
@@ -438,8 +439,10 @@ ARK_STATIC_ASSERT(sizeof(ArkNetResponseView) == 80, "ArkNetResponseView 64-bit s
 ARK_STATIC_ASSERT(sizeof(ArkNetAPI) == 104, "ArkNetAPI v1.0 size lock");
 ARK_STATIC_ASSERT(offsetof(ArkNetAPI, unregister_mod) == 96, "ArkNetAPI v1.0 tail offset lock");
 
-ARK_STATIC_ASSERT(sizeof(ArkDiagnosticsAPI) == 56, "ArkDiagnosticsAPI v1.0 size lock");
+ARK_STATIC_ASSERT(sizeof(ArkDiagnosticsAPI) == 80, "ArkDiagnosticsAPI v1.1 size lock");
 ARK_STATIC_ASSERT(offsetof(ArkDiagnosticsAPI, queue_crash_report) == 48, "ArkDiagnosticsAPI v1.0 tail offset lock");
+ARK_STATIC_ASSERT(offsetof(ArkDiagnosticsAPI, export_logs_to_dir) == 56, "ArkDiagnosticsAPI v1.1 export_logs_to_dir offset lock");
+ARK_STATIC_ASSERT(offsetof(ArkDiagnosticsAPI, get_export_dir) == 72, "ArkDiagnosticsAPI v1.1 tail offset lock");
 
 ARK_STATIC_ASSERT(sizeof(ArkUpdaterAPI) == 64, "ArkUpdaterAPI v1.0 size lock");
 ARK_STATIC_ASSERT(offsetof(ArkUpdaterAPI, cleanup_temp_packages) == 56, "ArkUpdaterAPI v1.0 tail offset lock");

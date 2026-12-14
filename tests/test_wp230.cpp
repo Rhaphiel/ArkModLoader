@@ -75,6 +75,7 @@ struct SyntheticAudioState {
     }
 
     uint32_t bgm_pos_ms = 0;
+    size_t position_queries = 0;
     uint32_t bgm_len_ms = 120000;
     bool bgm_paused = false;
     float base_hz = 44100.0f;
@@ -207,6 +208,7 @@ void fake_prov_set_paused(void*, bool p, int) {
 }
 void fake_prov_set_vol(void*, float, int) {}
 int fake_prov_get_pos(void*, int) {
+    if (g_syn_audio) ++g_syn_audio->position_queries;
     return g_syn_audio ? static_cast<int>(g_syn_audio->bgm_pos_ms) : 0;
 }
 void fake_prov_set_pos(void*, int pos_ms, int) {
@@ -979,6 +981,7 @@ void test_wp230a_rate_250x_dual_pitch_dsp_and_stage2_rollback() {
     std::string err;
     ARK_CHECK(lua.execute_script("mod.rate_diag", 10, R"LUA(
         local st = ark.audio.get_rate_status()
+        assert(st.source_override == false and st.source_rate == 1.0)
         assert(math.abs(st.requested_rate - 2.50) < 0.01)
         assert(math.abs(st.applied_rate - 2.00) < 0.01)
         assert(st.pitch_dsp_stages == 1)
@@ -988,6 +991,61 @@ void test_wp230a_rate_250x_dual_pitch_dsp_and_stage2_rollback() {
         assert(math.abs(ark.game.get_clock_rate() - 2.00) < 0.01)
     )LUA", &err));
 
+}
+
+// -----------------------------------------------------------------------------
+void test_clock_sampling_and_policy_lifecycle() {
+    SyntheticAudioState state;
+    FmodAudioService audio;
+    bind_synthetic_audio(audio, state);
+    audio.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+    OnlineSyncIsolator isolation;
+    isolation.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+    GameplayTimingService timing(&audio, &isolation);
+    timing.set_sandbox_mode(ARK_SANDBOX_OFFLINE);
+    TestLuaBindings sb;
+    sb.timing = &timing;
+    sb.isolator = &isolation;
+    sb.sandbox_mode = ARK_SANDBOX_OFFLINE;
+    TestLuaHost lua(sb);
+    std::string err;
+    ARK_CHECK(lua.execute_script("clock.observer", 0, R"(
+        assert(ark.game.get_clock_sample() == nil)
+        assert(ark.game.set_timing_policy({
+            sample_interval_ms=32, deadband_ms=3, max_step_ms=5, hard_sync_ms=150,
+            reject_drift_ms=300, sample_at_unity=true
+        }))
+        assert(ark.game.set_timing_policy({scale_device_offset=false}))
+        assert(not ark.game.set_timing_policy({deadband_ms=150}))
+        assert(not ark.game.set_timing_policy({sample_interval_ms=-2}))
+        local p = ark.game.get_timing_policy()
+        assert(p.deadband_ms == 3 and p.max_step_ms == 5 and p.sample_interval_ms == 32)
+        assert(p.reject_drift_ms == 300 and p.sample_at_unity and not p.scale_device_offset)
+    )", &err));
+
+    AudioClockSync sync;
+    sync.reset(timing.timing_policy());
+    state.bgm_pos_ms = 1100;
+    ARK_CHECK(sync.poll(audio, 0, 1000, -60, true) == 5);
+    for (int ms = 1; ms < 32; ++ms) {
+        ARK_CHECK(sync.poll(audio, ms, 1000, -60, true) == 0);
+    }
+    const auto first = sync.snapshot();
+    ARK_CHECK(first && first->drift_ms == 40 && first->sequence == 1 && first->correction_ms == 5);
+    ARK_CHECK(state.position_queries == 1);
+    ARK_CHECK(sync.poll(audio, 32, 1000, -60, false) == 0);
+    ARK_CHECK(state.position_queries == 2 && sync.snapshot()->sequence == 2);
+    ARK_CHECK(sync.poll(audio, 64, 1000, -500, true) == 0);
+    ARK_CHECK(sync.snapshot()->rejected);
+    ARK_CHECK(sync.poll(audio, 96, 1000, -300, true) == -200);
+    ARK_CHECK(sync.poll(audio, 128, 1000, -99, true) == 0);
+    sync.reset();
+    ARK_CHECK(!sync.snapshot());
+    ARK_CHECK(sync.poll(audio, 129, 1000, -60, true) == 5);
+    state.bgm_pos_ms = 0;
+    ARK_CHECK(sync.poll(audio, 161, 1000, 0, true) == 0 && !sync.snapshot());
+    timing.unregister_mod("clock.observer");
+    ARK_CHECK(!timing.timing_policy().sample_at_unity && timing.timing_policy().sample_interval_ms == -1);
 }
 
 // -----------------------------------------------------------------------------
@@ -1549,6 +1607,7 @@ ARK_REGISTER_TEST(wp230, test_wp230a_eligibility_and_preview_transactions);
 ARK_REGISTER_TEST(wp230, test_wp230a_strict_ab_cutoff_6k_and_low_fps_gate);
 ARK_REGISTER_TEST(wp230, test_wp230a_arc_reset_preview_replay_seek_and_hit_sfx);
 ARK_REGISTER_TEST(wp230, test_wp230a_rate_250x_dual_pitch_dsp_and_stage2_rollback);
+ARK_REGISTER_TEST(wp230, test_clock_sampling_and_policy_lifecycle);
 ARK_REGISTER_TEST(wp230, test_wp230b_partner_world_step_multiplier_contract);
 ARK_REGISTER_TEST(wp230, test_wp230b_compliant_native_display_bridge_and_restoration);
 ARK_REGISTER_TEST(wp230, test_wp230c_texture_vram_governance_lru_and_auto_gc);

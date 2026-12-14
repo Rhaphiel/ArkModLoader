@@ -176,6 +176,36 @@ bool capi_export_logs(char* out_path, size_t out_path_cap, char* out_notice, siz
     return ok;
 }
 
+bool capi_export_logs_to_dir(const char* dest_dir, char* out_path, size_t out_path_cap,
+                             char* out_notice, size_t out_notice_cap) {
+    if (!g_ext) {
+        copy_cstr(out_notice, out_notice_cap, "Diagnostics extension unavailable");
+        return false;
+    }
+    std::string path, notice;
+    const bool ok = g_ext->export_logs_to_dir(dest_dir ? dest_dir : "", path, notice);
+    copy_cstr(out_path, out_path_cap, path);
+    copy_cstr(out_notice, out_notice_cap, notice);
+    return ok;
+}
+
+bool capi_set_export_dir(const char* dest_dir, char* out_err, size_t out_err_cap) {
+    if (!g_ext) {
+        copy_cstr(out_err, out_err_cap, "Diagnostics extension unavailable");
+        return false;
+    }
+    std::string err;
+    const bool ok = g_ext->set_export_dir(dest_dir ? dest_dir : "", &err);
+    if (!ok) copy_cstr(out_err, out_err_cap, err);
+    return ok;
+}
+
+bool capi_get_export_dir(char* out_dir, size_t out_dir_cap) {
+    if (!g_ext || !out_dir || out_dir_cap == 0) return false;
+    copy_cstr(out_dir, out_dir_cap, g_ext->get_export_dir());
+    return true;
+}
+
 bool capi_configure_uploader(const char* server_url, const char* upload_token, bool auto_upload,
                              char* out_err, size_t out_err_cap) {
     if (!g_ext) {
@@ -274,7 +304,7 @@ bool StandaloneDiagnosticsExtension::initialize(const ArkModContext* ctx, const 
         lifecycle_ = static_cast<const ArkHostLifecycleAPI*>(exp.api_table);
     }
     exp = {};
-    if (host->import_mod_api("ark", "platform_bridge", ARK_PLATFORM_BRIDGE_API_VERSION, &exp) &&
+    if (host->import_mod_api("ark", "platform_bridge", 0x00010004u, &exp) &&
         exp.api_table) {
         platform_ = static_cast<const ArkPlatformBridgeAPI*>(exp.api_table);
     }
@@ -290,6 +320,7 @@ bool StandaloneDiagnosticsExtension::initialize(const ArkModContext* ctx, const 
     }
 
     data_dir_ = fs::path(data_path);
+    alive_->store(true, std::memory_order_release);
 
     g_ext = this;
     load_persisted_config();
@@ -305,6 +336,9 @@ bool StandaloneDiagnosticsExtension::initialize(const ArkModContext* ctx, const 
     api_.configure_uploader = &capi_configure_uploader;
     api_.trigger_upload_now = &capi_trigger_upload_now;
     api_.queue_crash_report = &capi_queue_crash_report;
+    api_.export_logs_to_dir = &capi_export_logs_to_dir;
+    api_.set_export_dir = &capi_set_export_dir;
+    api_.get_export_dir = &capi_get_export_dir;
 
     if (host->export_mod_api) {
         api_exported_ = host->export_mod_api(ctx, ARK_DIAGNOSTICS_API_NAME,
@@ -329,6 +363,14 @@ bool StandaloneDiagnosticsExtension::initialize(const ArkModContext* ctx, const 
 
 void StandaloneDiagnosticsExtension::shutdown() {
     if (!ctx_) return;
+    if (alive_) alive_->store(false, std::memory_order_release);
+    if (platform_ && platform_->unregister_mod) {
+        platform_->unregister_mod(kModId);
+    }
+    {
+        std::lock_guard lock(mutex_);
+        pending_exports_.clear();
+    }
     if (lifecycle_ && frame_sub_ != 0 && lifecycle_->unsubscribe_frame_tick) {
         lifecycle_->unsubscribe_frame_tick(ctx_, frame_sub_);
         frame_sub_ = 0;
@@ -371,12 +413,16 @@ void StandaloneDiagnosticsExtension::load_persisted_config() {
     if (services_->storage_get_bool && services_->storage_get_bool(kStorageBucket, "auto_upload", &auto_val)) {
         auto_upload_ = auto_val;
     }
+    if (services_->storage_get_string(kStorageBucket, "export_dir", buf, sizeof(buf), &len) && len > 0) {
+        export_dir_.assign(buf, len);
+    }
 }
 
 void StandaloneDiagnosticsExtension::save_persisted_config() {
     if (!services_ || !services_->storage_set_string) return;
     services_->storage_set_string(kStorageBucket, "server_url", server_url_.c_str());
     services_->storage_set_string(kStorageBucket, "upload_token", upload_token_.c_str());
+    services_->storage_set_string(kStorageBucket, "export_dir", export_dir_.c_str());
     if (services_->storage_set_bool) {
         services_->storage_set_bool(kStorageBucket, "auto_upload", auto_upload_);
     }
@@ -498,16 +544,39 @@ void StandaloneDiagnosticsExtension::register_mod_settings() {
     services_->settings_mod_register_category(kModId, "diag", "诊断与日志", 10);
     services_->settings_mod_register_action(
         kModId, "export_logs", "diag", "获取日志",
-        "导出当前和上一次启动的完整可用日志并复制到剪贴板。",
+        "导出当前和上一次启动的完整可用日志；未设固定目录时弹出系统目录选择器，避开受限 data 目录。",
         "获取日志", nullptr,
         [](void* ud) {
             auto* self = static_cast<StandaloneDiagnosticsExtension*>(ud);
             if (!self) return;
-            std::string path, notice;
-            (void)self->export_logs(path, notice);
-            if (self->platform_ && self->platform_->show_alert) {
-                const std::string body = notice + (path.empty() ? "" : ("\n" + path));
-                self->platform_->show_alert(kModId, "诊断日志", body.c_str(), "确定", nullptr, nullptr);
+            std::string notice;
+            (void)self->export_logs_interactive(false, &notice);
+        },
+        this);
+    services_->settings_mod_register_action(
+        kModId, "export_logs_pick_dir", "diag", "自选目录导出",
+        "始终弹出系统目录选择器，将完整日志保存到你指定的外部目录。",
+        "选择目录", nullptr,
+        [](void* ud) {
+            auto* self = static_cast<StandaloneDiagnosticsExtension*>(ud);
+            if (!self) return;
+            std::string notice;
+            (void)self->export_logs_interactive(true, &notice);
+        },
+        this);
+    services_->settings_mod_register_text(
+        kModId, "export_dir", "diag", "自定义导出目录",
+        "可选：指定固定日志导出目录路径；留空则在获取日志时弹出系统目录选择器。",
+        export_dir_.c_str(), "/storage/emulated/0/Download/ArkLogs", true, nullptr,
+        [](const char* txt, void* ud) {
+            auto* self = static_cast<StandaloneDiagnosticsExtension*>(ud);
+            if (!self) return;
+            std::string err;
+            const std::string raw = txt ? txt : "";
+            const bool ok = self->set_export_dir(raw, &err);
+            if (self->platform_ && self->platform_->show_toast) {
+                const char* ok_msg = raw.empty() ? "已恢复为每次自选导出目录" : "已保存自定义导出目录";
+                self->platform_->show_toast(ok ? ok_msg : err.c_str(), ok ? 0 : 1);
             }
         },
         this);
@@ -519,12 +588,17 @@ void StandaloneDiagnosticsExtension::register_mod_settings() {
             auto* self = static_cast<StandaloneDiagnosticsExtension*>(ud);
             if (!self || !self->platform_ || !self->platform_->show_alert) return;
             const auto st = self->status_snapshot();
+            const std::string cur_export_dir = self->get_export_dir();
             std::ostringstream oss;
             oss << "当前会话: " << st.session_id << "\n"
                 << "安全模式: " << (st.safe_mode ? "是" : "否") << "\n"
                 << "上次闪退: " << (st.previous_crash_detected ? "检测到" : "无") << "\n"
                 << "待上传报告: " << st.pending_count << "\n"
-                << "上传状态: " << st.upload_state;
+                << "上传状态: " << st.upload_state << "\n"
+                << "导出目录: " << (cur_export_dir.empty() ? "每次自选目录" : cur_export_dir);
+            if (st.last_export_path[0] != '\0') {
+                oss << "\n上次导出: " << st.last_export_path;
+            }
             self->platform_->show_alert(kModId, "诊断状态", oss.str().c_str(), "确定", nullptr, nullptr);
         },
         this);
@@ -701,8 +775,58 @@ bool StandaloneDiagnosticsExtension::write_snapshot(const fs::path& dest, std::s
     return true;
 }
 
+bool StandaloneDiagnosticsExtension::set_export_dir(std::string_view dest_dir, std::string* out_err) {
+    while (!dest_dir.empty() && (dest_dir.front() == ' ' || dest_dir.front() == '\t')) dest_dir.remove_prefix(1);
+    while (!dest_dir.empty() && (dest_dir.back() == ' ' || dest_dir.back() == '\t')) dest_dir.remove_suffix(1);
+    for (char c : dest_dir) {
+        if (c == '\0' || c == '\r' || c == '\n') {
+            if (out_err) *out_err = "Export directory contains invalid control characters";
+            return false;
+        }
+    }
+    if (!dest_dir.empty()) {
+        std::error_code ec;
+        const fs::path target(dest_dir);
+        if (!fs::is_directory(target, ec)) {
+            ec.clear();
+            fs::create_directories(target, ec);
+            if (ec || !fs::is_directory(target, ec)) {
+                if (out_err) *out_err = "Cannot create or access export directory: " + std::string(dest_dir);
+                return false;
+            }
+        }
+    }
+    std::lock_guard lock(mutex_);
+    export_dir_ = std::string(dest_dir);
+    save_persisted_config();
+    return true;
+}
+
+std::string StandaloneDiagnosticsExtension::get_export_dir() const {
+    std::lock_guard lock(mutex_);
+    return export_dir_;
+}
+
 bool StandaloneDiagnosticsExtension::export_logs(std::string& out_path, std::string& out_notice) {
+    return export_logs_to_dir("", out_path, out_notice);
+}
+
+bool StandaloneDiagnosticsExtension::export_logs_to_dir(std::string_view dest_dir,
+                                                        std::string& out_path,
+                                                        std::string& out_notice) {
+    while (!dest_dir.empty() && (dest_dir.front() == ' ' || dest_dir.front() == '\t')) dest_dir.remove_prefix(1);
+    while (!dest_dir.empty() && (dest_dir.back() == ' ' || dest_dir.back() == '\t')) dest_dir.remove_suffix(1);
+    for (char c : dest_dir) {
+        if (c == '\0' || c == '\r' || c == '\n') {
+            out_notice = "Invalid export directory path";
+            return false;
+        }
+    }
+
     fs::path export_file;
+    bool used_custom_dir = false;
+    bool fallback_from_saved_dir = false;
+    std::string saved_dir_err;
     {
         std::lock_guard lock(mutex_);
         if (platform_ && ARK_API_HAS_FIELD(platform_, ArkPlatformBridgeAPI, collect_platform_diagnostics)) {
@@ -712,11 +836,35 @@ bool StandaloneDiagnosticsExtension::export_logs(std::string& out_path, std::str
                 current_.dir.string().c_str(), 0, current_.start_ms, now_unix_ms(),
                 &ignored, err, sizeof(err));
         }
-        export_file = data_dir_ / "exports" / ("ark-" + generate_hex_id() + ".log");
-        std::string err;
-        if (!write_snapshot(export_file, &err)) {
-            out_notice = err;
-            return false;
+        const std::string fname = "ark-" + generate_hex_id() + ".log";
+        if (!dest_dir.empty()) {
+            export_file = fs::path(dest_dir) / fname;
+            std::string err;
+            if (!write_snapshot(export_file, &err)) {
+                out_notice = "无法写入指定导出目录: " + err;
+                return false;
+            }
+            used_custom_dir = true;
+        } else if (!export_dir_.empty()) {
+            export_file = fs::path(export_dir_) / fname;
+            if (write_snapshot(export_file, &saved_dir_err)) {
+                used_custom_dir = true;
+            } else {
+                fallback_from_saved_dir = true;
+                export_file = data_dir_ / "exports" / fname;
+                std::string err;
+                if (!write_snapshot(export_file, &err)) {
+                    out_notice = err;
+                    return false;
+                }
+            }
+        } else {
+            export_file = data_dir_ / "exports" / fname;
+            std::string err;
+            if (!write_snapshot(export_file, &err)) {
+                out_notice = err;
+                return false;
+            }
         }
         last_export_path_ = export_file.string();
         out_path = last_export_path_;
@@ -730,18 +878,150 @@ bool StandaloneDiagnosticsExtension::export_logs(std::string& out_path, std::str
         std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         char cerr[256]{};
         if (platform_->copy_text_to_clipboard(content.data(), content.size(), cerr, sizeof(cerr))) {
-            out_notice = "已导出并复制完整日志到剪贴板";
+            out_notice = used_custom_dir
+                             ? "已导出至指定目录并复制完整日志到剪贴板"
+                             : (fallback_from_saved_dir
+                                    ? "自定义目录不可写，已回退至默认目录并复制到剪贴板"
+                                    : "已导出并复制完整日志到剪贴板");
             return true;
         }
     }
-    if (platform_ && ARK_API_HAS_FIELD(platform_, ArkPlatformBridgeAPI, share_file)) {
+    if (!used_custom_dir && platform_ && ARK_API_HAS_FIELD(platform_, ArkPlatformBridgeAPI, share_file)) {
         char serr[256]{};
         if (platform_->share_file(out_path.c_str(), "text/plain", "ArkModLoader Diagnostics Log", serr, sizeof(serr))) {
             out_notice = "日志已导出并唤起系统分享面板";
             return true;
         }
     }
-    out_notice = "日志已保存至本地导出目录";
+    if (used_custom_dir) {
+        out_notice = "日志已保存至自定义导出目录";
+    } else if (fallback_from_saved_dir) {
+        out_notice = "自定义目录不可写（" + saved_dir_err + "），已回退保存至本地导出目录";
+    } else {
+        out_notice = "日志已保存至本地导出目录";
+    }
+    return true;
+}
+
+bool StandaloneDiagnosticsExtension::export_logs_interactive(bool force_picker, std::string* out_notice) {
+    std::string configured_dir;
+    {
+        std::lock_guard lock(mutex_);
+        configured_dir = export_dir_;
+    }
+
+    bool can_pick_dir = false;
+    if (platform_ && ARK_API_HAS_FIELD(platform_, ArkPlatformBridgeAPI, export_file_to_directory) &&
+        platform_->export_file_to_directory) {
+        ArkPlatformBridgeStatus pst{};
+        if (platform_->get_status) {
+            platform_->get_status(&pst);
+            can_pick_dir = (pst.jni_bridge_available != 0);
+        }
+    }
+
+    const bool use_picker = can_pick_dir && (force_picker || configured_dir.empty());
+    if (!use_picker) {
+        std::string path, notice;
+        const bool ok = export_logs_to_dir("", path, notice);
+        if (out_notice) *out_notice = notice;
+        if (platform_ && platform_->show_alert) {
+            const std::string body = notice + (path.empty() ? "" : ("\n" + path));
+            platform_->show_alert(kModId, "诊断日志", body.c_str(), "确定", nullptr, nullptr);
+        }
+        return ok;
+    }
+
+    // Snapshot into app-private staging file first, then hand to OS directory picker (Android SAF / iOS Files).
+    fs::path local_file;
+    bool copied_clip = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (platform_ && ARK_API_HAS_FIELD(platform_, ArkPlatformBridgeAPI, collect_platform_diagnostics)) {
+            int32_t ignored = 0;
+            char err[128]{};
+            (void)platform_->collect_platform_diagnostics(
+                current_.dir.string().c_str(), 0, current_.start_ms, now_unix_ms(),
+                &ignored, err, sizeof(err));
+        }
+        local_file = data_dir_ / "exports" / ("ark-" + generate_hex_id() + ".log");
+        std::string err;
+        if (!write_snapshot(local_file, &err)) {
+            if (out_notice) *out_notice = err;
+            if (platform_ && platform_->show_alert) {
+                platform_->show_alert(kModId, "诊断日志", err.c_str(), "确定", nullptr, nullptr);
+            }
+            return false;
+        }
+        last_export_path_ = local_file.string();
+    }
+
+    std::error_code ec;
+    const uint64_t fsz = fs::file_size(local_file, ec);
+    if (!ec && fsz <= kClipboardLimitBytes &&
+        platform_ && ARK_API_HAS_FIELD(platform_, ArkPlatformBridgeAPI, copy_text_to_clipboard)) {
+        std::ifstream in(local_file, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        char cerr[256]{};
+        copied_clip = (platform_->copy_text_to_clipboard(content.data(), content.size(), cerr, sizeof(cerr)) != 0);
+    }
+
+    const std::string fname = local_file.filename().string();
+    const uint64_t req_id = platform_->export_file_to_directory(
+        kModId, local_file.string().c_str(), fname.c_str(), "text/plain",
+        [](uint64_t rid, int32_t ok, const char* exported_path, const char* error_utf8, void* ud) {
+            auto* self = static_cast<StandaloneDiagnosticsExtension*>(ud);
+            if (!self || self != active_extension()) return;
+            PendingInteractiveExport pe{};
+            {
+                std::lock_guard lock(self->mutex_);
+                auto it = self->pending_exports_.find(rid);
+                if (it != self->pending_exports_.end()) {
+                    pe = std::move(it->second);
+                    self->pending_exports_.erase(it);
+                } else {
+                    pe.local_path = self->last_export_path_;
+                }
+            }
+            const std::string exp = exported_path ? exported_path : "";
+            const std::string err = error_utf8 ? error_utf8 : "";
+            std::string body;
+            if (ok != 0 && !exp.empty()) {
+                {
+                    std::lock_guard lock(self->mutex_);
+                    self->last_export_path_ = exp;
+                }
+                body = "日志已导出至自选目录:\n" + exp;
+                if (pe.copied_clip) body += "\n（同时已复制完整日志到剪贴板）";
+            } else {
+                const bool cancelled = (err == "Cancelled");
+                body = cancelled
+                           ? ("已取消选择导出目录，日志已保留在默认路径:\n" + pe.local_path)
+                           : ("自选目录导出失败: " + (err.empty() ? "未知错误" : err) +
+                              "\n已保留在默认路径:\n" + pe.local_path);
+                if (pe.copied_clip) body += "\n（已复制完整日志到剪贴板）";
+            }
+            if (self->platform_ && self->platform_->show_alert) {
+                self->platform_->show_alert(kModId, "诊断日志", body.c_str(), "确定", nullptr, nullptr);
+            }
+        },
+        this);
+    if (req_id == 0) {
+        const std::string notice = copied_clip
+                                       ? "未能打开目录选择器，已导出并复制到剪贴板"
+                                       : "未能打开目录选择器，日志已保存至本地导出目录";
+        if (out_notice) *out_notice = notice;
+        if (platform_ && platform_->show_alert) {
+            const std::string body = notice + "\n" + local_file.string();
+            platform_->show_alert(kModId, "诊断日志", body.c_str(), "确定", nullptr, nullptr);
+        }
+        return true;
+    }
+    {
+        std::lock_guard lock(mutex_);
+        pending_exports_[req_id] = PendingInteractiveExport{local_file.string(), copied_clip};
+    }
+    if (out_notice) *out_notice = "已打开系统目录选择器，请选择日志保存位置";
     return true;
 }
 

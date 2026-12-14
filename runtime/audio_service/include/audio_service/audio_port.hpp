@@ -20,6 +20,8 @@ struct AudioRateStatus {
     bool pitch_preserve = false;
     bool fallback_active = false;
     std::string diagnostic_code;
+    float source_rate = 1.0f;
+    bool source_override = false;
 };
 
 /**

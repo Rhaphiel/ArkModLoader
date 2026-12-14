@@ -4,7 +4,7 @@
 static void idl_register_import_assets(ILuaBindingRegistrar& reg) {
     static constexpr LuaFunctionSpec k_import_assets_functions[] = {
         {"import_entries", lua_platform_import_entries, ARK_CAP_FILE_IMPORT, LuaAccessTier::Privileged, LuaThreadAffinity::MainGl, nullptr, "0.6", nullptr, false, LuaApiStability::Stable},
-        {"read_import_text", lua_platform_read_import_text, ARK_CAP_FILE_IMPORT, LuaAccessTier::Privileged, LuaThreadAffinity::MainGl, nullptr, "0.6", nullptr, false, LuaApiStability::Stable},
+        {"read_import_text", lua_platform_read_import_text, ARK_CAP_FILE_IMPORT, LuaAccessTier::Privileged, LuaThreadAffinity::MainGl, "(directory: string, relative: string) -> string?, string?", "0.6", "Read authorized text. UTF-16 LE/BE with BOM is converted to UTF-8. NUL is rejected. Input and output limit: 2 MiB, or 16 MiB for .aff.", false, LuaApiStability::Stable},
         {"validate_import_media", lua_platform_validate_import_media, ARK_CAP_FILE_IMPORT, LuaAccessTier::Privileged, LuaThreadAffinity::MainGl, nullptr, "0.6", nullptr, false, LuaApiStability::Stable},
         {"ensure_import_dropzone", lua_platform_ensure_import_dropzone, ARK_CAP_FILE_IMPORT, LuaAccessTier::Privileged, LuaThreadAffinity::MainGl, nullptr, "0.6", nullptr, false, LuaApiStability::Stable},
         {"release_import_stage", lua_platform_release_import_stage, ARK_CAP_FILE_IMPORT, LuaAccessTier::Privileged, LuaThreadAffinity::MainGl, nullptr, "0.6", nullptr, false, LuaApiStability::Stable},

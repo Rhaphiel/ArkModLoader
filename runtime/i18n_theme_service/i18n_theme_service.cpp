@@ -93,6 +93,20 @@ void I18nThemeService::set_asset_reader(AssetReader reader) {
     asset_reader_ = std::move(reader);
 }
 
+void I18nThemeService::set_texture_cache_invalidator(TextureCacheInvalidator invalidator) {
+    std::lock_guard lock(mutex_);
+    texture_cache_invalidator_ = std::move(invalidator);
+}
+
+bool I18nThemeService::purge_texture_cache_now() const {
+    TextureCacheInvalidator inv;
+    {
+        std::lock_guard lock(mutex_);
+        inv = texture_cache_invalidator_;
+    }
+    return inv ? inv() : false;
+}
+
 void I18nThemeService::init_exported_api_table() {
     const auto i18n_theme_is_ready = []() -> bool {
         auto* svc = core::ServiceInstanceSlot<I18nThemeService>::get();
@@ -208,8 +222,8 @@ bool I18nThemeService::install(const core::RttiResolver& rtti,
 }
 
 void I18nThemeService::uninstall() {
-    clear_theme_mounts(true);
-    clear_theme_mounts(false);
+    clear_theme_mounts(true, nullptr, /*allow_texture_purge=*/false);
+    clear_theme_mounts(false, nullptr, /*allow_texture_purge=*/false);
     if (hooks_) {
         if (mo_hooked_) hooks_->unhook(mo_hook_reg_.handle, "ark.i18n_theme");
         if (bin_loc_hooked_) hooks_->unhook(bin_loc_hook_reg_.handle, "ark.i18n_theme");
@@ -466,19 +480,29 @@ bool I18nThemeService::unregister_theme(std::string_view mod_id, std::string_vie
     return true;
 }
 
-void I18nThemeService::clear_theme_mounts(bool scoped) {
+bool I18nThemeService::clear_theme_mounts(bool scoped,
+                                          bool* out_texture_purged,
+                                          bool allow_texture_purge) {
+    if (out_texture_purged) *out_texture_purged = false;
     const std::string_view owner = scoped ? kScopedThemeMountOwner : kBaseThemeMountOwner;
-    if (vfs_) vfs_->unmount_mod(owner);
+    size_t removed_rewrites = 0;
+    if (vfs_) {
+        vfs_->unmount_mod(owner);
+        removed_rewrites = vfs_->clear_rewrite_scope(owner);
+    }
     clear_mod_translations(owner);
 
+    bool had_active = false;
     std::vector<uint64_t> csb_handles;
     {
         std::lock_guard lock(mutex_);
         if (scoped) {
+            had_active = !active_scoped_theme_.empty();
             active_scoped_theme_.clear();
             csb_handles = std::move(active_scoped_csb_handles_);
             active_scoped_csb_handles_.clear();
         } else {
+            had_active = !active_base_theme_.empty();
             active_base_theme_.clear();
             csb_handles = std::move(active_base_csb_handles_);
             active_base_csb_handles_.clear();
@@ -487,11 +511,19 @@ void I18nThemeService::clear_theme_mounts(bool scoped) {
     if (ui_tree_) {
         for (uint64_t h : csb_handles) ui_tree_->unregister_csb_patch(owner, h);
     }
-    if (vfs_hooks_) vfs_hooks_->purge_game_path_cache();
+    if (!had_active && csb_handles.empty() && removed_rewrites == 0) {
+        return false;
+    }
+    bool path_purged = false;
+    if (vfs_hooks_) path_purged = vfs_hooks_->purge_game_path_cache();
+    else if (vfs_) vfs_->invalidate_caches();
+    const bool tex_purged = allow_texture_purge ? purge_texture_cache_now() : false;
+    if (out_texture_purged) *out_texture_purged = tex_purged;
+    return path_purged;
 }
 
 void I18nThemeService::apply_theme_mounts(const ThemeSpec& theme, bool scoped) {
-    clear_theme_mounts(scoped);
+    (void)clear_theme_mounts(scoped, nullptr, /*allow_texture_purge=*/false);
     const std::string_view owner = scoped ? kScopedThemeMountOwner : kBaseThemeMountOwner;
     const int32_t mount_prio = theme.priority + (scoped ? 500 : 0);
 
@@ -502,6 +534,11 @@ void I18nThemeService::apply_theme_mounts(const ThemeSpec& theme, bool scoped) {
         }
         for (const auto& [vpath, hpath] : theme.sfx) {
             (void)vfs_->mount_file(owner_str, mount_prio, vpath, hpath);
+        }
+        for (auto rule : theme.rewrite_rules) {
+            rule.mod_id = owner_str;
+            if (rule.priority == 0) rule.priority = mount_prio;
+            (void)vfs_->add_rewrite_rule(std::move(rule));
         }
     }
     for (const auto& [k, v] : theme.i18n) {
@@ -527,7 +564,9 @@ void I18nThemeService::apply_theme_mounts(const ThemeSpec& theme, bool scoped) {
             active_base_csb_handles_ = std::move(csb_handles);
         }
     }
-    if (vfs_hooks_) vfs_hooks_->purge_game_path_cache();
+    if (vfs_hooks_) (void)vfs_hooks_->purge_game_path_cache();
+    else if (vfs_) vfs_->invalidate_caches();
+    (void)purge_texture_cache_now();
 }
 
 bool I18nThemeService::activate_theme(std::string_view theme_id) {
@@ -544,9 +583,92 @@ bool I18nThemeService::activate_theme(std::string_view theme_id) {
 }
 
 bool I18nThemeService::deactivate_theme() {
-    clear_theme_mounts(true);
-    clear_theme_mounts(false);
+    (void)clear_theme_mounts(true);
+    (void)clear_theme_mounts(false);
     return true;
+}
+
+ThemeRestoreReport I18nThemeService::restore_theme(std::string_view caller_mod_id,
+                                                   const ThemeRestoreOptions& opts) {
+    ThemeRestoreReport rep{};
+    {
+        std::lock_guard lock(mutex_);
+        rep.had_base_theme = !active_base_theme_.empty();
+        rep.had_scoped_theme = !active_scoped_theme_.empty();
+    }
+
+    bool tex_purged = false;
+    if (opts.clear_scoped) {
+        bool tp = false;
+        rep.path_cache_purged |= clear_theme_mounts(true, &tp);
+        tex_purged |= tp;
+    }
+    if (opts.clear_base) {
+        bool tp = false;
+        rep.path_cache_purged |= clear_theme_mounts(false, &tp);
+        tex_purged |= tp;
+    }
+
+    if (vfs_ && !caller_mod_id.empty()) {
+        for (const auto& scope : opts.vfs_scopes) {
+            if (scope.empty()) continue;
+            rep.cleared_vfs_entries += vfs_->invalidate_scope(
+                caller_mod_id, scope, /*unmount=*/true, /*clear_rewrites=*/true);
+        }
+    }
+
+    if (vfs_hooks_) {
+        rep.path_cache_purged |= vfs_hooks_->purge_game_path_cache();
+    } else if (vfs_) {
+        vfs_->invalidate_caches();
+    }
+    if (opts.purge_textures && !tex_purged) {
+        tex_purged = purge_texture_cache_now();
+    }
+    rep.texture_cache_purged = tex_purged;
+    rep.restored = true;
+
+    if (vfs_) {
+        rep.vfs_mount_generation = vfs_->mount_generation();
+        // Canonical track, 6K extra lane, and judgement line textures synchronized on theme restore.
+        std::vector<std::string> check_paths = {
+            "img/track.png",
+            "img/track_dark.png",
+            "img/track_colorless.png",
+            "img/track_extra_l.png",
+            "img/track_extra_r.png",
+            "img/track_extra_l_dark.png",
+            "img/track_extra_r_dark.png",
+            "img/track_extra_l_colorless.png",
+            "img/track_extra_r_colorless.png",
+            "img/judgeline.png",
+            "img/track_judgeline.png",
+        };
+        for (const auto& extra : opts.verify_paths) {
+            if (!extra.empty() &&
+                std::find(check_paths.begin(), check_paths.end(), extra) == check_paths.end()) {
+                check_paths.push_back(extra);
+            }
+        }
+        auto source_name = [](core::VfsAssetSource s) -> const char* {
+            switch (s) {
+                case core::VfsAssetSource::ExactFile: return "exact_file";
+                case core::VfsAssetSource::DirectoryMount: return "dir_mount";
+                case core::VfsAssetSource::RewriteRule: return "rewrite_rule";
+                case core::VfsAssetSource::ApkOrBase: return "apk_or_base";
+                case core::VfsAssetSource::Missing:
+                default: return "base_or_default";
+            }
+        };
+        rep.synced_assets.reserve(check_paths.size());
+        for (const auto& vp : check_paths) {
+            const auto d = vfs_->describe_asset(vp, true);
+            rep.synced_assets.push_back(ThemeAssetRestoreState{
+                vp, d.is_override, d.owner_mod_id, source_name(d.source),
+            });
+        }
+    }
+    return rep;
 }
 
 std::string I18nThemeService::active_theme_id() const {

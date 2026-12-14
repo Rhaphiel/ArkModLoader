@@ -15,14 +15,38 @@ namespace ark_diagnostics_ext {
 #include "generated/idl_diagnostics_lua_bridge.generated.hpp"
 
 static bool lua_diagnostics_export_logs(ArkLuaCallContext* call, const char*,
-                                        const ArkValue*, size_t, void*) {
+                                        const ArkValue* args, size_t argc, void*) {
     auto* ext = active_extension();
     if (!ext || !ext->lua_bridge()) return false;
     const auto* lua = ext->lua_bridge();
+    const std::string dest_dir =
+        (args && argc > 0 && args[0].type == ARK_VAL_STRING && args[0].str_val.data)
+            ? std::string(args[0].str_val.data, args[0].str_val.length)
+            : std::string();
     std::string path, notice;
-    const bool ok = ext->export_logs(path, notice);
+    const bool ok = ext->export_logs_to_dir(dest_dir, path, notice);
     idl_bridge::push_bool(lua, call, ok);
     idl_bridge::push_str(lua, call, path);
+    idl_bridge::push_str(lua, call, notice);
+    return true;
+}
+
+static bool lua_diagnostics_get_export_dir(ArkLuaCallContext* call, const char*,
+                                           const ArkValue*, size_t, void*) {
+    auto* ext = active_extension();
+    if (!ext || !ext->lua_bridge()) return false;
+    idl_bridge::push_str(ext->lua_bridge(), call, ext->get_export_dir());
+    return true;
+}
+
+static bool lua_diagnostics_export_logs_to_picked_dir(ArkLuaCallContext* call, const char*,
+                                                      const ArkValue*, size_t, void*) {
+    auto* ext = active_extension();
+    if (!ext || !ext->lua_bridge()) return false;
+    const auto* lua = ext->lua_bridge();
+    std::string notice;
+    const bool ok = ext->export_logs_interactive(true, &notice);
+    idl_bridge::push_bool(lua, call, ok);
     idl_bridge::push_str(lua, call, notice);
     return true;
 }

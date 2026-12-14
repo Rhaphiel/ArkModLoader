@@ -64,6 +64,7 @@ public:
                 *ctx.image, deps().rtti_facet->rtti_resolver(), deps().hook_facet->hook_registry(),
                 deps().ui_bridge, deps().catalog, ctx.logger);
             song_select_service_->bind_hook_arbitration(deps().hook_arbitration);
+            song_select_service_->bind_parser_extensions(deps().parser_extension);
             song_select_service_->bind_history(deps().history);
             song_select_service_->bind_gameplay(gameplay_ctx_);
             song_select_service_->set_retry_launcher(
@@ -129,6 +130,11 @@ public:
             subs_.subscribe<ModUnloadEvent>(*ctx.events, [this](const ModUnloadEvent& ev) {
                 if (song_select_service_) song_select_service_->unregister_mod(ev.mod_id);
             }, ctx.mod_unload_priority());
+            subs_.subscribe<CatalogChangedEvent>(*ctx.events, [this](const CatalogChangedEvent& ev) {
+                if (song_select_service_ && ev.song_select) {
+                    song_select_service_->invalidate_song_cache(ev.song_ids);
+                }
+            });
         }
         return true;
     }

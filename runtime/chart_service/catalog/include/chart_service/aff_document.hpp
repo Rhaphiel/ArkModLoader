@@ -72,6 +72,22 @@ struct AffEvent {
     int32_t source_line = 0;
 };
 
+// Positions refer only to the original parse input. They must not survive AST edits.
+// Byte ranges are inclusive and one-based, matching Lua string.sub.
+struct AffSourceRange {
+    int32_t line = 0;
+    int32_t first = 0;
+    int32_t last = 0;
+};
+
+struct AffSourceMap {
+    AffSourceRange audio_offset;
+    AffSourceRange density_factor;
+    std::vector<AffSourceRange> extra_headers;
+    std::vector<AffSourceRange> timing_groups;
+    std::vector<AffSourceRange> events;
+};
+
 struct AffStats {
     size_t timing_count = 0;
     size_t tap_count = 0;
@@ -103,7 +119,8 @@ struct AffDocument {
     std::vector<AffEvent> events;
 
     [[nodiscard]] static AffDocument parse(std::string_view aff_text,
-                                           std::vector<std::string>* out_warnings = nullptr);
+                                           std::vector<std::string>* out_warnings = nullptr,
+                                           AffSourceMap* source = nullptr);
     [[nodiscard]] std::string serialize() const;
     [[nodiscard]] AffStats compute_stats() const;
 };

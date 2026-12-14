@@ -28,6 +28,8 @@ provides_ports:
 requires_ports:
   - INotePipelinePort
   - ISandboxIsolationPort
+optional_ports:
+  - IParserExtensionPort
 required_binding_keys:
   - symbol:ChartCompile::aff_parse
   - symbol:ChartCompile::arc_material

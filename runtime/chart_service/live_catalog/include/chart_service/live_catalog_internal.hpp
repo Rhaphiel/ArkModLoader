@@ -32,6 +32,32 @@ private:
     const std::string* previous_;
 };
 
+class ScopedLiveParserFlags {
+public:
+    ScopedLiveParserFlags(bool skip_hooks, bool skip_notify)
+        : prev_hooks_(std::exchange(tls_skip_hooks(), skip_hooks)),
+          prev_notify_(std::exchange(tls_skip_notify(), skip_notify)) {}
+    ~ScopedLiveParserFlags() {
+        tls_skip_hooks() = prev_hooks_;
+        tls_skip_notify() = prev_notify_;
+    }
+    ScopedLiveParserFlags(const ScopedLiveParserFlags&) = delete;
+    ScopedLiveParserFlags& operator=(const ScopedLiveParserFlags&) = delete;
+
+    static bool& tls_skip_hooks() noexcept {
+        static thread_local bool flag = false;
+        return flag;
+    }
+    static bool& tls_skip_notify() noexcept {
+        static thread_local bool flag = false;
+        return flag;
+    }
+
+private:
+    bool prev_hooks_;
+    bool prev_notify_;
+};
+
 inline uint32_t effective_declared_mask(const LiveSongSpec& spec) {
     if (spec.declared_class_mask != 0) return spec.declared_class_mask & 0x1Fu;
     if (!spec.aff_files.empty()) {

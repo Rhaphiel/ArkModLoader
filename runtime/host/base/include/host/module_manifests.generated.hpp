@@ -140,7 +140,7 @@ inline constexpr std::array<std::string_view, 2> kAudioCoreFacets = {"hook", "vf
 inline constexpr std::array<std::string_view, 4> kCatalogDeps = {"isolation", "note_pipeline", "storage", "vfs"};
 inline constexpr std::array<std::string_view, 2> kCatalogPublicDeps = {"note_pipeline", "storage"};
 inline constexpr std::array<std::string_view, 2> kCatalogPrivateDeps = {"isolation", "vfs"};
-inline constexpr std::array<std::string_view, 2> kCatalogProvidesPorts = {"ICatalogPort", "ICustomChartPort"};
+inline constexpr std::array<std::string_view, 3> kCatalogProvidesPorts = {"ICatalogPort", "ICustomChartPort", "IParserExtensionPort"};
 inline constexpr std::array<std::string_view, 1> kCatalogRequiresPorts = {"IModStoragePort"};
 inline constexpr std::array<std::string_view, 3> kCatalogOptionalPorts = {"IRuntimeServicesRegistryPort", "ISandboxIsolationPort", "IVfsPort"};
 inline constexpr std::array<std::string_view, 1> kCatalogCoreFacets = {"vfs"};
@@ -151,6 +151,7 @@ inline constexpr std::array<std::string_view, 27> kChartPipelineRequiredBindings
 inline constexpr std::array<std::string_view, 1> kChartPipelineDeclaredCapabilities = {"chart_pipeline"};
 inline constexpr std::array<std::string_view, 1> kChartPipelineProvidesPorts = {"IChartPipelinePort"};
 inline constexpr std::array<std::string_view, 2> kChartPipelineRequiresPorts = {"INotePipelinePort", "ISandboxIsolationPort"};
+inline constexpr std::array<std::string_view, 1> kChartPipelineOptionalPorts = {"IParserExtensionPort"};
 inline constexpr std::array<std::string_view, 2> kChartPipelineCoreFacets = {"hook", "mod_bus"};
 inline constexpr std::array<std::string_view, 5> kLifecycleHooksDeps = {"audio", "catalog", "isolation", "platform_bridge", "vfs"};
 inline constexpr std::array<std::string_view, 5> kLifecycleHooksOrderDeps = {"audio", "catalog", "isolation", "platform_bridge", "vfs"};
@@ -165,7 +166,7 @@ inline constexpr std::array<std::string_view, 1> kLiveCatalogOrderDeps = {"vfs"}
 inline constexpr std::array<std::string_view, 25> kLiveCatalogRequiredBindings = {"symbol:Song::getAffPath", "symbol:Song::getAudioPath", "symbol:Song::getDifficulty", "symbol:Song::getJacketPath", "symbol:Song::isUnlocked", "symbol:SongDatabase::SongDatabase", "symbol:SongDatabase::addFavorite", "symbol:SongDatabase::packsById::insert", "symbol:SongDatabase::parsePacklist", "symbol:SongDatabase::parseSonglist", "symbol:SongDatabase::removeFavorite", "symbol:SongDatabase::songsById::destroy", "symbol:SongDatabase::songsById::insert", "symbol:SongDatabase::songsByIdx::destroy", "symbol:SongDifficulty::isUnlocked", "symbol:SongListLayer::updateSongList", "symbol:SongListLayer::~SongListLayer", "symbol:SongSelectionCell::onFavoriteClick", "symbol:SongSelectionCell::setSong", "symbol:SongUnlockCondition::SongUnlockCondition", "symbol:UserData::isPackOwned", "symbol:UserData::isPackOwnedByPtr", "symbol:UserData::isSongOwned", "symbol:operator new@plt", "symbol:std::__tree_balance_after_insert"};
 inline constexpr std::array<std::string_view, 4> kLiveCatalogDeclaredCapabilities = {"live_catalog", "live_catalog_hooks", "custom_pack_cover_routing", "custom_pack_click_fallback"};
 inline constexpr std::array<std::string_view, 2> kLiveCatalogRequiresPorts = {"ICatalogPort", "ICustomChartPort"};
-inline constexpr std::array<std::string_view, 2> kLiveCatalogOptionalPorts = {"ISandboxIsolationPort", "ISceneLifecyclePort"};
+inline constexpr std::array<std::string_view, 3> kLiveCatalogOptionalPorts = {"IParserExtensionPort", "ISandboxIsolationPort", "ISceneLifecyclePort"};
 inline constexpr std::array<std::string_view, 4> kLiveCatalogCoreFacets = {"hook", "rtti", "vfs", "mod_bus"};
 inline constexpr std::array<std::string_view, 4> kTimingDeps = {"audio", "chart_pipeline", "isolation", "note_pipeline"};
 inline constexpr std::array<std::string_view, 4> kTimingPrivateDeps = {"audio", "chart_pipeline", "isolation", "note_pipeline"};
@@ -226,14 +227,14 @@ inline constexpr std::array<std::string_view, 5> kSongSelectRequiredBindings = {
 inline constexpr std::array<std::string_view, 1> kSongSelectDeclaredCapabilities = {"song_select"};
 inline constexpr std::array<std::string_view, 2> kSongSelectProvidesPorts = {"IGameplayLaunchSourcePort", "ISongSelectPort"};
 inline constexpr std::array<std::string_view, 4> kSongSelectRequiresPorts = {"ICatalogPort", "IHistoryPort", "IHookArbitrationPort", "IUiBridgePort"};
-inline constexpr std::array<std::string_view, 1> kSongSelectOptionalPorts = {"IGameplayPort"};
+inline constexpr std::array<std::string_view, 2> kSongSelectOptionalPorts = {"IGameplayPort", "IParserExtensionPort"};
 inline constexpr std::array<std::string_view, 2> kSongSelectCoreFacets = {"hook", "rtti"};
-inline constexpr std::array<std::string_view, 5> kI18nThemeDeps = {"audio", "gameplay", "song_select", "ui_bridge", "vfs"};
+inline constexpr std::array<std::string_view, 6> kI18nThemeDeps = {"audio", "gameplay", "scene_lifecycle", "song_select", "ui_bridge", "vfs"};
 inline constexpr std::array<std::string_view, 1> kI18nThemePublicDeps = {"ui_bridge"};
-inline constexpr std::array<std::string_view, 4> kI18nThemePrivateDeps = {"audio", "gameplay", "song_select", "vfs"};
+inline constexpr std::array<std::string_view, 5> kI18nThemePrivateDeps = {"audio", "gameplay", "scene_lifecycle", "song_select", "vfs"};
 inline constexpr std::array<std::string_view, 2> kI18nThemeRequiredBindings = {"rtti:N10cocostudio22BinLocalizationManagerE", "rtti:N9moFileLib21moFileReaderSingletonE"};
 inline constexpr std::array<std::string_view, 2> kI18nThemeDeclaredCapabilities = {"i18n", "theme"};
-inline constexpr std::array<std::string_view, 4> kI18nThemeOptionalPorts = {"IAudioPort", "ISongSelectPort", "IUiTreePort", "IVfsPort"};
+inline constexpr std::array<std::string_view, 5> kI18nThemeOptionalPorts = {"IAudioPort", "ISceneLifecyclePort", "ISongSelectPort", "IUiTreePort", "IVfsPort"};
 inline constexpr std::array<std::string_view, 4> kI18nThemeCoreFacets = {"hook", "rtti", "vfs", "mod_bus"};
 
 } // namespace detail
@@ -574,7 +575,7 @@ inline constexpr ModuleManifest kChartPipeline = {
     /* declared_capabilities */ std::span<const std::string_view>{detail::kChartPipelineDeclaredCapabilities},
     /* provides_ports */ std::span<const std::string_view>{detail::kChartPipelineProvidesPorts},
     /* requires_ports */ std::span<const std::string_view>{detail::kChartPipelineRequiresPorts},
-    /* optional_ports */ std::span<const std::string_view>{},
+    /* optional_ports */ std::span<const std::string_view>{detail::kChartPipelineOptionalPorts},
     /* core_facets */ std::span<const std::string_view>{detail::kChartPipelineCoreFacets},
     /* boot_phase */ 1u,
     /* capability_binding_keys */ std::span<const CapabilityBindingSpec>{},

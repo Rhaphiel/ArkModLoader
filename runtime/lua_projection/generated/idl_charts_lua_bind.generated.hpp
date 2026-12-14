@@ -195,6 +195,8 @@ static int lua_unlocks_register_rule(lua_State* L) {
     lua_pop(L, 1);
     if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "min_score")) arg1.min_score = *v_;
     if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "required_plays")) arg1.required_plays = *v_;
+    if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "rating_class")) arg1.rating_class = *v_;
+    if (auto v_ = lua_bind::integer_field<int32_t>(L, 1, "target_rating_class")) arg1.target_rating_class = *v_;
     auto* host = lua_bind::get_host(L);
     auto* service = host ? host->service<CatalogService>() : nullptr;
     if (!service) {
@@ -213,6 +215,7 @@ static int lua_unlocks_register_rule(lua_State* L) {
 
 static int lua_unlocks_evaluate(lua_State* L) {
     const auto arg1 = luaL_checkstring(L, 1);
+    const auto arg2 = static_cast<int32_t>(luaL_optinteger(L, 2, -1));
     auto* host = lua_bind::get_host(L);
     auto* service = host ? host->service<CatalogService>() : nullptr;
     if (!service) {
@@ -220,12 +223,25 @@ static int lua_unlocks_evaluate(lua_State* L) {
         return 1;
     }
     std::string error;
-    const bool ok = service->evaluate_song_unlocked(arg1, &error);
+    const bool ok = service->evaluate_chart_unlocked(arg1, arg2, &error);
     lua_pushboolean(L, ok);
     if (!ok) {
         lua_pushlstring(L, error.data(), error.size());
         return 2;
     }
+    return 1;
+}
+
+static int lua_unlocks_remove_rule(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<CatalogService>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    const auto& arg1 = lua_bind::caller_mod_id(L);
+    const auto arg2 = luaL_checkstring(L, 1);
+    lua_pushboolean(L, static_cast<bool>(service->remove_unlock_rule(arg1, arg2)));
     return 1;
 }
 
@@ -238,7 +254,8 @@ static int lua_unlocks_set_unlocked(lua_State* L) {
     }
     const auto arg1 = luaL_checkstring(L, 1);
     const auto arg2 = lua_toboolean(L, 2) != 0;
-    lua_pushboolean(L, static_cast<bool>(service->set_rule_unlocked(arg1, arg2)));
+    const auto& arg3 = lua_bind::caller_mod_id(L);
+    lua_pushboolean(L, static_cast<bool>(service->set_rule_unlocked(arg1, arg2, arg3)));
     return 1;
 }
 
@@ -246,13 +263,15 @@ static int lua_unlocks_record_progress(lua_State* L) {
     const auto arg1 = luaL_checkstring(L, 1);
     const auto arg2 = static_cast<int32_t>(luaL_checkinteger(L, 2));
     const auto arg3 = lua_toboolean(L, 3) != 0;
+    const auto arg4 = static_cast<int32_t>(luaL_optinteger(L, 4, -1));
     auto* host = lua_bind::get_host(L);
     auto* service = host ? host->service<CatalogService>() : nullptr;
     if (!service) {
         lua_pushboolean(L, static_cast<bool>(false));
         return 1;
     }
-    lua_pushboolean(L, static_cast<bool>(service->record_play_progress(arg1, arg2, arg3)));
+    const auto& arg5 = lua_bind::caller_mod_id(L);
+    lua_pushboolean(L, static_cast<bool>(service->record_play_progress(arg1, arg2, arg3, arg4, arg5)));
     return 1;
 }
 
@@ -266,7 +285,7 @@ static int lua_unlocks_list_rules(lua_State* L) {
     const auto value = service->list_unlock_rules();
     lua_createtable(L, static_cast<int>(value.size()), 0);
     for (size_t i = 0; i < value.size(); ++i) {
-        lua_createtable(L, 0, 9);
+        lua_createtable(L, 0, 14);
         lua_pushstring(L, value[i].rule.id.c_str());
         lua_setfield(L, -2, "id");
         lua_pushstring(L, value[i].rule.song_id.c_str());
@@ -279,6 +298,16 @@ static int lua_unlocks_list_rules(lua_State* L) {
         lua_setfield(L, -2, "condition_type");
         lua_pushstring(L, value[i].rule.target_song_id.c_str());
         lua_setfield(L, -2, "target_song_id");
+        lua_pushstring(L, value[i].rule.owner_mod_id.c_str());
+        lua_setfield(L, -2, "owner_mod_id");
+        lua_pushinteger(L, static_cast<lua_Integer>(value[i].rule.rating_class));
+        lua_setfield(L, -2, "rating_class");
+        lua_pushinteger(L, static_cast<lua_Integer>(value[i].rule.target_rating_class));
+        lua_setfield(L, -2, "target_rating_class");
+        lua_pushinteger(L, static_cast<lua_Integer>(value[i].rule.min_score));
+        lua_setfield(L, -2, "min_score");
+        lua_pushinteger(L, static_cast<lua_Integer>(value[i].rule.required_plays));
+        lua_setfield(L, -2, "required_plays");
         lua_pushboolean(L, static_cast<bool>(value[i].unlocked));
         lua_setfield(L, -2, "unlocked");
         lua_pushinteger(L, static_cast<lua_Integer>(value[i].progress_plays));
@@ -292,8 +321,8 @@ static int lua_unlocks_list_rules(lua_State* L) {
 
 static void idl_register_aff(ILuaBindingRegistrar& reg) {
     static constexpr LuaFunctionSpec k_aff_functions[] = {
-        {"parse", lua_aff_parse, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
-        {"serialize", lua_aff_serialize, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
+        {"parse", lua_aff_parse, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(text: string) -> table", "0.1", "Parse AFF with warnings, source_line and inclusive one-based byte ranges source_start..source_end for headers, group declarations and events, raw arc arctype and editable headers. Keep source_headers and source_arctype intact for round trips.", false, LuaApiStability::Stable},
+        {"serialize", lua_aff_serialize, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(doc: table) -> string", "0.1", "Serialize normalized AFF. Edited arctype takes precedence over is_skyline. Editing headers updates the last occurrence, removing a key removes all its occurrences.", false, LuaApiStability::Stable},
     };
     reg.register_namespace({"aff", k_aff_functions, std::size(k_aff_functions), "0.1", "AFF chart parsing, mutation, and serialization", LuaApiStability::Stable});
 }
@@ -307,10 +336,11 @@ static void idl_register_charts(ILuaBindingRegistrar& reg) {
 
 static void idl_register_unlocks(ILuaBindingRegistrar& reg) {
     static constexpr LuaFunctionSpec k_unlocks_functions[] = {
-        {"register_rule", lua_unlocks_register_rule, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
-        {"evaluate", lua_unlocks_evaluate, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
-        {"set_unlocked", lua_unlocks_set_unlocked, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
-        {"record_progress", lua_unlocks_record_progress, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
+        {"register_rule", lua_unlocks_register_rule, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(rule: table) -> boolean, string?", "0.1", "Register a custom content rule. Optional rating_class gates one difficulty, target_rating_class filters progress. Both default to -1 (any).", false, LuaApiStability::Stable},
+        {"evaluate", lua_unlocks_evaluate, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(song_id: string, difficulty?: integer) -> boolean, string?", "0.1", "Evaluate song-wide rules and rules for the specified difficulty. Omitting difficulty checks only song-wide rules.", false, LuaApiStability::Stable},
+        {"remove_rule", lua_unlocks_remove_rule, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(id: string) -> boolean", "1.3", "Unregister one rule owned by this mod. Retain its saved unlock flag for later registration.", false, LuaApiStability::Stable},
+        {"set_unlocked", lua_unlocks_set_unlocked, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(id: string, unlocked: boolean) -> boolean", "0.1", "Update a registered custom rule owned by the caller.", false, LuaApiStability::Stable},
+        {"record_progress", lua_unlocks_record_progress, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(song_id: string, score: integer, cleared: boolean, difficulty?: integer) -> boolean", "0.1", "Apply progress to the caller's rules. A difficulty-specific condition requires a matching difficulty.", false, LuaApiStability::Stable},
         {"list_rules", lua_unlocks_list_rules, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
     };
     reg.register_namespace({"unlocks", k_unlocks_functions, std::size(k_unlocks_functions), "0.1", "Custom song unlock rules (never bypasses official DRM)", LuaApiStability::Stable});

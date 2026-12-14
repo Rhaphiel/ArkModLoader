@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ArkModLoader VERSION 3.0.0 LANGUAGES C CXX)
+project(ArkModLoader VERSION 3.1.0 LANGUAGES C CXX)
 set(ARK_LOADER_VERSION_STRING "${PROJECT_VERSION}-beta")
 
 set(CMAKE_C_STANDARD 11)
@@ -693,6 +693,7 @@ if (ARK_BUILD_TESTS AND NOT ANDROID AND NOT IOS AND ARK_EXT_PRESENTATION AND ARK
     ark_add_test_suite(ark_test_audio_catalog
         tests/test_audio.cpp
         tests/test_catalog.cpp
+        tests/test_parser_extensions.cpp
     )
     ark_add_test_suite(ark_test_gameplay_charts
         tests/test_gameplay.cpp

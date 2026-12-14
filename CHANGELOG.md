@@ -6,6 +6,26 @@
 
 ---
 
+## [3.1.0-beta] — 2026-12-14
+
+### 曲库数据编辑、原子事务与 `ark_stdlib.data`（E1）
+- 新增 `ark.catalog.{get_revision,hot_update_song,validate_changes,apply_changes,undo_changes,invalidate}` 与内置只读标准库 `ark_stdlib.data`（`open`/`schema`/`query`/`begin_transaction`/`insert`/`update`/`patch`/`remove`/`validate`/`commit`/`rollback`/`undo`/`recover`/`reload`/`invalidate`），以 `data.DELETE` 与 `data.NULL` 区分缺省、删除与 JSON null，保留未知嵌套字段。
+- 支持同 ID 原地安全替换原生 `Song*`（防游玩中悬空指针）、两阶段校验+原子提交、中途失败全量回滚、父包环与精确 JSON Pointer 校验、`reject`/`cascade`/`reassign` 删包策略、按所有者撤销及 `CatalogChangedEvent` 选曲缓存失效。
+
+### 解析器完整接管、统一 IR、受控对象生命周期与 `ark_stdlib.parser_kit`（E2）
+- 新增纯 C++ 无 Lua 依赖的 `ParserExtensionService`（`IParserExtensionPort`，按职责拆分为 `service`/`pipeline`/`objects`/`consumers` 四单元）、Lua 投影层 `ark.parser.*`（24 项）与 `ark.object.*`（8 项），以及内置只读标准库 `ark_stdlib.parser_kit`（`ark_stdlib` 增至 **9** 个模块；Lua SDK 增至 **48** 个命名空间 / **818** 个函数；运行时端口增至 **30** 个）。
+- 实现 `observe` / `transform` / `extend` / `replace` 四种解析模式（`replace` 零原生解析调用、失败显式拒绝不静默回退）、`call_next`/`call_original` 防递归守卫、统一 IR（支持非 JSON 自定义格式直接构造发布）、代次句柄对象生命周期与 7 层诚实能力诊断；接入 `LiveCatalogService`、`SongSelectService`、`ark.play.launch` 与 `ChartCompilationService` 真实消费端。
+
+### 授权资源监听、资产来源查询、作用域缓存失效与主题/6K 同步恢复（E3）
+- 新增 `ark.platform.{watch_store,unwatch_store,poll_store_watches}`（`platform_store_watcher.cpp` + `FrameTickEvent` O(1) 快路径，仅限调用 Mod 自身授权目录、按 `key` 去重防热重载重复触发、Mod 卸载自动注销）。
+- 新增 `ark.vfs.describe_asset`（资产来源、归属校验、大小、mtime 与 `mount_generation`，非己方宿主路径自动脱敏）与 `ark.vfs.invalidate_scope`（按作用域刷新 VFS、`FileUtils` 路径缓存及 Cocos2d-x `TextureCache`）。
+- 主题切换/清理/恢复自动清理 `TextureCache` 与重定向规则，新增 `ark.theme.restore(opts?)` 同步校验并还原 4K/6K 附加轨道（`img/track_extra_l*.png`、`img/track_extra_r*.png`）与判定线（`img/judgeline*.png`、`img/track_judgeline.png`）。
+
+### 自选目录日志导出修复、模拟器自动化套件与一键发布打包脚本
+- **`ArkPlatformBridgeAPI` v1.5 & `ArkDiagnosticsAPI` v1.1**（C-ABI v2.2 共 30 张接口表 / **517** 个 C 函数，严格向后兼容 `v2.0`）：新增 `ark.platform.export_file_to_directory` 与 `ark.diagnostics.{export_logs(dest_dir?),set_export_dir,get_export_dir,export_logs_to_picked_dir}`。Android 通过 SAF（`ACTION_OPEN_DOCUMENT_TREE` + `ACTION_CREATE_DOCUMENT` 回退，零 `AndroidManifest.xml` 修改）、iOS 通过 `UIDocumentPickerViewController` 导出模式，同时覆盖诊断拓展、安全恢复面板与内置管理器工具箱，解决受限系统禁止访问 `Android/data` 或 `/data/data` 目录的问题。
+- 新增模块化自动化测试 Mod（`tests/fixtures/sdk_310_emulator_test_mod/`）、跨端运行器（`tools/run_emulator_test_suite.py`，支持 Android 多虚拟屏与 iOS `xcrun simctl`）及说明文档（`docs/EMULATOR_TESTING.md`）；宿主机 CTest 增至 **263** 项（250 独立用例 + 13 同进程套件），并在 Android 15 模拟器（Arcaea 7.3.1c）通过全部 5 阶段 **18/18** 自动化实测（0 失败 / 0 崩溃）。
+- 新增一键发布打包脚本 `tools/package_release.py`：统一产出双端 Release 组件压缩包与散文件、`AMLoader` 品牌 + Patcher 默认图标预打包 APK/IPA、社区更新扩展格式（`release-manifest.json` + Ed25519 `.sig` + `.pub.json`）及 `SHA256SUMS.txt`。
+
 ## [3.0.0-beta] — 2026-12-13
 
 ### 初步的 iOS 可用性（Arcaea 7.3.1）

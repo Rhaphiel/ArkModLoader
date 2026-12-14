@@ -13,7 +13,7 @@ extern "C" {
 
 #define ARK_PLATFORM_BRIDGE_API_MOD_ID "ark"
 #define ARK_PLATFORM_BRIDGE_API_NAME "platform_bridge"
-#define ARK_PLATFORM_BRIDGE_API_VERSION 0x00010004u
+#define ARK_PLATFORM_BRIDGE_API_VERSION 0x00010005u
 
 typedef struct ArkFormFieldSpec {
     const char* key;
@@ -131,6 +131,7 @@ typedef struct ArkPlatformBridgeAPI {
     int32_t (*collect_platform_diagnostics)(const char* session_dir, int64_t prev_pid, int64_t prev_start_ms, int64_t cur_start_ms, int32_t* out_prev_crash, char* out_err, size_t out_err_cap);
     uint64_t (*repackage_and_install_update)(const char* owner_mod_id, const char* spec_json, ArkPackageUpdateProgressFn on_progress, ArkPackageUpdateResultFn on_complete, void* user_data);
     int32_t (*get_safe_area_insets)(ArkSafeAreaInsets* out_insets);
+    uint64_t (*export_file_to_directory)(const char* owner_mod_id, const char* src_path, const char* suggested_name, const char* mime_type, ArkPickerResultFn cb, void* user_data);
 } ArkPlatformBridgeAPI;
 
 #ifdef __cplusplus

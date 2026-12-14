@@ -276,7 +276,10 @@ void GameplayCAbiBridge::init_tables() {
     const auto gameplay_set_timing_policy = [](bool scale_device_offset, bool smooth_audio_sync) -> bool {
         auto* self = active_instance();
         if (!self || !self->cfg_.timing) return false;
-        return self->cfg_.timing->set_timing_policy(TimingPolicy{scale_device_offset, smooth_audio_sync});
+        TimingPolicyPatch patch{};
+        patch.scale_device_offset = scale_device_offset;
+        patch.smooth_audio_sync = smooth_audio_sync;
+        return self->cfg_.timing->apply_timing_policy_patch(patch);
     };
 
     const auto gameplay_set_no_fail = [](bool enabled) -> bool {

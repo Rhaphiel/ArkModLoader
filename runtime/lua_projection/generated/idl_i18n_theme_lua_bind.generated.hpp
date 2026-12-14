@@ -206,75 +206,14 @@ static int lua_theme_register_font(lua_State* L) {
 }
 
 static int lua_theme_register(lua_State* L) {
-    luaL_checktype(L, 2, LUA_TTABLE);
-    ThemeSpec arg1{};
-    arg1.id = luaL_checkstring(L, 1);
-    arg1.owner_mod_id = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
-    lua_getfield(L, 2, "name");
-    if (const char* s_ = lua_tostring(L, -1)) arg1.name = s_;
-    lua_pop(L, 1);
-    lua_getfield(L, 2, "author");
-    if (const char* s_ = lua_tostring(L, -1)) arg1.author = s_;
-    lua_pop(L, 1);
-    lua_getfield(L, 2, "menu_bgm");
-    if (const char* s_ = lua_tostring(L, -1)) arg1.menu_bgm = s_;
-    lua_pop(L, 1);
-    lua_getfield(L, 2, "song_select_bgm");
-    if (const char* s_ = lua_tostring(L, -1)) arg1.song_select_bgm = s_;
-    lua_pop(L, 1);
-    if (auto v_ = lua_bind::integer_field<int32_t>(L, 2, "priority", true)) arg1.priority = *v_;
-    lua_getfield(L, 2, "assets");
-    if (lua_istable(L, -1)) {
-        const int mt_ = lua_gettop(L);
-        lua_pushnil(L);
-        while (lua_next(L, mt_) != 0) {
-            if (lua_type(L, -2) == LUA_TSTRING) {
-                const char* k_ = lua_tostring(L, -2);
-                if (lua_type(L, -1) == LUA_TSTRING) {
-                    arg1.assets[k_] = lua_tostring(L, -1);
-                }
-            }
-            lua_pop(L, 1);
-        }
-    }
-    lua_pop(L, 1);
-    lua_getfield(L, 2, "sfx");
-    if (lua_istable(L, -1)) {
-        const int mt_ = lua_gettop(L);
-        lua_pushnil(L);
-        while (lua_next(L, mt_) != 0) {
-            if (lua_type(L, -2) == LUA_TSTRING) {
-                const char* k_ = lua_tostring(L, -2);
-                if (lua_type(L, -1) == LUA_TSTRING) {
-                    arg1.sfx[k_] = lua_tostring(L, -1);
-                }
-            }
-            lua_pop(L, 1);
-        }
-    }
-    lua_pop(L, 1);
-    lua_getfield(L, 2, "i18n");
-    if (lua_istable(L, -1)) {
-        const int mt_ = lua_gettop(L);
-        lua_pushnil(L);
-        while (lua_next(L, mt_) != 0) {
-            if (lua_type(L, -2) == LUA_TSTRING) {
-                const char* k_ = lua_tostring(L, -2);
-                if (lua_type(L, -1) == LUA_TSTRING) {
-                    arg1.i18n[k_] = lua_tostring(L, -1);
-                }
-            }
-            lua_pop(L, 1);
-        }
-    }
-    lua_pop(L, 1);
+    const auto arg1 = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
     auto* host = lua_bind::get_host(L);
     auto* service = host ? host->service<I18nThemeService>() : nullptr;
     if (!service) {
         lua_pushboolean(L, static_cast<bool>(false));
         return 1;
     }
-    lua_pushboolean(L, static_cast<bool>(service->register_theme(std::move(arg1))));
+    lua_pushboolean(L, static_cast<bool>(register_theme_lua(*service, arg1, L)));
     return 1;
 }
 
@@ -407,6 +346,7 @@ static void idl_register_theme(ILuaBindingRegistrar& reg) {
         {"list", lua_theme_list, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.6", nullptr, false, LuaApiStability::Stable},
         {"bind_song", lua_theme_bind_song, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.6", nullptr, false, LuaApiStability::Stable},
         {"unbind_song", lua_theme_unbind_song, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.6", nullptr, false, LuaApiStability::Stable},
+        {"restore", lua_theme_restore, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(opts?: table|string) -> table?, string?", "1.3", "Restore base/scoped theme mounts and rewrite rules, purge VFS and TextureCache, clear optional caller VFS scopes, and report synchronized 4K/6K extra lane and judgement line asset states", false, LuaApiStability::Stable},
     };
     reg.register_namespace({"theme", k_theme_functions, std::size(k_theme_functions), "0.6", "Multi-mod UI theme tokens and asset overrides", LuaApiStability::Stable});
 }

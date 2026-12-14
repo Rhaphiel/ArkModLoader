@@ -46,6 +46,12 @@ constexpr uint32_t kFmodModeOpenOnly = 0x00000800u;
 constexpr uint32_t kFmodModeCreateStream = 0x00000080u;
 constexpr size_t kWaveformLruCapacity = 32u;
 
+// SDK clocks use source milliseconds. Only the active replacement file uses media milliseconds.
+int32_t scale_ms(int32_t ms, double ratio) noexcept {
+    if (ms <= 0 || ratio == 1.0) return ms;
+    return static_cast<int32_t>(std::llround(std::min(ms * ratio, static_cast<double>(INT32_MAX))));
+}
+
 uint16_t read_u16_le(const uint8_t* p) noexcept {
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
 }
@@ -279,24 +285,25 @@ struct FmodAudioService::DetourSlots {
         static void invoke(FmodAudioService* svc, LoadBgmHookFn fn, void* self, const char* path, int slot) {
             std::string overridden;
             const char* effective = path;
+            float rendered_rate = 0.0f;
             if (svc && slot == 0) {
                 if (path && svc->gameplay_bgm_layout_verified_ &&
                     svc->sandbox_mode_.load(std::memory_order_acquire) == ARK_SANDBOX_OFFLINE) {
-                    overridden = svc->resolve_bgm_override_for_path(path);
+                    float matched_rate = 0.0f;
+                    overridden = svc->resolve_bgm_override_for_path(path, &matched_rate);
                     std::error_code ec;
                     if (!overridden.empty() && std::filesystem::is_regular_file(overridden, ec)) {
                         effective = overridden.c_str();
+                        rendered_rate = matched_rate;
                     }
                 }
-                svc->bgm_override_active_.store(effective != path, std::memory_order_release);
-                svc->bgm_override_rate_.store(effective != path ? svc->desired_song_rate_.load(std::memory_order_acquire)
-                                                               : 1.0f, std::memory_order_release);
             }
             if (svc && path && effective == path) {
                 overridden = svc->resolve_vfs_audio_path(path);
                 if (!overridden.empty()) effective = overridden.c_str();
             }
             if (fn) fn(self, effective, slot);
+            if (svc && slot == 0) svc->bgm_override_rate_.store(rendered_rate, std::memory_order_release);
             if (svc) svc->on_load_bgm_post(self, path, slot);
         }
     };
@@ -310,7 +317,10 @@ struct FmodAudioService::DetourSlots {
     struct UnloadBgmTag {
         using Service = FmodAudioService;
         static void invoke(FmodAudioService* svc, UnloadBgmHookFn fn, void* self, int slot) {
-            if (svc && slot == 0 && svc->schedule_sfx_hook_) svc->clear_scheduled_sfx();
+            if (svc && slot == 0) {
+                svc->bgm_override_rate_.store(0.0f, std::memory_order_release);
+                if (svc->schedule_sfx_hook_) svc->clear_scheduled_sfx();
+            }
             if (svc && svc->gameplay_bgm_layout_verified_ && self && slot >= 0) {
                 const bindings::AudioProviderView view(self, svc->bindings_.get());
                 const size_t slot_count = view.bgm_slot_count();
@@ -709,6 +719,7 @@ void FmodAudioService::uninstall_provider_hooks() {
     unload_bgm_hook_ = 0;
     preload_sfx_internal_hook_ = 0;
     schedule_sfx_hook_ = 0;
+    bgm_override_rate_.store(0.0f, std::memory_order_release);
     clear_scheduled_sfx();
     registry_ = nullptr;
     if (slots_) {
@@ -948,10 +959,18 @@ void FmodAudioService::set_pitch_preserve(bool enabled) noexcept {
     applied_rate_.store(-1.0f, std::memory_order_release);
 }
 
+float FmodAudioService::source_rate(int slot) const noexcept {
+    const float rate = slot == 0 ? bgm_override_rate_.load(std::memory_order_acquire) : 0.0f;
+    return rate > 0.0f ? rate : 1.0f;
+}
+
 AudioRateStatus FmodAudioService::rate_status() const {
     AudioRateStatus st{};
     st.requested_rate = requested_rate_.load(std::memory_order_acquire);
     st.applied_rate = effective_song_rate();
+    const float rendered = bgm_override_rate_.load(std::memory_order_acquire);
+    st.source_override = rendered > 0.0f;
+    st.source_rate = st.source_override ? rendered : 1.0f;
     st.pitch_dsp_stages = last_pitch_dsp_stages_.load(std::memory_order_acquire);
     st.pitch_preserve = pitch_preserve_.load(std::memory_order_acquire);
     st.fallback_active = rate_fallback_active_.load(std::memory_order_acquire);
@@ -994,7 +1013,7 @@ void FmodAudioService::set_desired_song_rate(float rate) {
             uint32_t pos = 0;
             if (has_scheduled_sfx(provider, channel) &&
                 api_.channel_get_position(channel, &pos, FmodApiTable::kTimeUnitMs) == 0 && pos <= INT32_MAX) {
-                retime_scheduled_sfx(provider, channel, static_cast<int32_t>(pos), false);
+                retime_scheduled_sfx(provider, channel, scale_ms(static_cast<int32_t>(pos), source_rate()), false);
             }
         }
     }
@@ -1148,6 +1167,10 @@ void* FmodAudioService::resolve_channel(void* channel_or_group) {
 }
 
 bool FmodAudioService::set_rate(void* channel_or_group, float rate) {
+    return apply_channel_rate(channel_or_group, rate, 1.0f);
+}
+
+bool FmodAudioService::apply_channel_rate(void* channel_or_group, float rate, float rendered_rate) {
     ensure_symbols_resolved();
     if (!ready() || !channel_or_group || !std::isfinite(rate) || rate <= 0.0f) return false;
     const float clamped = std::clamp(rate, kMinPlaybackRate, kMaxPlaybackRate);
@@ -1206,7 +1229,8 @@ bool FmodAudioService::set_rate(void* channel_or_group, float rate) {
             base_frequency_.store(base_hz, std::memory_order_release);
         }
 
-        const float target_hz = base_hz * clamped;
+        const float dsp_rate = clamped / rendered_rate;
+        const float target_hz = base_hz * dsp_rate;
         const int rc_set = api_.channel_set_frequency(ch, target_hz);
         if (rc_set != 0) {
             if (attempt == 1 && logger_ && diag_rate_logs_.fetch_add(1, std::memory_order_relaxed) < 32) {
@@ -1220,8 +1244,6 @@ bool FmodAudioService::set_rate(void* channel_or_group, float rate) {
             continue;
         }
 
-        const float rendered_rate = bgm_override_rate_.load(std::memory_order_acquire);
-        const float dsp_rate = clamped / rendered_rate;
         float s1 = 1.0f, s2 = 1.0f;
         const int needed_stages = pitch_preserve_.load(std::memory_order_acquire)
             ? compute_pitch_dsp_stages(dsp_rate, s1, s2) : 0;
@@ -1230,7 +1252,7 @@ bool FmodAudioService::set_rate(void* channel_or_group, float rate) {
             // Dual-stage PitchShift DSP failed for 2.01x-2.50x: safely roll back to 2.00x (1-stage 0.5x pitch).
             detach_pitch_dsp_slot(ch, pitch_dsp_stage2_);
             const float fallback_rate = std::clamp(2.0f * rendered_rate, kMinPlaybackRate, 2.0f);
-            (void)api_.channel_set_frequency(ch, base_hz * fallback_rate);
+            (void)api_.channel_set_frequency(ch, base_hz * (fallback_rate / rendered_rate));
             const bool fb_dsp_ok = apply_pitch_dsp_if_enabled(ch, fallback_rate / rendered_rate);
             applied_rate_.store(fallback_rate, std::memory_order_release);
             desired_song_rate_.store(fallback_rate, std::memory_order_release);
@@ -1360,7 +1382,10 @@ bool FmodAudioService::play_bgm(bool loop, int start_ms, int channel) {
 bool FmodAudioService::unload_bgm(int channel) {
     void* prov = resolve_audio_provider();
     if (!prov || !provider_api_.unload_bgm || channel < 0) return false;
-    if (channel == 0 && schedule_sfx_hook_) clear_scheduled_sfx();
+    if (channel == 0) {
+        bgm_override_rate_.store(0.0f, std::memory_order_release);
+        if (schedule_sfx_hook_) clear_scheduled_sfx();
+    }
     forget_song();
     if (gameplay_bgm_layout_verified_) {
         const bindings::AudioProviderView view(prov, bindings_.get());
@@ -1400,13 +1425,13 @@ bool FmodAudioService::set_bgm_volume(float volume, int channel) {
 int32_t FmodAudioService::get_bgm_position(int channel) {
     void* prov = resolve_bgm_provider(channel);
     if (!prov || !provider_api_.get_bgm_position) return 0;
-    return static_cast<int32_t>(provider_api_.get_bgm_position(prov, channel));
+    return scale_ms(static_cast<int32_t>(provider_api_.get_bgm_position(prov, channel)), source_rate(channel));
 }
 
 bool FmodAudioService::set_bgm_position(int32_t pos_ms, int channel) {
     void* prov = resolve_bgm_provider(channel);
     if (!prov || !provider_api_.set_bgm_position) return false;
-    provider_api_.set_bgm_position(prov, std::max(0, pos_ms), channel);
+    provider_api_.set_bgm_position(prov, scale_ms(std::max(0, pos_ms), 1.0 / source_rate(channel)), channel);
     return true;
 }
 
@@ -1423,7 +1448,7 @@ bool FmodAudioService::seek_gameplay_bgm(int32_t pos_ms) {
     void* sound = nullptr;
     uint32_t length = 0;
     uint32_t previous = 0;
-    const auto target = static_cast<uint32_t>(pos_ms);
+    const auto target = static_cast<uint32_t>(scale_ms(pos_ms, 1.0 / source_rate()));
     if (api_.channel_get_current_sound(channel, &sound) != 0 || !sound ||
         api_.sound_get_length(sound, &length, Api::kTimeUnitMs) != 0 || target >= length ||
         api_.channel_get_position(channel, &previous, Api::kTimeUnitMs) != 0) return false;
@@ -1500,7 +1525,7 @@ void FmodAudioService::record_scheduled_sfx(void* provider, size_t first, const 
     uint32_t position = 0;
     if (desired_song_rate_.load(std::memory_order_acquire) != 1.0f &&
         api_.channel_get_position(bgm, &position, FmodApiTable::kTimeUnitMs) == 0 && position <= INT32_MAX) {
-        retime_scheduled_sfx(provider, bgm, static_cast<int32_t>(position), false);
+        retime_scheduled_sfx(provider, bgm, scale_ms(static_cast<int32_t>(position), source_rate()), false);
     }
 }
 
@@ -1634,11 +1659,11 @@ bool FmodAudioService::set_active_bgm_rate(float rate) {
     // after a relaunch instead of caching a group or retuning scheduled cues.
     if (static_bgm_) {
         const bindings::AudioProviderView provider(resolve_audio_provider(), bindings_.get());
-        return set_rate(provider.bgm_channel_at(0), rate);
+        return apply_channel_rate(provider.bgm_channel_at(0), rate, source_rate());
     }
     void* grp = resolve_active_channel_group();
     if (!grp) return false;
-    return set_rate(grp, rate);
+    return apply_channel_rate(grp, rate, source_rate());
 }
 
 int32_t FmodAudioService::active_bgm_length_ms() {
@@ -1650,14 +1675,14 @@ int32_t FmodAudioService::active_bgm_length_ms() {
                 uint32_t len = 0;
                 if (api_.sound_get_length(slot_sound, &len, FmodApiTable::kTimeUnitMs) == 0 &&
                     len > 0 && len <= 0x7FFFFFFFu) {
-                    return static_cast<int32_t>(len);
+                    return scale_ms(static_cast<int32_t>(len), source_rate());
                 }
             }
         }
     }
     if (void* grp = resolve_active_channel_group()) {
         const int32_t len = song_length_ms(grp);
-        if (len > 0) return len;
+        if (len > 0) return scale_ms(len, source_rate());
     }
     return 0;
 }
@@ -1682,7 +1707,7 @@ int32_t FmodAudioService::loaded_song_length_ms(std::string_view song_id) {
             path.find(prefix + "_") == std::string_view::npos) continue;
         uint32_t length = 0;
         if (api_.sound_get_length(sound, &length, FmodApiTable::kTimeUnitMs) == 0 && length <= INT32_MAX) {
-            return static_cast<int32_t>(length);
+            return scale_ms(static_cast<int32_t>(length), source_rate(static_cast<int>(i)));
         }
     }
     return 0;
@@ -2060,7 +2085,7 @@ bool FmodAudioService::set_bgm_source_override(std::string_view owner_mod_id,
 
 std::optional<std::string> FmodAudioService::find_bgm_source_override(std::string_view song_id,
                                                                       int32_t difficulty,
-                                                                      float rate) const {
+                                                                      float rate, float* matched_rate) const {
     if (song_id.empty() || !std::isfinite(rate)) return std::nullopt;
     const int32_t rate_millis = static_cast<int32_t>(std::lround(rate * 1000.0f));
     std::lock_guard lock(sfx_resolver_mutex_);
@@ -2069,14 +2094,20 @@ std::optional<std::string> FmodAudioService::find_bgm_source_override(std::strin
     for (auto it = bgm_overrides_.rbegin(); it != bgm_overrides_.rend(); ++it) {
         if (it->song_id != song_id) continue;
         if (std::abs(it->rate_millis - rate_millis) > 5) continue;
-        if (it->difficulty == difficulty) return it->host_audio_path;
+        if (it->difficulty == difficulty) {
+            fallback = &(*it);
+            break;
+        }
         if (it->difficulty < 0 && !fallback) fallback = &(*it);
     }
-    if (fallback) return fallback->host_audio_path;
+    if (fallback) {
+        if (matched_rate) *matched_rate = static_cast<float>(fallback->rate_millis) / 1000.0f;
+        return fallback->host_audio_path;
+    }
     return std::nullopt;
 }
 
-std::string FmodAudioService::resolve_bgm_override_for_path(std::string_view raw_path) const {
+std::string FmodAudioService::resolve_bgm_override_for_path(std::string_view raw_path, float* matched_rate) const {
     std::string song_id;
     int32_t diff = -1;
     if (!parse_song_id_and_diff_from_path(raw_path, song_id, diff)) return {};
@@ -2084,7 +2115,7 @@ std::string FmodAudioService::resolve_bgm_override_for_path(std::string_view raw
     if (filename != "base.ogg" &&
         (diff < 0 || filename.size() != 5 || !filename.ends_with(".ogg"))) return {};
     const float rate = desired_song_rate_.load(std::memory_order_acquire);
-    if (auto ovr = find_bgm_source_override(song_id, diff, rate)) {
+    if (auto ovr = find_bgm_source_override(song_id, diff, rate, matched_rate)) {
         return *ovr;
     }
     return {};

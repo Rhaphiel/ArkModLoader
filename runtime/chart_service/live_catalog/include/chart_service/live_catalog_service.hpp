@@ -20,13 +20,15 @@
 #include "ark/core/rtti_resolver.hpp"
 #include "ark/core/vfs.hpp"
 #include "ark_live_catalog_api.h"
+#include "chart_service/catalog_port.hpp"
+#include "chart_service/live_catalog_json.hpp"
+#include "chart_service/parser_extension_port.hpp"
 #include "game/views/game_system_views.hpp"
 #include "host/main_thread_dispatcher.hpp"
 
 namespace ark::runtime {
 
 class ICustomChartPort;
-class ICatalogPort;
 class ISandboxIsolationPort;
 
 struct LivePackSpec {
@@ -72,6 +74,87 @@ struct LiveSongSpec {
     bool keep_local_scores = false;
 };
 
+struct LiveSongUpdateSpec {
+    std::string owner_mod_id;
+    std::string song_id;
+    std::optional<std::string> pack_id;
+    std::optional<std::string> song_json;
+    std::optional<std::string> directory;
+    std::optional<std::string> aff_filename;
+    std::optional<std::string> jacket_filename;
+    std::optional<std::string> small_jacket_filename;
+    std::optional<std::string> audio_filename;
+    std::optional<std::string> preview_audio_filename;
+    std::optional<std::string> background_filename;
+    std::optional<std::map<int32_t, std::string>> aff_files;
+    std::optional<std::map<int32_t, std::string>> jacket_files;
+    std::optional<std::map<int32_t, std::string>> small_jacket_files;
+    std::optional<std::map<int32_t, std::string>> audio_files;
+    std::optional<std::map<int32_t, std::string>> background_files;
+    std::optional<std::string> revision;
+    std::optional<int32_t> rating_class;
+    std::optional<uint32_t> declared_class_mask;
+    std::optional<bool> keep_local_scores;
+};
+
+struct CatalogInvalidation {
+    uint64_t revision = 0;
+    std::vector<std::string> song_ids;
+    std::vector<std::string> pack_ids;
+    bool metadata = false;
+    bool covers = false;
+    bool assets = false;
+    bool song_select = false;
+};
+
+enum class CatalogChangeOpKind : uint8_t {
+    Insert = 0,
+    Update = 1,
+    Patch = 2,
+    Remove = 3,
+};
+
+enum class PackRemovePolicy : uint8_t {
+    Reject = 0,
+    Cascade = 1,
+    Reassign = 2,
+};
+
+struct CatalogChangeOp {
+    CatalogRecordKind kind = CatalogRecordKind::Song;
+    CatalogChangeOpKind op = CatalogChangeOpKind::Update;
+    std::string id;
+    std::optional<LiveSongSpec> song_spec;
+    std::optional<LiveSongUpdateSpec> song_update;
+    std::optional<LivePackSpec> pack_spec;
+    std::optional<LivePackUpdateSpec> pack_update;
+    std::vector<JsonPatchOp> json_ops;
+    PackRemovePolicy pack_remove_policy = PackRemovePolicy::Reject;
+    std::string reassign_pack_id;
+    bool retain_assets = true;
+};
+
+struct CatalogTransactionRequest {
+    std::string owner_mod_id;
+    std::optional<uint64_t> expected_revision;
+    bool verify_media = false;
+    bool strict_refs = true;
+    bool skip_parser_hooks = false;
+    std::vector<CatalogChangeOp> ops;
+};
+
+struct CatalogTransactionResult {
+    bool ok = false;
+    uint64_t previous_revision = 0;
+    uint64_t revision = 0;
+    bool rolled_back = false;
+    bool conflict = false;
+    std::string error;
+    std::vector<CatalogValidationIssue> issues;
+    std::vector<std::string> affected_song_ids;
+    std::vector<std::string> affected_pack_ids;
+};
+
 struct CollisionReport {
     std::vector<std::string> collided_ids;
     std::string summary;
@@ -95,6 +178,7 @@ struct LiveCatalogStatus {
     uint64_t retired_index_bytes = 0;
     uint32_t collision_count = 0;
     uint32_t index_swaps = 0;
+    uint64_t revision = 0;
 };
 
 /**
@@ -163,10 +247,18 @@ public:
                         std::string_view host_image_path,
                         std::string* out_error = nullptr);
     bool hot_register_song(const LiveSongSpec& spec, std::string* out_error = nullptr);
+    bool hot_update_song(const LiveSongUpdateSpec& patch, std::string* out_error = nullptr);
     BatchCatalogResult hot_register_songs(const std::vector<LiveSongSpec>& specs);
     bool hot_unregister_song(std::string_view song_id, std::string* out_error = nullptr);
     BatchCatalogResult hot_unregister_songs(const std::vector<std::string>& song_ids);
     bool refresh_song_list();
+    [[nodiscard]] uint64_t catalog_revision() const;
+    bool invalidate_caches(const CatalogInvalidation& scope, bool* out_refreshed_list = nullptr);
+    [[nodiscard]] CatalogTransactionResult validate_changes(const CatalogTransactionRequest& req) const;
+    CatalogTransactionResult apply_changes(const CatalogTransactionRequest& req);
+    CatalogTransactionResult undo_changes(std::string_view owner_mod_id,
+                                          std::optional<uint64_t> target_revision = std::nullopt);
+    [[nodiscard]] size_t undo_history_size(std::string_view owner_mod_id = {}) const;
 
     /* Resolves effective file paths for a registered custom song at a given rating_class (host-testable) */
     [[nodiscard]] std::optional<std::string> resolve_custom_aff_path(std::string_view song_id,
@@ -177,6 +269,7 @@ public:
     [[nodiscard]] std::optional<std::string> resolve_custom_audio_path(std::string_view song_id,
                                                                        int32_t rating_class,
                                                                        bool preview = false) const;
+    [[nodiscard]] std::optional<std::string> live_record_json(CatalogRecordKind kind, std::string_view id) const;
     [[nodiscard]] std::optional<std::string> get_custom_song_pack_id(std::string_view song_id) const;
 
     /* Checks candidate IDs (or all registered custom IDs if empty) against pristine official songlist */
@@ -208,6 +301,13 @@ public:
     void set_pack_cover_invalidator(std::function<void()> fn) {
         std::lock_guard lock(listeners_mutex_);
         invalidate_pack_cover_cache_ = std::move(fn);
+    }
+    void set_catalog_invalidator(std::function<void(const CatalogInvalidation&)> fn) {
+        std::lock_guard lock(listeners_mutex_);
+        catalog_invalidator_ = std::move(fn);
+    }
+    void set_parser_extensions(IParserExtensionPort* parser_ext) noexcept {
+        parser_ext_ = parser_ext;
     }
     bool handle_jacket_path(void* song, uint32_t rating_class, bool small_img, std::string* out_path) const;
     bool handle_audio_path(void* song, uint32_t rating_class, bool preview, std::string* out_path) const;
@@ -286,6 +386,14 @@ private:
         CollisionNoticeCallback cb;
     };
 
+    struct UndoRecord {
+        std::string owner_mod_id;
+        uint64_t previous_revision = 0;
+        uint64_t committed_revision = 0;
+        std::map<std::string, std::optional<LivePackSpec>> prior_packs;
+        std::map<std::string, std::optional<LiveSongSpec>> prior_songs;
+    };
+
     void log(ArkLogLevel level, std::string_view msg) const;
     bool run_on_gl_thread(std::function<bool(std::string*)> fn, std::string* out_error);
     static const std::string*& temp_songlist_override() noexcept;
@@ -313,9 +421,13 @@ private:
                            std::string_view host_image_path,
                            std::string* out_error);
     bool hot_register_song_gl(const LiveSongSpec& spec, std::string* out_error);
+    bool hot_update_song_gl(const LiveSongUpdateSpec& patch, std::string* out_error);
     BatchCatalogResult hot_register_songs_gl(const std::vector<LiveSongSpec>& specs);
     bool hot_unregister_song_gl(std::string_view song_id, std::string* out_error);
     BatchCatalogResult hot_unregister_songs_gl(const std::vector<std::string>& song_ids);
+    CatalogTransactionResult apply_changes_gl(const CatalogTransactionRequest& req);
+    CatalogTransactionResult undo_changes_gl(std::string_view owner_mod_id,
+                                             std::optional<uint64_t> target_revision);
     bool refresh_song_list_gl();
 
     void mount_song_vfs(const LiveSongSpec& spec);
@@ -323,6 +435,15 @@ private:
     void mount_pack_cover_vfs(std::string_view pack_id, std::string_view cover_path);
     void unmount_pack_cover_vfs(std::string_view pack_id);
     void notify_pack_cover_changed() const;
+    void notify_catalog_changed(const CatalogInvalidation& inv) const;
+    bool run_parser_ext_json(std::string_view target,
+                             std::string_view origin,
+                             std::string_view record_id,
+                             std::string_view owner_mod_id,
+                             std::string& io_json,
+                             std::string* out_error = nullptr,
+                             std::vector<CatalogValidationIssue>* out_issues = nullptr,
+                             int32_t op_index = -1) const;
     std::set<std::string> fetch_official_song_ids() const;
     bool is_official_song_id(std::string_view song_id) const;
     [[nodiscard]] bool is_reserved_official_pack_id(std::string_view pack_id) const;
@@ -340,6 +461,7 @@ private:
     ICatalogPort* catalog_ = nullptr;
     ICustomChartPort* custom_charts_ = nullptr;
     ISandboxIsolationPort* online_isolator_ = nullptr;
+    IParserExtensionPort* parser_ext_ = nullptr;
     core::ILogger* logger_ = nullptr;
     core::NativeHookRegistry* registry_ = nullptr;
     bindings::BindingsHolder bindings_{};
@@ -365,6 +487,7 @@ private:
     std::vector<uint64_t> hook_handles_;
     std::unique_ptr<DetourSlots> slots_;
     std::function<void()> invalidate_pack_cover_cache_;
+    std::function<void(const CatalogInvalidation&)> catalog_invalidator_;
 
     std::atomic<uint64_t> frame_counter_{0};
 
@@ -394,6 +517,8 @@ private:
     std::vector<std::unique_ptr<RetiredIndices, RetiredIndicesDeleter>> retired_indices_;
     uint64_t retired_index_bytes_ = 0;
     uint32_t index_swaps_ = 0;
+    uint64_t revision_ = 0;
+    std::deque<UndoRecord> undo_history_;
     void* last_native_catalogue_ = nullptr;
     std::deque<LiveSongSpec> restore_queue_;
     size_t stable_catalogue_count_ = 0;

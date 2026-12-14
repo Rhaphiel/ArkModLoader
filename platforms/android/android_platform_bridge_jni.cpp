@@ -322,6 +322,8 @@ void try_bind_platform_bridge_jni(JavaVM* vm,
                                 ? optional_method("repackageAndInstallApkAsync", "(JLjava/lang/String;)V")
                                 : nullptr;
     const auto get_safe_area = optional_method("getSafeAreaInsetsNormalized", "()[F");
+    const auto export_file_to_dir = optional_method(
+        "exportFileToDirectoryAsync", "(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
 
     g_platform_bridge_cls = reinterpret_cast<jclass>(env->NewGlobalRef(local_cls));
     env->DeleteLocalRef(local_cls);
@@ -427,6 +429,23 @@ void try_bind_platform_bridge_jni(JavaVM* vm,
             }
         });
     };
+    if (export_file_to_dir) {
+        disp.export_file_to_directory = [with_jni, export_file_to_dir](
+                uint64_t id, const std::string& src_path,
+                const std::string& suggested_name, const std::string& mime) {
+            with_jni([&](JNIEnv* jenv) {
+                jstring js = new_jni_utf8_string(jenv, src_path);
+                jstring jn = new_jni_utf8_string(jenv, suggested_name);
+                jstring jm = new_jni_utf8_string(jenv, mime);
+                if (jenv->ExceptionCheck()) return;
+                jenv->CallStaticVoidMethod(g_platform_bridge_cls, export_file_to_dir,
+                                           static_cast<jlong>(id), js, jn, jm);
+                jenv->DeleteLocalRef(js);
+                jenv->DeleteLocalRef(jn);
+                jenv->DeleteLocalRef(jm);
+            });
+        };
+    }
     if (show_toast) {
         disp.show_toast = [with_jni, show_toast](const std::string& msg, bool long_dur) {
             with_jni([&](JNIEnv* jenv) {

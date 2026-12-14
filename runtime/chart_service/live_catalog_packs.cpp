@@ -24,6 +24,15 @@ void LiveCatalogService::notify_pack_cover_changed() const {
     if (cb) cb();
 }
 
+void LiveCatalogService::notify_catalog_changed(const CatalogInvalidation& inv) const {
+    std::function<void(const CatalogInvalidation&)> cb;
+    {
+        std::lock_guard lock(listeners_mutex_);
+        cb = catalog_invalidator_;
+    }
+    if (cb) cb(inv);
+}
+
 namespace {
 
 constexpr size_t kMaxSessionPacks = 128;
@@ -113,7 +122,12 @@ bool LiveCatalogService::hot_register_pack_gl(const LivePackSpec& spec, std::str
         return false;
     }
 
-    auto normalized_pack = normalize_live_pack_json(spec.pack_json, spec.pack_id, out_error);
+    std::string working_json = spec.pack_json;
+    if (!run_parser_ext_json("pack", "live_register", spec.pack_id, spec.owner_mod_id,
+                             working_json, out_error)) {
+        return false;
+    }
+    auto normalized_pack = normalize_live_pack_json(working_json, spec.pack_id, out_error);
     if (!normalized_pack) {
         return false;
     }
@@ -150,7 +164,12 @@ bool LiveCatalogService::hot_update_pack_gl(const LivePackUpdateSpec& patch, std
     }
 
     if (!patch.pack_json.empty()) {
-        auto normalized = normalize_live_pack_json(patch.pack_json, patch.pack_id, out_error);
+        std::string working_json = patch.pack_json;
+        if (!run_parser_ext_json("pack", "live_update", patch.pack_id, updated.owner_mod_id,
+                                 working_json, out_error)) {
+            return false;
+        }
+        auto normalized = normalize_live_pack_json(working_json, patch.pack_id, out_error);
         if (!normalized) return false;
         updated.pack_json = std::move(*normalized);
     }
@@ -229,6 +248,7 @@ bool LiveCatalogService::commit_pack_gl(const LivePackSpec& spec, const LivePack
         }
         slot = current;
     }
+    uint64_t committed_rev = 0;
     {
         std::lock_guard lock(data_mutex_);
         const auto it = registered_packs_.find(spec.pack_id);
@@ -274,6 +294,7 @@ bool LiveCatalogService::commit_pack_gl(const LivePackSpec& spec, const LivePack
             }
             refresh_custom_entry_flags_locked();
         }
+        committed_rev = ++revision_;
     }
     if (replace) {
         std::lock_guard lock(view_mutex_);
@@ -285,10 +306,27 @@ bool LiveCatalogService::commit_pack_gl(const LivePackSpec& spec, const LivePack
     if (cover_changed || explicit_cover || (!patch && !spec.cover_path.empty())) {
         mount_pack_cover_vfs(spec.pack_id, spec.cover_path);
     }
-    if (catalog_ && (!patch || patch->custom_category)) {
-        catalog_->set_custom_pack_category(spec.pack_id, spec.custom_category);
+    if (catalog_) {
+        if (!patch || patch->custom_category) {
+            catalog_->set_custom_pack_category(spec.pack_id, spec.custom_category);
+        }
+        catalog_->upsert_live_record(CatalogRecordKind::Pack, spec.pack_id, spec.pack_json,
+                                     spec.owner_mod_id, spec.custom_category);
+    }
+    if (parser_ext_ && !live_catalog_detail::ScopedLiveParserFlags::tls_skip_notify()) {
+        (void)parser_ext_->notify_object_published(
+            "pack", spec.pack_id, spec.pack_json, committed_rev, spec.owner_mod_id);
     }
     if (cover_changed || explicit_cover) notify_pack_cover_changed();
+    notify_catalog_changed(CatalogInvalidation{
+        .revision = committed_rev,
+        .song_ids = {},
+        .pack_ids = {spec.pack_id},
+        .metadata = true,
+        .covers = cover_changed || explicit_cover,
+        .assets = cover_changed || explicit_cover,
+        .song_select = true,
+    });
     if (slot && (patch || replace)) (void)refresh_song_list_gl();
     return true;
 }
@@ -361,15 +399,30 @@ bool LiveCatalogService::hot_unregister_pack_gl(std::string_view owner_mod_id,
     }
 
     std::unordered_set<const void*> pack_ptrs;
+    uint64_t committed_rev = 0;
     {
         std::lock_guard lock(data_mutex_);
         pack_ptrs = forget_pack_locked(pid);
         std::erase_if(restore_queue_, [&](const LiveSongSpec& s) { return s.pack_id == pid; });
         std::erase_if(pending_songs, [&](const auto& id) { return active_songs_.contains(id); });
+        committed_rev = ++revision_;
     }
     for (const auto& id : pending_songs) unmount_song_vfs(id);
     unmount_pack_cover_vfs(pid);
-    if (catalog_) catalog_->set_custom_pack_category(pid, "");
+    if (catalog_) {
+        catalog_->set_custom_pack_category(pid, "");
+        catalog_->remove_live_record(CatalogRecordKind::Pack, pid);
+    }
+    if (parser_ext_) parser_ext_->invalidate_objects("pack", pid);
+    notify_catalog_changed(CatalogInvalidation{
+        .revision = committed_rev,
+        .song_ids = pack_songs,
+        .pack_ids = {pid},
+        .metadata = true,
+        .covers = true,
+        .assets = true,
+        .song_select = true,
+    });
 
     void* list = current_native_catalogue();
     if (hooks_installed_ && file_utils_hooked_ && list) {
@@ -488,11 +541,33 @@ bool LiveCatalogService::move_custom_song_gl(std::string_view owner_mod_id,
         bindings::SongView(rec->native_song, b).set_pack(target_pack_ptr);
     }
 
+    std::string old_pack_id;
+    std::string owner_copy_for_sync;
+    std::string synced_json;
+    uint64_t committed_rev = 0;
     {
         std::lock_guard lock(data_mutex_);
+        old_pack_id = rec->spec.pack_id;
         rec->spec.pack_id = tpid;
         rec->spec.song_json = std::move(*rewritten_json);
+        owner_copy_for_sync = rec->spec.owner_mod_id;
+        synced_json = rec->spec.song_json;
+        committed_rev = ++revision_;
     }
+    if (catalog_) {
+        catalog_->upsert_live_record(CatalogRecordKind::Song, sid, synced_json, owner_copy_for_sync);
+    }
+    std::vector<std::string> affected_packs{tpid};
+    if (!old_pack_id.empty() && old_pack_id != tpid) affected_packs.push_back(old_pack_id);
+    notify_catalog_changed(CatalogInvalidation{
+        .revision = committed_rev,
+        .song_ids = {sid},
+        .pack_ids = std::move(affected_packs),
+        .metadata = true,
+        .covers = false,
+        .assets = false,
+        .song_select = true,
+    });
     if (hooks_installed_ && list) {
         (void)refresh_song_list_gl();
     }
@@ -521,6 +596,7 @@ bool LiveCatalogService::set_pack_cover_gl(std::string_view owner_mod_id,
         return false;
     }
     const std::string pid(pack_id);
+    uint64_t committed_rev = 0;
     {
         std::lock_guard lock(data_mutex_);
         auto pit = registered_packs_.find(pid);
@@ -534,9 +610,19 @@ bool LiveCatalogService::set_pack_cover_gl(std::string_view owner_mod_id,
             return false;
         }
         pit->second.cover_path.assign(host_image_path);
+        committed_rev = ++revision_;
     }
     mount_pack_cover_vfs(pid, host_image_path);
     notify_pack_cover_changed();
+    notify_catalog_changed(CatalogInvalidation{
+        .revision = committed_rev,
+        .song_ids = {},
+        .pack_ids = {pid},
+        .metadata = false,
+        .covers = true,
+        .assets = true,
+        .song_select = false,
+    });
     return true;
 }
 

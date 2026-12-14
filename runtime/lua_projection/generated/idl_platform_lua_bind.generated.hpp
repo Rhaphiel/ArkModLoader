@@ -538,6 +538,95 @@ static int lua_platform_get_safe_area_insets(lua_State* L) {
     return 1;
 }
 
+static int lua_platform_export_file_to_directory(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<PlatformBridgeService>() : nullptr;
+    if (!service) {
+        lua_pushnil(L);
+        lua_pushstring(L, "platform_bridge unavailable");
+        return 2;
+    }
+    if (!host || (!host->has_capability(lua_bind::caller_mod_id(L), ARK_CAP_FILE_IMPORT))) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "missing required capability 'file_import'");
+        return 2;
+    }
+    const auto arg1 = host;
+    const auto& arg2 = lua_bind::caller_mod_id(L);
+    std::string error;
+    const auto value = export_file_to_directory_lua(*service, arg1, arg2, L, &error);
+    if (!value) {
+        lua_pushnil(L);
+        lua_pushlstring(L, error.data(), error.size());
+        return 2;
+    }
+    lua_pushinteger(L, static_cast<lua_Integer>((*value)));
+    return 1;
+}
+
+static int lua_platform_watch_store(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<PlatformBridgeService>() : nullptr;
+    if (!service) {
+        lua_pushnil(L);
+        lua_pushstring(L, "platform_bridge unavailable");
+        return 2;
+    }
+    if (!host || (!host->has_capability(lua_bind::caller_mod_id(L), ARK_CAP_FILE_IMPORT))) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "missing required capability 'file_import'");
+        return 2;
+    }
+    const auto arg1 = host;
+    const auto& arg2 = lua_bind::caller_mod_id(L);
+    std::string error;
+    const auto value = watch_store_lua(*service, arg1, arg2, L, &error);
+    if (!value) {
+        lua_pushnil(L);
+        lua_pushlstring(L, error.data(), error.size());
+        return 2;
+    }
+    lua_pushinteger(L, static_cast<lua_Integer>((*value)));
+    return 1;
+}
+
+static int lua_platform_unwatch_store(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    const auto arg2_raw = luaL_checkinteger(L, 1);
+    if (arg2_raw <= 0) { lua_pushboolean(L, false); return 1; }
+    const uint64_t arg2 = static_cast<uint64_t>(arg2_raw);
+    auto* service = host ? host->service<PlatformBridgeService>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    if (!host || (!host->has_capability(lua_bind::caller_mod_id(L), ARK_CAP_FILE_IMPORT))) {
+        lua_pushboolean(L, false);
+        lua_pushliteral(L, "missing required capability 'file_import'");
+        return 2;
+    }
+    const auto& arg1 = lua_bind::caller_mod_id(L);
+    lua_pushboolean(L, static_cast<bool>(service->unwatch_store(arg1, arg2)));
+    return 1;
+}
+
+static int lua_platform_poll_store_watches(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<PlatformBridgeService>() : nullptr;
+    if (!service) {
+        lua_pushinteger(L, static_cast<lua_Integer>(0));
+        return 1;
+    }
+    if (!host || (!host->has_capability(lua_bind::caller_mod_id(L), ARK_CAP_FILE_IMPORT))) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "missing required capability 'file_import'");
+        return 2;
+    }
+    const auto& arg1 = lua_bind::caller_mod_id(L);
+    lua_pushinteger(L, static_cast<lua_Integer>(poll_store_watches_lua(*service, arg1, L)));
+    return 1;
+}
+
 static void idl_register_platform(ILuaBindingRegistrar& reg) {
     static constexpr LuaFunctionSpec k_platform_functions[] = {
         {"status", lua_platform_status, ARK_CAP_PLATFORM_UI, LuaAccessTier::Privileged, LuaThreadAffinity::MainGl, nullptr, "0.5", nullptr, false, LuaApiStability::Stable},
@@ -558,6 +647,10 @@ static void idl_register_platform(ILuaBindingRegistrar& reg) {
         {"process_image", lua_platform_process_image, ARK_CAP_FILE_IMPORT, LuaAccessTier::Privileged, LuaThreadAffinity::MainGl, "(src_path: string, dst_path: string, opts: table, callback?: function) -> integer?, string?", "2.2", "Asynchronously decode, resize/crop, and encode a cover or background image inside mod-confined directories", false, LuaApiStability::Stable},
         {"render_placeholder_cover", lua_platform_render_placeholder_cover, ARK_CAP_FILE_IMPORT, LuaAccessTier::Privileged, LuaThreadAffinity::MainGl, "(dst_path: string, spec: table, callback?: function) -> integer?, string?", "2.2", "Asynchronously render a placeholder pack/song cover PNG with gradient, accent frame, and localized title", false, LuaApiStability::Stable},
         {"get_safe_area_insets", lua_platform_get_safe_area_insets, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "() -> table", "1.5", "Query display cutout / notch / Dynamic Island safe area insets (top, bottom, left, right) mapped to Cocos2d-x design coordinates", false, LuaApiStability::Stable},
+        {"export_file_to_directory", lua_platform_export_file_to_directory, ARK_CAP_PLATFORM_UI, LuaAccessTier::Privileged, LuaThreadAffinity::MainGl, "(src_path: string, suggested_name?: string, mime_type?: string, callback: function) -> integer?, string?", "1.3", "Open the OS directory picker (Android SAF / iOS Files) and export a local file into the user-selected directory", false, LuaApiStability::Stable},
+        {"watch_store", lua_platform_watch_store, ARK_CAP_FILE_IMPORT, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(opts_or_cb: table|function, callback?: function) -> integer?, string?", "1.3", "Observe coalesced external file additions, modifications, and removals within the caller mod's authorized store, staging, or data scope; automatically unregisters on mod unload and deduplicates on hot reload", false, LuaApiStability::Stable},
+        {"unwatch_store", lua_platform_unwatch_store, ARK_CAP_FILE_IMPORT, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(watch_id: integer) -> boolean", "1.3", "Cancel an active store watch registered by the caller mod", false, LuaApiStability::Stable},
+        {"poll_store_watches", lua_platform_poll_store_watches, ARK_CAP_FILE_IMPORT, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(watch_id?: integer) -> integer", "1.3", "Force an immediate coalesced scan of active store watches owned by the caller mod and return how many watches detected changes", false, LuaApiStability::Stable},
     };
     reg.register_namespace({"platform", k_platform_functions, std::size(k_platform_functions), "0.5", "Capability-gated native dialogs, SAF file pickers, ZIP, and asset store", LuaApiStability::Stable});
 }

@@ -185,13 +185,15 @@ static void idl_register_vfs(ILuaBindingRegistrar& reg) {
         {"remove_rewrite_rule", lua_vfs_remove_rewrite_rule, ARK_CAP_VFS_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(rule_id: integer) -> boolean", "2.2", "Remove a previously registered VFS rewrite rule owned by this mod and purge path caches", false, LuaApiStability::Stable},
         {"clear_rewrite_scope", lua_vfs_clear_rewrite_scope, ARK_CAP_VFS_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(scope?: string) -> integer", "2.2", "Remove all VFS rewrite rules under a named scope (or all scopes owned by this mod when omitted)", false, LuaApiStability::Stable},
         {"list_assets", lua_vfs_list_assets, ARK_CAP_VFS_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(virtual_prefix: string, opts?: table) -> string[]", "2.2", "List available canonical virtual asset paths under virtual_prefix from APK and mounted VFS layers", false, LuaApiStability::Stable},
+        {"describe_asset", lua_vfs_describe_asset, ARK_CAP_VFS_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(virtual_path: string) -> table?, string?", "1.3", "Query canonical provenance, source layer, file metadata, and authorized host path for a virtual asset path", false, LuaApiStability::Stable},
+        {"invalidate_scope", lua_vfs_invalidate_scope, ARK_CAP_VFS_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(scope?: string, opts?: table) -> table?, string?", "1.3", "Invalidate VFS resolution caches, optional scoped mounts/rewrites, FileUtils path cache, and Cocos2d-x TextureCache for the caller mod", false, LuaApiStability::Stable},
     };
     reg.register_namespace({"vfs", k_vfs_functions, std::size(k_vfs_functions), "0.1", "Virtual file system asset mounting and resolution", LuaApiStability::Stable});
 }
 
 static void idl_register_song_assets(ILuaBindingRegistrar& reg) {
     static constexpr LuaFunctionSpec k_song_assets_functions[] = {
-        {"read_song_text", lua_vfs_read_song_text, ARK_CAP_VFS_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.6", nullptr, false, LuaApiStability::Stable},
+        {"read_song_text", lua_vfs_read_song_text, ARK_CAP_VFS_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(song_id: string, filename: string) -> string?, string?", "0.6", "Read authorized text. UTF-16 LE/BE with BOM is converted to UTF-8. NUL is rejected. Input and output limit: 2 MiB.", false, LuaApiStability::Stable},
         {"find_song_asset", lua_vfs_find_song_asset, ARK_CAP_VFS_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.6", nullptr, false, LuaApiStability::Stable},
     };
     reg.register_namespace({"vfs", k_song_assets_functions, std::size(k_song_assets_functions), "0.6", "Song directory asset resolution and staging helpers", LuaApiStability::Stable});

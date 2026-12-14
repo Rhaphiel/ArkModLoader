@@ -1037,7 +1037,7 @@ def render_markdown(graph: dict[str, Any]) -> str:
 
 def run_self_test() -> int:
     graph = build_cost_graph()
-    assert len(graph["lua_namespaces"]) == 46, f"Expected 46 Lua namespaces, got {len(graph['lua_namespaces'])}"
+    assert len(graph["lua_namespaces"]) == 48, f"Expected 48 Lua namespaces, got {len(graph['lua_namespaces'])}"
     assert len(graph["c_abi_tables"]) == 27, f"Expected 27 C-ABI tables, got {len(graph['c_abi_tables'])}"
     total_fns = sum(n["function_count"] for n in graph["lua_namespaces"])
     assert total_fns >= 650, f"Unexpectedly low Lua function count: {total_fns}"

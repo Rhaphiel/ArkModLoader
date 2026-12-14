@@ -41,6 +41,7 @@ provided_capabilities:
   - song_select
 optional_ports:
   - IGameplayPort
+  - IParserExtensionPort
 core_facets:
   - hook
   - rtti

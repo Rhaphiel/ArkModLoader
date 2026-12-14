@@ -126,9 +126,9 @@ end
     },
     {
         "file": "lua-charts-notes.md",
-        "title": "Lua SDK：曲库、谱面与自定义音符",
-        "intro": "涵盖曲库/曲包查询与热注册（`ark.catalog`）、自制曲注册（`ark.charts`）、AFF 谱面 AST 解析与序列化（`ark.aff`）、4 阶段谱面编译钩子（`ark.chart_pipeline`）、自定义音符管线（`ark.notes`）、选曲视图控制（`ark.song_select`）及自制曲解锁规则（`ark.unlocks`）。",
-        "namespaces": ["catalog", "charts", "aff", "chart_pipeline", "notes", "song_select", "unlocks"],
+        "title": "Lua SDK：曲库、谱面、解析器扩展与自定义音符",
+        "intro": "涵盖曲库/曲包查询与热注册（`ark.catalog`）、自制曲注册（`ark.charts`）、AFF 谱面 AST 解析与序列化（`ark.aff`）、通用解析器接管与统一 IR（`ark.parser`）、受控对象生命周期（`ark.object`）、4 阶段谱面编译钩子（`ark.chart_pipeline`）、自定义音符管线（`ark.notes`）、选曲视图控制（`ark.song_select`）及自制曲解锁规则（`ark.unlocks`）。",
+        "namespaces": ["catalog", "charts", "aff", "parser", "object", "chart_pipeline", "notes", "song_select", "unlocks"],
         "example": """```lua
 -- 解析并检查 AFF 谱面 AST
 local doc = ark.aff.parse("AudioOffset:0\\n-\\ntiming(0,180.00,4.00);\\n(1000,1);\\n")

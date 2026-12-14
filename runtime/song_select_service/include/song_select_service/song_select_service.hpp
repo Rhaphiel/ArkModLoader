@@ -15,6 +15,7 @@
 #include "ark/core/native_hook_registry.hpp"
 #include "ark/core/rtti_resolver.hpp"
 #include "chart_service/catalog_port.hpp"
+#include "chart_service/parser_extension_port.hpp"
 #include "history_service/history_port.hpp"
 #include "host/node_handle.hpp"
 #include "host/runtime_module.hpp"
@@ -224,6 +225,7 @@ public:
     /* Test / fallback hook to supply native Song* lookup in host unit tests */
     void set_song_lookup_override(NativeSongLookupFn fn);
     void cache_native_song_ptr(std::string_view song_id, void* song_ptr);
+    void invalidate_song_cache(const std::vector<std::string>& song_ids = {});
     [[nodiscard]] void* resolve_native_song(std::string_view song_id) const;
 
     /* Event subscriptions (auto-cleaned on mod unload) */
@@ -238,6 +240,7 @@ public:
 
     /* Wire unified HookArbitrationPort */
     void bind_hook_arbitration(IHookArbitrationPort* hook_arb);
+    void bind_parser_extensions(IParserExtensionPort* parser_ext) noexcept { parser_ext_ = parser_ext; }
 
     /* Internal gate evaluation (unlocks + on_before_launch listeners + ark.hooks) */
     bool check_launch_gates(const PlayLaunchRequest& req, std::string* out_reason = nullptr);
@@ -254,6 +257,7 @@ private:
     IHistoryPort* history_ = nullptr;
     IGameplayPort* gameplay_ = nullptr;
     IHookArbitrationPort* hook_arb_ = nullptr;
+    IParserExtensionPort* parser_ext_ = nullptr;
     core::ILogger* logger_ = nullptr;
 
     void* (*song_db_get_by_id_)(void* song_db, const void* game_std_string) = nullptr;

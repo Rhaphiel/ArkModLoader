@@ -10,9 +10,11 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 #include "ark_api.h"
 #include "ark_diagnostics_api.h"
@@ -46,6 +48,10 @@ public:
     [[nodiscard]] ArkDiagnosticsStatus status_snapshot() const;
     bool record_section(std::string_view section, std::string_view text, std::string* out_err = nullptr);
     bool export_logs(std::string& out_path, std::string& out_notice);
+    bool export_logs_to_dir(std::string_view dest_dir, std::string& out_path, std::string& out_notice);
+    bool export_logs_interactive(bool force_picker, std::string* out_notice = nullptr);
+    bool set_export_dir(std::string_view dest_dir, std::string* out_err = nullptr);
+    [[nodiscard]] std::string get_export_dir() const;
     bool configure_uploader(std::string_view server_url, std::string_view upload_token,
                             bool auto_upload, std::string* out_err = nullptr);
     bool trigger_upload_now(std::string* out_err = nullptr);
@@ -89,10 +95,17 @@ private:
     bool previous_crash_detected_ = false;
     bool safe_mode_ = false;
     bool auto_upload_ = true;
+    struct PendingInteractiveExport {
+        std::string local_path;
+        bool copied_clip = false;
+    };
+    std::unordered_map<uint64_t, PendingInteractiveExport> pending_exports_;
     std::string server_url_;
     std::string upload_token_;
     std::string upload_state_ = "Idle";
+    std::string export_dir_;
     std::string last_export_path_;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 
     /* Chunked uploader state machine (compatible with dev.sdk_diagnostics receiver PUT /v1/reports/<id>) */
     bool upload_in_flight_ = false;

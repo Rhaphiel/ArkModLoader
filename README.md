@@ -10,13 +10,14 @@
 可能存在：表述不准确/代码BUG/乱七八糟的无用代码/AI幻觉等问题，欢迎合作改善
 
 [![Status](https://img.shields.io/badge/status-beta-3b82f6.svg)](#安全准则与免责声明)
-[![Version](https://img.shields.io/badge/version-3.0.0--beta-6366f1.svg)](#版本与适配状态)
+[![Version](https://img.shields.io/badge/version-3.1.0--beta-6366f1.svg)](#版本与适配状态)
 [![Platform](https://img.shields.io/badge/platform-Android%20arm64--v8a%20%7C%20iOS%20arm64%20(Beta)-3b82f6.svg)](#版本与适配状态)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20%20%7C%20C11-00599C.svg)](#构建与验证)
 [![Lua](https://img.shields.io/badge/Lua-5.4.7-2C2D72.svg)](#4-双端-sdk-与沙箱机制-sdk--runtimescript_host--runtimewasm_host)
 [![WAMR](https://img.shields.io/badge/Wasm-WAMR%202.4.6-654FF0.svg)](#4-双端-sdk-与沙箱机制-sdk--runtimescript_host--runtimewasm_host)
+[![Wiki](https://img.shields.io/badge/Wiki-GitHub%20Pages-7c5cff.svg)](https://yueliforever.github.io/ArkModLoader/)
 
-[网页版 Wiki](wiki/) · [API 参考文档](docs/API_REFERENCE.md) · [Mod 作者入门](docs/MOD_AUTHOR_GUIDE.md) · [示例 Mod](#示例-mod) · [更新日志](CHANGELOG.md)
+[在线 Wiki 文档](https://yueliforever.github.io/ArkModLoader/) · [API 参考文档](docs/API_REFERENCE.md) · [Mod 作者入门](docs/MOD_AUTHOR_GUIDE.md) · [示例 Mod](#示例-mod) · [更新日志](CHANGELOG.md)
 
 </div>
 
@@ -38,7 +39,7 @@
 - [示例 Mod](#示例-mod)
 - [仓库目录结构](#仓库目录结构)
 - [构建与验证](#构建与验证)
-- [本地运行网页版 Wiki](#本地运行网页版-wiki)
+- [在线网页版 Wiki 与本地预览](#在线网页版-wiki-与本地预览)
 - [文档导航](#文档导航)
 - [第三方依赖](#第三方依赖)
 
@@ -46,7 +47,7 @@
 
 ## 安全准则与免责声明
 
-> 当前开发版本为 **`3.0.0-beta`**（已提供初步的 iOS 可用性）。各平台的能力覆盖与验证状态见下方适配表。
+> 当前开发版本为 **`3.1.0-beta`**（已提供初步的 iOS 可用性）。各平台的能力覆盖与验证状态见下方适配表。
 
 1. 本项目仅用于技术研究、离线自定义游玩实验与学习参考，与 **lowiro** 无任何官方关联。
 2. 本项目**不提供**任何绕过官方付费曲包、搭档、剧情、体力或 DRM / IAP 校验的功能，设计上也不允许将改谱、变速、自制曲等非官方游玩记录提交至官方服务器（`*.lowiro.com`）。
@@ -78,10 +79,10 @@
 | **UI 与图形接口** | 封装常用 Cocos2d-x 节点操作、`ark.node-ids` 标准语义节点层、`AxisLayout` / `AnchorLayout` 自动布局与 Safe Area、按 Mod 隔离的 `ark.ui.fields`、`.csb` 补丁、矢量 `DrawNode`、动态 GLSL 着色器、声明式 `.plist` 精灵图集、纹理显存 64 MiB 软预算 LRU 治理与 120Hz 帧预算监控 |
 | **玩法与谱面接口** | 判定事件与 `delta_ms`/UR 统计回调、4 阶段谱面编译钩子、`AffDocument` AST 读写、自定义音符基础管线、资格快照、可确认暂停预览事务、严格 A/B 截断与 `0.25×–2.50×` 双级保调变速 |
 | **内容与生态扩展模块** | **8 个第一方 C-ABI 扩展**：展示组（`live_art`、`world`、`partners`、`story`）、游玩组（`modes`、`replay`）以及**可选网络运维组**（`diagnostics`、`updater`），全部通过公开 C-ABI 与宿主通信，可在打包器中按需勾选或通过 `ARK_MONOLITHIC_BUNDLE` 静态聚合 |
-| **音频与虚拟文件系统** | 按优先级与 `<mod_id>/...` 私有作用域挂载的非阻塞 VFS 路径覆写（锁外磁盘探测、两代有界解析/目录缓存、`dynamic_host_dir` 热目录标记与全仓 `fs_utf8.hpp` UTF-8 路径编解码）、管理器私有作用域 CJK 字体（不覆写原版游戏字体，皮肤 Mod 可自由覆写 `Fonts/*`）、FMOD 音频预载/BGM VFS 接入与自定义 BGM/SFX 源覆写 |
+| **音频、曲库与虚拟文件系统** | 按优先级与 `<mod_id>/...` 私有作用域挂载的非阻塞 VFS 路径覆写（锁外磁盘探测、两代有界缓存、资产来源查询 `describe_asset` 与作用域 `FileUtils`/`TextureCache` 刷新 `invalidate_scope`）、授权目录监听 `watch_store`、主题贴图缓存与 4K/6K 轨道/判定线同步恢复 `ark.theme.restore`、曲库原子事务编辑/补丁/撤销（`ark.catalog` + `ark_stdlib.data`）、解析器接管/统一 IR/受控对象（`ark.parser` / `ark.object` + `ark_stdlib.parser_kit`）、管理器私有作用域 CJK 字体、FMOD 音频预载与自定义 BGM/SFX 覆写 |
 | **WebAssembly 沙箱运行时** | 内嵌纯解释态 **WAMR 2.4.6**（双端零 JIT/AOT/RWX），默认单次回调 `2,000,000` 指令燃料上限与按 Mod 线性内存硬顶（16 MiB / 进程 64 MiB）；IDL 单源生成 Host Imports，支持 `ark.wasm.call` 与 Lua 共享二进制交换及 `ark new/build/pack/dev` 全套工具链 |
 | **脚本隔离与平台安全边界** | 每用户 Mod 独立 Lua VM（默认 16 MiB / 可声明 32 MiB，用户合计上限 80 MiB；内置管理器独立 16 MiB VM）与沙盒 `require()`、50 万指令上限、启动前 3 秒原生逃生门与 `CrashGuard` 安全模式、事务化安装/整机备份恢复（支持可选 v2 SHA-256 完整性清单与写入暂停）；原生扩展加载前强制 `ark_mod_min_api_version` ABI 门禁；Android 默认关闭的 Ed25519 签名 `0400` 只读私有 DCL；iOS `csops(CS_DEBUGGED)` 自适应探测与严格两阶段 W^X 回退（全仓零 RWX） |
-| **受控反射与标准库** | `ark.reflect` 白名单驱动受控引擎反射与 Shadow VTable 虚函数钩子（`engine_reflect` 权限，写/Hook 强锁离线沙箱 + 不可逆 `NOT SAVED` + `*.lowiro.com` 阻断）；内置只读 `ark_stdlib`（6 模块）与 Event v2 / `ark.dispatch` 同步 RPC |
+| **受控反射与标准库** | `ark.reflect` 白名单驱动受控引擎反射与 Shadow VTable 虚函数钩子（`engine_reflect` 权限，写/Hook 强锁离线沙箱 + 不可逆 `NOT SAVED` + `*.lowiro.com` 阻断）；内置只读 `ark_stdlib`（**9 模块**，含 `text_edits` / `data` / `parser_kit`）与 Event v2 / `ark.dispatch` 同步 RPC |
 | **内置工具与图形打包器** | 模块化内置 Mod 管理器（`ark.mod_manager` **v1.2.1**，随加载器更新、随游戏自动切换简/繁体中文、默认隐藏无配置项扩展、含一键备份/恢复、120Hz 性能浮窗、节点树 Inspector 与工具箱）、**ArkPatcher Windows 绿色便携 GUI**（支持导入本地 Release ZIP/目录与可视化勾选 8 个扩展）、统一 `ark` CLI、配对回环 `ark dev --watch`、VS Code 模块化 Lua 断点与脱敏诊断 ZIP v2 |
 
 ---
@@ -134,14 +135,14 @@ flowchart TB
     end
 
     subgraph DualSDK["双端 SDK 与投影层 (IDL: sdk/idl/*.yaml · 29 域)"]
-        LuaProj["ark_lua_projection<br/>46 命名空间 / 767 Lua API"]
+        LuaProj["ark_lua_projection<br/>48 命名空间 / 818 Lua API"]
         ScriptHost["LuaScriptHost (Lua 5.4.7) + WasmHostService (WAMR 2.4.6)<br/>独立 _ENV · 只读代理 · 指令燃料看门狗 · 0 RWX"]
-        CAbi["C-ABI v2.2 (sdk/c_api/) + ark_sdk_cpp<br/>30 张接口表 (513 C 函数)"]
+        CAbi["C-ABI v2.2 (sdk/c_api/) + ark_sdk_cpp<br/>30 张接口表 (517 C 函数)"]
     end
 
     subgraph Runtime["模块化运行时宿主 (runtime/)"]
         Host["RuntimeHost · ModuleRegistry (DAG)<br/>MainThreadDispatcher · TypedEventBus · CapabilityGraph"]
-        Services["三层领域治理 (mechanism / game_adaptation / composition)<br/>27 个内核服务模块 · 29 个窄接口 Port"]
+        Services["三层领域治理 (mechanism / game_adaptation / composition)<br/>27 个内核服务模块 · 30 个窄接口 Port"]
     end
 
     subgraph Adaptation["Arcaea 版本适配层 (bindings/)"]
@@ -195,7 +196,7 @@ flowchart TB
 
 ### 3. 模块化运行时宿主 (`runtime/`)
 
-- **三层领域治理与拓扑声明（`runtime/**/module.yaml`）**：36 个构建目标（6 个基础设施库 [含 `wasm_host`]、27 个内核服务模块、3 个组合层）显式声明 `domain_tier`（`mechanism` / `game_adaptation` / `composition`）、依赖、29 个端口接口（`I*Port`，含 `ILiveChartPort` / `IGameplaySandboxPort` 与 `IUiTreePort`）与 Lua 注册入口；由 `tools/gen_module_topology.py` 校验 `mechanism` 层不依赖 `ark_arcaea_bindings` 并生成 CMake 与依赖胶水代码。核心大服务按职责拆分（`LiveCatalogService` 拆出 `CatalogTreeAdapter`、Hook 与 `packs`/`songs`/`assets` 单元，`HotReloadManager` 以无锁持有 `LifecycleGate` 串行化事务与重载并拆出安装事务、整机备份、纯快照重载计划、签名验证与内置包供给单元，`ui_service`/`chart_pipeline`/`net_service` 同步拆分为独立职责单元）。
+- **三层领域治理与拓扑声明（`runtime/**/module.yaml`）**：36 个构建目标（6 个基础设施库 [含 `wasm_host`]、27 个内核服务模块、3 个组合层）显式声明 `domain_tier`（`mechanism` / `game_adaptation` / `composition`）、依赖、**30 个端口接口**（`I*Port`，含 `ILiveChartPort` / `IGameplaySandboxPort` / `IParserExtensionPort` 与 `IUiTreePort`）与 Lua 注册入口；由 `tools/gen_module_topology.py` 校验 `mechanism` 层不依赖 `ark_arcaea_bindings` 并生成 CMake 与依赖胶水代码。核心大服务按职责拆分（`LiveCatalogService` 拆出 `CatalogTreeAdapter`、Hook、原子事务引擎与 `packs`/`songs`/`assets` 单元，`ParserExtensionService` 拆分为 `service`/`pipeline`/`objects`/`consumers` 四个纯 C++ 无 Lua 内核单元，`PlatformBridgeService` 拆出 `platform_store_watcher.cpp`，`HotReloadManager` 以无锁持有 `LifecycleGate` 串行化事务与重载并拆出安装事务、整机备份、纯快照重载计划、签名验证与内置包供给单元，`ui_service`/`chart_pipeline`/`net_service` 同步拆分为独立职责单元）。
 - **分阶段启动（Boot-0 / Boot-1 / Boot-2）**：
   - `Boot-0`：读取崩溃记录、判断是否进入安全模式、加载 Profile 并尝试恢复中断的安装事务。
   - `Boot-1`：按依赖顺序初始化内核模块，并由 `CapabilityGraph` 评估模块及细分能力的绑定就绪状态。
@@ -204,16 +205,16 @@ flowchart TB
 
 ### 4. 双端 SDK 与沙箱机制 (`sdk/` + `runtime/script_host/` + `runtime/wasm_host/`)
 
-- **单源 IDL（`sdk/idl/*.yaml`）**：29 个契约域 YAML 文件定义当前公开的 Lua 函数（46 命名空间 / 767 函数 / 17 根常量）、Wasm Host Imports、C-ABI 表/结构体/枚举及 23 个领域事件；运行 `python tools/sdk_idl.py` 同步生成头文件、桥接代码、Guest Wasm SDK、`ark.meta.lua` 与文档。
-- **Lua 5.4.7 与 WAMR 2.4.6 沙箱运行时**：嵌入纯 ANSI C Lua 5.4.7 解释器（每 Mod 独立 Lua VM、16 MiB 默认配额 / 32 MiB 可声明 / 全进程 96 MiB、沙盒 `require()`、只读 `ark.*` 代理表、内置只读 `ark_stdlib` 6 模块、裁剪 `os`/`io`/`package`/`debug`、50 万指令上限）与纯解释态 WebAssembly Micro Runtime 2.4.6（零 JIT/AOT/RWX、200 万燃料上限、16 MiB 单 Mod / 64 MiB 进程线性内存硬顶、支持 `ark.wasm.call` 混合调用）；Lua 绑定层（`ark_lua_projection`）与内核服务模块分开编译。
-- **C-ABI v2.2 与 C++20 封装**：`ArkHostAPI` 固定 18 个基础方法，其余 29 张表通过 ModBus 按需导入（总计 30 张接口表 / 513 个 C 函数 / 20 个枚举，含 `ark:json`、`ark:binding_meta`、`ark:shadow_vtable` v1.2、`ark:dispatch`、`ark:event_v2` 与 `ark:runtime_services` v1.8，严格向后兼容 `abi_v2.0.lock.json`）；`sdk/cpp/ark_sdk.hpp` 提供轻量 RAII 包装。
+- **单源 IDL（`sdk/idl/*.yaml`）**：29 个契约域 YAML 文件定义当前公开的 Lua 函数（**48 命名空间 / 818 函数** / 17 根常量）、Wasm Host Imports、C-ABI 表/结构体/枚举及 23 个领域事件；运行 `python tools/sdk_idl.py` 同步生成头文件、桥接代码、Guest Wasm SDK、`ark.meta.lua` 与文档。
+- **Lua 5.4.7 与 WAMR 2.4.6 沙箱运行时**：嵌入纯 ANSI C Lua 5.4.7 解释器（每 Mod 独立 Lua VM、16 MiB 默认配额 / 32 MiB 可声明 / 全进程 96 MiB、沙盒 `require()`、只读 `ark.*` 代理表、内置只读 `ark_stdlib` **9 模块**、裁剪 `os`/`io`/`package`/`debug`、50 万指令上限）与纯解释态 WebAssembly Micro Runtime 2.4.6（零 JIT/AOT/RWX、200 万燃料上限、16 MiB 单 Mod / 64 MiB 进程线性内存硬顶、支持 `ark.wasm.call` 混合调用）；Lua 绑定层（`ark_lua_projection`）与内核服务模块分开编译。
+- **C-ABI v2.2 与 C++20 封装**：`ArkHostAPI` 固定 18 个基础方法，其余 29 张表通过 ModBus 按需导入（总计 30 张接口表 / **517** 个 C 函数 / 20 个枚举，含 `ark:json`、`ark:binding_meta`、`ark:shadow_vtable` v1.2、`ark:dispatch`、`ark:event_v2`、`ark:platform_bridge` v1.5、`ark:diagnostics` v1.1 与 `ark:runtime_services` v1.8，严格向后兼容 `abi_v2.0.lock.json`）；`sdk/cpp/ark_sdk.hpp` 提供轻量 RAII 包装。
 - **Mod 分类与平台原生安全边界**：根据 `mod.json` 中的 `type`（`VIS` / `HELP` / `FIX` / `FUN` / `HACK` / `EDIT`）、16 项权限声明与运行时域名检测决定开放的能力边界；Android 默认关闭的 Ed25519 签名 `0400` 只读私有 DCL 与 iOS `CS_DEBUGGED` 自适应运行态探测详见 [Wiki：沙箱隔离、权限与安全边界](wiki/guide/sandbox-security.md)。
 
 ### 5. 第一方扩展与内置 Mod 管理器 (`extensions/` + `mods_builtin/`)
 
 - **8 个独立第一方扩展（`extensions/`）**：分为展示组 `presentation`（`live_art`、`world`、`partners`、`story`）、游玩组 `play`（`modes`、`replay`）以及**可选网络运维组 `ops`**（`diagnostics`、`updater`）。均以仅依赖 `sdk/c_api/` + `sdk/cpp/` 的独立 `.so` / `.dylib` 形式构建，仅导出 `ark_mod_min_api_version`、`ark_mod_init`、`ark_mod_shutdown` 三个符号；**支持在 ArkPatcher 图形打包器中按需可视化勾选，不安装任意扩展均不影响主程序及其他模块正常运行**。
 - **可选网络层扩展（`ark.diagnostics` 与 `ark.updater`）**：
-  - **`ark.diagnostics`（`libark_diagnostics_ext.{so,dylib}`）**：提供双会话启动日志追踪、CrashGuard + Android `logcat`/`ApplicationExitInfo` + iOS `OSLogStore`/`MetricKit` 崩溃采集、本地日志一键导出/分享，以及 **128 KiB 断点续传 HTTPS 崩溃上报**。
+  - **`ark.diagnostics`（`libark_diagnostics_ext.{so,dylib}`）**：提供双会话启动日志追踪、CrashGuard + Android `logcat`/`ApplicationExitInfo` + iOS `OSLogStore`/`MetricKit` 崩溃采集、**自选目录日志导出**（Android SAF 目录选择器与零清单修改回退 / iOS 系统「文件」导出，以及持久化自定义导出目录，安全恢复面板同步支持，绕开受限 `Android/data`），以及 **128 KiB 断点续传 HTTPS 崩溃上报**。
   - **`ark.updater`（`libark_updater_ext.{so,dylib}`）**：面向开源社区的 Ed25519 验签自更新扩展（严格禁止托管任何专有游戏文件与指向 `*.lowiro.com`）：支持 L1 `.amod`/Profile 零重打包热更新，以及 L2 本机流式重打包（Android 16KB 对齐 + 纯 Java APK Signature v2 重签安装；iOS 剥离签名与 `ALTBundleIdentifier` 归一化生成未签名 IPA 并通过系统分享或回环交接 SideStore/AltStore/TrollStore）。
   - **Safe Mode 存活与零耦合裁剪**：两者在 CrashGuard 安全模式下保持激活（除非自身触发隔离），且编译期可通过 `-DARK_EXT_OPS=OFF` 完全关闭；打包期若未附带 `libark_updater_ext.so`，Android 打包器**不会**向 `AndroidManifest.xml` 注入 `REQUEST_INSTALL_PACKAGES` 权限、也**不会**在 Bridge DEX 中编入 `ArkApkUpdater`（Android `patch` 与 iOS `patch-ipa` 均默认将包名 / `CFBundleIdentifier` 重命名为 **`gem.arc.aml`** / 国服 `gem.arc.aml.cn` 以避免覆盖官方原包，分别可用 `--keep-package-name` / `--keep-bundle-id` 显式关闭）。
   - **客户端服务器设置**：可在游戏内「Mod 管理器」列表中点击 **「社区自更新（`ark.updater`）」→ 配置**（填入 `manifest_url`、64 位 Ed25519 `public_key_hex`、可选 `mirror_url` 与 iOS 交接方式）与 **「崩溃诊断与日志（`ark.diagnostics`）」→ 配置**（填入接收服务 HTTPS `server_url` 与 `upload_token`）直接配置，或通过 Lua API `ark.updater.configure(...)` / `ark.diagnostics.configure(...)` 设置。**完整的社区更新源发布与崩溃日志接收服务器搭建教程请见 [Wiki：网络扩展与服务器搭建指南](wiki/guide/ops-extensions-and-server.md)**。
@@ -253,13 +254,13 @@ ArkModLoader/
 ├── platforms/             # 平台适配代码（Android JNI/HAL/0400 私有 DCL/HTTP/Bootstrap；iOS Mach-O/W^X/CS_DEBUGGED/UIKit/NSURLSession）
 ├── sdk/                   # 双端 SDK：idl/*.yaml (29 域)、c_api/*.h (C-ABI v2.2)、cpp/ark_sdk.hpp、wasm/ Guest SDK、lua_meta/ark.meta.lua
 ├── schemas/               # 5 份 JSON Schema (Draft 2020-12) 契约文件
-├── tests/                 # 宿主机 CTest 测试套件（253 项，含 240 项独立用例与 13 项同进程套件）、7 个 libFuzzer 目标与基准程序
+├── tests/                 # 宿主机 CTest 测试套件（254 项，含 241 项独立用例与 13 项同进程套件）、7 个 libFuzzer 目标与基准程序
 ├── tools/                 # 统一 ark CLI、IDL/ArkBind/拓扑代码生成、静态审计、版本升级、.amod 打包、IPC/DAP 与 APK/IPA 命令行/便携图形 Patcher
 ├── third_party/           # 嵌入式第三方源码（Lua 5.4.7、miniz 3.1.2、Monocypher 4.0.3、WAMR 2.4.6）与 SBOM
 ├── docs/                  # 工程文档、生成 API 参考、Wasm 指南、ADR、SOP 与历史归档 (archive/)
 ├── wiki/                  # 网页版中文 Wiki（VitePress，包含架构指南与同步自 IDL 的 API 文档）
 ├── cmake/                 # 生成的运行时模块 CMake 拓扑文件与 iOS 交叉编译工具链
-├── CMakeLists.txt         # 顶层构建配置（当前版本：3.0.0-beta）
+├── CMakeLists.txt         # 顶层构建配置（当前版本：3.1.0-beta）
 └── CMakePresets.json      # Windows MSVC / Linux Clang / Android arm64 / iOS arm64（原生与交叉）构建预设
 ```
 
@@ -380,16 +381,20 @@ python tools/patcher/ark_patcher.py patch-ipa `
   --loader build/ios-arm64-cross/libarkloader.dylib `
   --app-name AMLoader `
   --app-icon tools/patcher/portable/ui/icon.png `
-  --out build/Arcaea-7.3.1-AMLoader-3.0.0-beta-unsigned.ipa
+  --out build/Arcaea-7.3.1-AMLoader-3.1.0-beta-unsigned.ipa
 ```
 
 > **签名与安装说明**：生成的未签名 `.ipa` 可使用 **TrollStore**、**AltStore / SideStore**、**Sideloadly**、**Feather / ESign** 或 Xcode `codesign` 自行重签安装（如使用个人免费 Apple ID 受 3 个 App Extension 限制，可在 `patch-ipa` 时追加 `--strip-plugins`）。首次启动后可在 iOS “文件” App 中查看 `我的 iPhone / Arcaea / ArkModLoader / logs / arkloader.log` 与 `mods/` 目录。
 
 ---
 
-## 本地运行网页版 Wiki
+## 在线网页版 Wiki 与本地预览
 
-[`wiki/`](wiki/) 目录下包含网页版 **ArkModLoader Wiki**（基于 VitePress，包含使用与架构说明以及从 `sdk/idl/*.yaml` 同步的 Lua / C-ABI API 文档）：
+完整网页版文档已通过 GitHub Actions 自动同步 IDL 并静态部署至 **GitHub Pages**（每次推送 `main` 分支自动更新）：
+
+- **在线访问地址**：[https://yueliforever.github.io/ArkModLoader/](https://yueliforever.github.io/ArkModLoader/)
+
+源码位于 [`wiki/`](wiki/) 目录（基于 VitePress），如需本地预览或调试文档：
 
 ```bash
 cd wiki
@@ -410,7 +415,7 @@ python wiki/scripts/sync_api_docs.py
 
 - **入门与开发**：[Mod 作者入门指南](docs/MOD_AUTHOR_GUIDE.md) · [Wasm Mod 开发指南](docs/WASM_MODS.md) · [VSCode IPC / DAP 调试说明](docs/VSCODE_DEBUGGING.md) · [`.amod` 签名包规范](docs/AMOD_PACKAGE_SPEC.md) · [完整备份格式规范](docs/BACKUP_FORMAT.md)
 - **API 与仓库指标**：[双端 SDK API 参考](docs/API_REFERENCE.md) · [Lua ↔ C-ABI 对等报告](docs/SDK_PARITY_REPORT.md) · [API 绑定维护成本图](docs/API_BINDING_COST_GRAPH.md) · [仓库指标快照](docs/REPO_METRICS.md) · [LuaLS 类型存根 (`ark.meta.lua`)](sdk/lua_meta/ark.meta.lua)
-- **维护与测试 SOP**：[测试与修复流程说明](docs/SDK_TESTING_AND_FIX_SOP.md) · [Arcaea 版本升级流程](docs/GAME_VERSION_UPGRADE_SOP.md) · [兼容性与 3.0 迁移预备指南](docs/MIGRATION_3_0.md) · [历史规划归档](docs/archive/)
+- **维护与测试 SOP**：[测试与修复流程说明](docs/SDK_TESTING_AND_FIX_SOP.md) · [模拟器与真机自动化测试指南](docs/EMULATOR_TESTING.md) · [Arcaea 版本升级流程](docs/GAME_VERSION_UPGRADE_SOP.md) · [兼容性与 3.0 迁移预备指南](docs/MIGRATION_3_0.md) · [历史规划归档](docs/archive/)
 - **架构决策记录 (ADR)**：
   - [`ADR-001`](docs/adr/ADR-001-lua-isolation-and-hot-reload.md)：Lua 沙箱隔离与热重载
   - [`ADR-002`](docs/adr/ADR-002-c-abi-v1-stability.md)：C-ABI v1 演进历史

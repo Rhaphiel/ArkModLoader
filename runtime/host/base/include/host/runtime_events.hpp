@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "ark_api.h"
 
@@ -71,6 +72,16 @@ struct ModHighRiskEditEvent {
 
 struct ModUnloadEvent {
     std::string_view mod_id;
+};
+
+struct CatalogChangedEvent {
+    uint64_t revision = 0;
+    std::vector<std::string> song_ids;
+    std::vector<std::string> pack_ids;
+    bool metadata = false;
+    bool covers = false;
+    bool assets = false;
+    bool song_select = false;
 };
 
 } // namespace ark::runtime

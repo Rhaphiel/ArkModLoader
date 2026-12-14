@@ -456,7 +456,13 @@ int st_cc_set_delay(void*, uint64_t start, uint64_t, bool stop) {
 }
 int st_cc_stop(void*) { g_static_ios->stub_tag = 28; return 0; }
 
-void st_ap_load_bgm(void*, const char*, int) { g_static_ios->stub_tag = 29; }
+void st_ap_load_bgm(void* provider, const char*, int slot) {
+    g_static_ios->stub_tag = 29;
+    // A new primary sound starts with no scheduled voices in the provider.
+    if (slot == 0) {
+        std::memset(static_cast<uint8_t*>(provider) + g_static_ios->sched_vec_off, 0, 2 * sizeof(void*));
+    }
+}
 void st_ap_play_bgm(void*, bool loop, int channel, int delay_ms) {
     g_static_ios->stub_tag = 30;
     ++g_static_ios->play_bgm_calls;
@@ -656,6 +662,35 @@ void test_static_ios_audio_bindings_and_hooks() {
     // delta=1000ms at 48000Hz / 1.25x = 38400 samples + parent_clock 20000 = 58400
     ARK_CHECK(state.last_set_delay_start == 58400u);
     ARK_CHECK(std::fabs(state.sfx_ch.freq - 44100.0f * 1.25f) < 1.0f);
+
+    // The mock provider never decodes bytes. Use a known existing file to exercise
+    // the actual override resolution and media/source conversion through its hooks.
+    const auto fixture = std::filesystem::absolute(__FILE__).generic_string();
+    for (const float rate : {0.5f, 1.0f, 2.0f}) {
+        ARK_CHECK(audio.register_bgm_source_override("mod.audio", "demo", -1, rate, fixture));
+        audio.set_desired_song_rate(rate);
+        state.bgm_ch.length_ms = static_cast<uint32_t>(120000 / rate);
+        load_detour(state.provider_buf.data(), "songs/demo/base.ogg", 0);
+        play_detour(state.provider_buf.data(), false, 0, 0);
+        const auto status = audio.rate_status();
+        ARK_CHECK(status.source_override && status.source_rate == rate);
+        ARK_CHECK(std::fabs(state.bgm_ch.freq - 48000.0f) < 1.0f);
+        ARK_CHECK(audio.active_bgm_length_ms() == 120000);
+        ARK_CHECK(audio.set_bgm_position(20000, 0));
+        ARK_CHECK(state.bgm_ch.pos_ms == static_cast<uint32_t>(20000 / rate));
+        ARK_CHECK(audio.get_bgm_position(0) == 20000);
+        ARK_CHECK(audio.seek_gameplay_bgm(110000));
+        ARK_CHECK(state.bgm_ch.pos_ms == static_cast<uint32_t>(110000 / rate));
+        ARK_CHECK(!audio.seek_gameplay_bgm(120000));
+    }
+    ARK_CHECK(audio.set_bgm_position(1000, 0));
+    const int before_schedule = state.set_delay_calls;
+    sched_detour(state.provider_buf.data(), &event_vec);
+    ARK_CHECK(state.set_delay_calls == before_schedule + 1);
+    ARK_CHECK(state.last_set_delay_start == 44000u); // 1000 source ms at 2x
+    load_detour(state.provider_buf.data(), "songs/demo/preview.ogg", 0);
+    ARK_CHECK(!audio.bgm_override_active() && audio.rate_status().source_rate == 1.0f);
+    ARK_CHECK(audio.get_bgm_position(0) == 500);
 
     audio.uninstall_provider_hooks();
     g_static_ios = nullptr;

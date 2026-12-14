@@ -4,6 +4,7 @@
 #include <cstring>
 #include <sstream>
 
+#include "chart_service/catalog_port.hpp"
 #include "chart_service/live_catalog_json.hpp"
 #include "cocos312/game_string.hpp"
 #include "game/targets.hpp"
@@ -29,6 +30,12 @@ constexpr size_t kMaxLiveSongs = 32768;
 bool LiveCatalogService::hot_register_song(const LiveSongSpec& spec, std::string* out_error) {
     return run_on_gl_thread([this, spec](std::string* err) {
         return hot_register_song_gl(spec, err);
+    }, out_error);
+}
+
+bool LiveCatalogService::hot_update_song(const LiveSongUpdateSpec& patch, std::string* out_error) {
+    return run_on_gl_thread([this, patch](std::string* err) {
+        return hot_update_song_gl(patch, err);
     }, out_error);
 }
 
@@ -88,8 +95,15 @@ BatchCatalogResult LiveCatalogService::hot_register_songs_gl(const std::vector<L
                 raw_spec.song_id, "Refused: song_id '" + raw_spec.song_id + "' belongs to the official catalog");
             continue;
         }
+        std::string working_json = raw_spec.song_json;
+        std::string parse_err;
+        if (!run_parser_ext_json("song", "live_register", raw_spec.song_id, raw_spec.owner_mod_id,
+                                 working_json, &parse_err)) {
+            result.failed.emplace_back(raw_spec.song_id, parse_err);
+            continue;
+        }
         std::string norm_err;
-        auto normalized = normalize_live_song_json(raw_spec.song_json, raw_spec.song_id, raw_spec.pack_id, &norm_err);
+        auto normalized = normalize_live_song_json(working_json, raw_spec.song_id, raw_spec.pack_id, &norm_err);
         if (!normalized) {
             result.failed.emplace_back(raw_spec.song_id, norm_err);
             continue;
@@ -130,6 +144,7 @@ BatchCatalogResult LiveCatalogService::hot_register_songs_gl(const std::vector<L
         }
         std::vector<LiveSongSpec> mounted_specs;
         mounted_specs.reserve(host_ready.size());
+        uint64_t committed_rev = 0;
         {
             std::lock_guard lock(data_mutex_);
             for (size_t i = 0; i < host_ready.size(); ++i) {
@@ -151,11 +166,34 @@ BatchCatalogResult LiveCatalogService::hot_register_songs_gl(const std::vector<L
             }
             if (!result.succeeded_ids.empty()) {
                 ++index_swaps_;
+                committed_rev = ++revision_;
                 result.index_swaps = 1;
             }
         }
+        std::vector<std::string> affected_packs;
         for (const auto& spec : mounted_specs) {
             mount_song_vfs(spec);
+            if (catalog_) {
+                catalog_->upsert_live_record(CatalogRecordKind::Song, spec.song_id, spec.song_json, spec.owner_mod_id);
+            }
+            if (parser_ext_ && !live_catalog_detail::ScopedLiveParserFlags::tls_skip_notify()) {
+                (void)parser_ext_->notify_object_published(
+                    "song", spec.song_id, spec.song_json, committed_rev, spec.owner_mod_id);
+            }
+            if (std::find(affected_packs.begin(), affected_packs.end(), spec.pack_id) == affected_packs.end()) {
+                affected_packs.push_back(spec.pack_id);
+            }
+        }
+        if (!mounted_specs.empty()) {
+            notify_catalog_changed(CatalogInvalidation{
+                .revision = committed_rev,
+                .song_ids = result.succeeded_ids,
+                .pack_ids = std::move(affected_packs),
+                .metadata = true,
+                .covers = false,
+                .assets = true,
+                .song_select = true,
+            });
         }
         return result;
     }
@@ -471,11 +509,25 @@ BatchCatalogResult LiveCatalogService::hot_register_songs_gl(const std::vector<L
         retired_index_bytes_ += old->approx_bytes;
         retired_indices_.push_back(std::move(old));
         ++index_swaps_;
+        ++revision_;
         result.index_swaps = 1;
     }
 
+    uint64_t committed_rev = catalog_revision();
+    std::vector<std::string> affected_packs;
     for (const auto& item : protected_items) {
         mount_song_vfs(item.spec);
+        if (catalog_) {
+            catalog_->upsert_live_record(CatalogRecordKind::Song, item.spec.song_id,
+                                         item.spec.song_json, item.spec.owner_mod_id);
+        }
+        if (parser_ext_ && !live_catalog_detail::ScopedLiveParserFlags::tls_skip_notify()) {
+            (void)parser_ext_->notify_object_published(
+                "song", item.spec.song_id, item.spec.song_json, committed_rev, item.spec.owner_mod_id);
+        }
+        if (std::find(affected_packs.begin(), affected_packs.end(), item.spec.pack_id) == affected_packs.end()) {
+            affected_packs.push_back(item.spec.pack_id);
+        }
         if (item.was_favorite) {
             ScopedGameString sid_gs(item.spec.song_id);
             reinterpret_cast<void (*)(void*, const void*)>(
@@ -483,6 +535,15 @@ BatchCatalogResult LiveCatalogService::hot_register_songs_gl(const std::vector<L
         }
     }
 
+    notify_catalog_changed(CatalogInvalidation{
+        .revision = committed_rev,
+        .song_ids = result.succeeded_ids,
+        .pack_ids = std::move(affected_packs),
+        .metadata = true,
+        .covers = false,
+        .assets = true,
+        .song_select = true,
+    });
     (void)refresh_song_list_gl();
     {
         std::ostringstream oss;
@@ -498,6 +559,364 @@ BatchCatalogResult LiveCatalogService::hot_register_songs_gl(const std::vector<L
         log(ARK_LOG_INFO, oss.str());
     }
     return result;
+}
+
+bool LiveCatalogService::hot_update_song_gl(const LiveSongUpdateSpec& patch, std::string* out_error) {
+    if (patch.song_id.empty() || !is_valid_custom_song_id(patch.song_id)) {
+        if (out_error) *out_error = "Invalid song_id";
+        return false;
+    }
+    if (is_official_song_id(patch.song_id)) {
+        if (out_error) *out_error = "Refused: cannot update an official song";
+        return false;
+    }
+
+    std::shared_ptr<RetainedSong> old_rec;
+    LiveSongSpec updated;
+    std::string old_pack_id;
+    bool pack_changed = false;
+    {
+        std::lock_guard lock(data_mutex_);
+        auto sit = active_songs_.find(patch.song_id);
+        if (sit == active_songs_.end() || !sit->second) {
+            if (out_error) *out_error = "Song '" + patch.song_id + "' is not hot-registered";
+            return false;
+        }
+        old_rec = sit->second;
+        if (!patch.owner_mod_id.empty() && !old_rec->spec.owner_mod_id.empty() &&
+            old_rec->spec.owner_mod_id != patch.owner_mod_id) {
+            if (out_error) *out_error = "Refused: song '" + patch.song_id + "' is owned by another mod";
+            return false;
+        }
+        updated = old_rec->spec;
+        old_pack_id = old_rec->spec.pack_id;
+        if (patch.pack_id && *patch.pack_id != updated.pack_id) {
+            pack_changed = true;
+            if (patch.pack_id->empty() || is_reserved_official_pack_id(*patch.pack_id)) {
+                if (out_error) *out_error = "Refused: target pack must be a non-official custom pack";
+                return false;
+            }
+            if (registered_packs_.find(*patch.pack_id) == registered_packs_.end()) {
+                if (out_error) *out_error = "Target custom pack '" + *patch.pack_id + "' is not hot-registered";
+                return false;
+            }
+            updated.pack_id = *patch.pack_id;
+        }
+    }
+
+    if (patch.directory) updated.directory = *patch.directory;
+    if (patch.aff_filename) updated.aff_filename = *patch.aff_filename;
+    if (patch.jacket_filename) updated.jacket_filename = *patch.jacket_filename;
+    if (patch.small_jacket_filename) updated.small_jacket_filename = *patch.small_jacket_filename;
+    if (patch.audio_filename) updated.audio_filename = *patch.audio_filename;
+    if (patch.preview_audio_filename) updated.preview_audio_filename = *patch.preview_audio_filename;
+    if (patch.background_filename) updated.background_filename = *patch.background_filename;
+    if (patch.aff_files) updated.aff_files = *patch.aff_files;
+    if (patch.jacket_files) updated.jacket_files = *patch.jacket_files;
+    if (patch.small_jacket_files) updated.small_jacket_files = *patch.small_jacket_files;
+    if (patch.audio_files) updated.audio_files = *patch.audio_files;
+    if (patch.background_files) updated.background_files = *patch.background_files;
+    if (patch.revision) updated.revision = *patch.revision;
+    if (patch.rating_class) updated.rating_class = *patch.rating_class;
+    if (patch.declared_class_mask) updated.declared_class_mask = *patch.declared_class_mask;
+    if (patch.keep_local_scores) updated.keep_local_scores = *patch.keep_local_scores;
+
+    if (updated.rating_class < 0 || updated.rating_class > 4) {
+        if (out_error) *out_error = "rating_class must be 0..4";
+        return false;
+    }
+
+    if (patch.song_json && !patch.song_json->empty()) {
+        std::string working_json = *patch.song_json;
+        if (!run_parser_ext_json("song", "live_update", updated.song_id, updated.owner_mod_id,
+                                 working_json, out_error)) {
+            return false;
+        }
+        auto normalized = normalize_live_song_json(working_json, updated.song_id, updated.pack_id, out_error);
+        if (!normalized) return false;
+        updated.song_json = std::move(*normalized);
+    } else if (pack_changed) {
+        auto rewritten = rewrite_live_song_pack_json(updated.song_json, updated.song_id, updated.pack_id, out_error);
+        if (!rewritten) return false;
+        updated.song_json = std::move(*rewritten);
+    }
+
+    const bool assets_changed =
+        updated.directory != old_rec->spec.directory ||
+        updated.aff_filename != old_rec->spec.aff_filename ||
+        updated.jacket_filename != old_rec->spec.jacket_filename ||
+        updated.small_jacket_filename != old_rec->spec.small_jacket_filename ||
+        updated.audio_filename != old_rec->spec.audio_filename ||
+        updated.preview_audio_filename != old_rec->spec.preview_audio_filename ||
+        updated.background_filename != old_rec->spec.background_filename ||
+        updated.aff_files != old_rec->spec.aff_files ||
+        updated.jacket_files != old_rec->spec.jacket_files ||
+        updated.small_jacket_files != old_rec->spec.small_jacket_files ||
+        updated.audio_files != old_rec->spec.audio_files ||
+        updated.background_files != old_rec->spec.background_files ||
+        updated.revision != old_rec->spec.revision;
+    const bool covers_changed =
+        updated.jacket_filename != old_rec->spec.jacket_filename ||
+        updated.small_jacket_filename != old_rec->spec.small_jacket_filename ||
+        updated.jacket_files != old_rec->spec.jacket_files ||
+        updated.small_jacket_files != old_rec->spec.small_jacket_files ||
+        updated.background_filename != old_rec->spec.background_filename ||
+        updated.background_files != old_rec->spec.background_files;
+
+    auto finish_commit_side_effects = [&](uint64_t committed_rev) {
+        if (assets_changed) {
+            unmount_song_vfs(updated.song_id);
+            mount_song_vfs(updated);
+        }
+        if (catalog_) {
+            catalog_->upsert_live_record(CatalogRecordKind::Song, updated.song_id,
+                                         updated.song_json, updated.owner_mod_id);
+        }
+        if (parser_ext_ && !live_catalog_detail::ScopedLiveParserFlags::tls_skip_notify()) {
+            (void)parser_ext_->notify_object_published(
+                "song", updated.song_id, updated.song_json, committed_rev, updated.owner_mod_id);
+        }
+        std::vector<std::string> packs{updated.pack_id};
+        if (pack_changed && !old_pack_id.empty()) packs.push_back(old_pack_id);
+        if (covers_changed) notify_pack_cover_changed();
+        notify_catalog_changed(CatalogInvalidation{
+            .revision = committed_rev,
+            .song_ids = {updated.song_id},
+            .pack_ids = std::move(packs),
+            .metadata = true,
+            .covers = covers_changed,
+            .assets = assets_changed,
+            .song_select = true,
+        });
+    };
+
+    void* list = current_native_catalogue();
+    if (!hooks_installed_ || !file_utils_hooked_ || !list || !old_rec->native_song) {
+        if (online_isolator_ && updated.keep_local_scores != old_rec->spec.keep_local_scores) {
+            const auto prot = online_isolator_->register_protected_songs_batch(
+                {{updated.song_id, updated.keep_local_scores}});
+            if (prot.empty() || !prot[0]) {
+                if (out_error) *out_error = "Cannot protect custom song scores";
+                return false;
+            }
+        }
+        uint64_t committed_rev = 0;
+        {
+            std::lock_guard lock(data_mutex_);
+            auto sit = active_songs_.find(updated.song_id);
+            if (sit == active_songs_.end() || sit->second != old_rec) {
+                if (out_error) *out_error = "Song changed concurrently before update commit";
+                return false;
+            }
+            old_rec->active = false;
+            auto replacement = std::make_shared<RetainedSong>();
+            replacement->spec = updated;
+            replacement->active = true;
+            replacement->was_favorite = old_rec->was_favorite;
+            active_songs_[updated.song_id] = replacement;
+            ++index_swaps_;
+            committed_rev = ++revision_;
+        }
+        finish_commit_side_effects(committed_rev);
+        return true;
+    }
+
+    if (old_rec->native_catalogue != list) {
+        if (out_error) *out_error = "Native SongDatabase was rebuilt; retry update";
+        return false;
+    }
+
+    const auto& b = bindings_.get();
+    const auto& lc = b.live_catalog;
+    auto& songs_order = CatalogTreeAdapter::songs_order(list, b);
+    auto& packs_by_id = CatalogTreeAdapter::packs_by_id(list, b);
+
+    size_t current_count = 0;
+    if (!CatalogTreeAdapter::safe_vector_size(songs_order, kMaxLiveSongs, &current_count) || current_count == 0) {
+        if (out_error) *out_error = "Native SongDatabase is not loaded yet";
+        return false;
+    }
+
+    size_t replace_idx = current_count;
+    for (size_t i = 0; i < current_count; ++i) {
+        if (songs_order.begin[i] == old_rec->native_song) {
+            replace_idx = i;
+            break;
+        }
+    }
+    if (replace_idx == current_count) {
+        if (out_error) *out_error = "Song pointer not present in live songs_order";
+        return false;
+    }
+
+    bool corrupt = false;
+    void* pack_node = CatalogTreeAdapter::rbtree_find_string(packs_by_id, updated.pack_id, &corrupt);
+    if (!pack_node || corrupt) {
+        if (out_error) *out_error = "Target pack '" + updated.pack_id + "' is not registered in live PackList";
+        return false;
+    }
+    void* pack_ptr = CatalogTreeAdapter::rbtree_node_ptr_value(pack_node);
+
+    auto temp = std::make_unique<TempCatalogue>();
+    reinterpret_cast<void (*)(void*)>(native_helpers_.catalogue_ctor)(temp->bytes);
+    HostStringPtrPair pack_pair(updated.pack_id, pack_ptr);
+    reinterpret_cast<void* (*)(void*, const void*, const void*)>(native_helpers_.pack_id_insert)(
+        &CatalogTreeAdapter::packs_by_id(temp->bytes, b), &pack_pair, &pack_pair);
+    const std::string doc = "{\"songs\":[" + updated.song_json + "]}";
+    {
+        ScopedListOverride override_doc(temp_songlist_override(), doc);
+        reinterpret_cast<void (*)(void*)>(native_helpers_.song_parser)(temp->bytes);
+    }
+
+    const auto& parsed_vec = CatalogTreeAdapter::songs_order(temp->bytes, b);
+    size_t parsed_n = 0;
+    if (!CatalogTreeAdapter::safe_vector_size(parsed_vec, 16, &parsed_n) || parsed_n != 1 || !parsed_vec.begin[0]) {
+        if (out_error) *out_error = "Native song parser did not produce a valid updated Song object";
+        return false;
+    }
+    void* new_song = parsed_vec.begin[0];
+    std::string parsed_id;
+    if (!CatalogTreeAdapter::read_host_string(bindings::SongView(new_song, b).id_ptr(), &parsed_id) ||
+        parsed_id != updated.song_id ||
+        bindings::SongView(new_song, b).pack().raw() != pack_ptr) {
+        if (out_error) *out_error = "Parsed updated Song id/pack mismatch with update spec";
+        return false;
+    }
+
+    const bindings::SongView sview(new_song, b);
+    const int32_t song_idx = sview.idx();
+    const uint32_t decl_mask = effective_declared_mask(updated);
+    for (uint32_t rc = 0; rc < 5; ++rc) {
+        if ((decl_mask & (1u << rc)) == 0) continue;
+        const auto diff = sview.difficulty_at(rc);
+        if (!sview.has_difficulty(rc) || !diff) continue;
+        if (!diff.unlock_ptr()) {
+            void* unlock = host_operator_new_ ? host_operator_new_(lc.unlock_object_size)
+                                              : ::operator new(lc.unlock_object_size);
+            std::memset(unlock, 0, lc.unlock_object_size);
+            ScopedGameString unlock_key(updated.song_id + "|" + std::to_string(rc));
+            ScopedGameString unlock_song_id(updated.song_id);
+            HostPointerVector empty_vec{};
+            reinterpret_cast<void (*)(void*, uint32_t, const void*, const void*, int32_t, const void*)>(
+                native_helpers_.unlock_ctor)(
+                unlock, static_cast<uint32_t>(song_idx), &unlock_key.value, &unlock_song_id.value,
+                static_cast<int32_t>(rc), &empty_vec);
+            diff.set_unlock_ptr(unlock);
+        }
+    }
+
+    if (!updated.background_filename.empty() || !updated.background_files.empty()) {
+        auto set_bg_field = [&](bindings::GameStdString* gs, const std::string& key) {
+            GameStdStringBridge::destroy(gs);
+            GameStdStringBridge::init_from_view(gs, key);
+        };
+        if (!updated.background_filename.empty()) {
+            const std::string key = "custombg_" + updated.song_id + "_" + updated.revision;
+            set_bg_field(sview.bg_ptr(), key);
+            std::string inv;
+            if (CatalogTreeAdapter::read_host_string(sview.bg_inverse_ptr(), &inv) &&
+                inv.starts_with("custombg_" + updated.song_id)) {
+                set_bg_field(sview.bg_inverse_ptr(), key);
+            }
+        }
+        for (uint32_t rc = 0; rc < 5; ++rc) {
+            if (const auto diff = sview.difficulty_at(rc)) {
+                std::string dkey;
+                if (updated.background_files.count(static_cast<int32_t>(rc)) != 0) {
+                    dkey = "custombg_" + updated.song_id + "_" + updated.revision + "_d" + std::to_string(rc);
+                } else if (!updated.background_filename.empty()) {
+                    dkey = "custombg_" + updated.song_id + "_" + updated.revision;
+                }
+                if (!dkey.empty()) {
+                    set_bg_field(diff.bg_ptr(), dkey);
+                    std::string dinv;
+                    if (CatalogTreeAdapter::read_host_string(diff.bg_inverse_ptr(), &dinv) &&
+                        dinv.starts_with("custombg_" + updated.song_id)) {
+                        set_bg_field(diff.bg_inverse_ptr(), dkey);
+                    }
+                }
+            }
+        }
+    }
+
+    if (online_isolator_ && updated.keep_local_scores != old_rec->spec.keep_local_scores) {
+        const auto prot = online_isolator_->register_protected_songs_batch(
+            {{updated.song_id, updated.keep_local_scores}});
+        if (prot.empty() || !prot[0]) {
+            if (out_error) *out_error = "Cannot protect custom song scores";
+            return false;
+        }
+    }
+
+    std::vector<void*> all_songs(songs_order.begin, songs_order.end);
+    all_songs[replace_idx] = new_song;
+    const uint64_t approx_bytes = static_cast<uint64_t>(all_songs.size()) * (64 + 48 + 8 + 128) + sizeof(RetiredIndices);
+    {
+        std::lock_guard lock(data_mutex_);
+        if (approx_bytes > kIndexMemoryBudget || retired_index_bytes_ > kIndexMemoryBudget - approx_bytes) {
+            if (out_error) *out_error = "Retired index memory budget exhausted; restart required";
+            return false;
+        }
+    }
+
+    auto fresh = std::unique_ptr<LiveCatalogService::RetiredIndices, LiveCatalogService::RetiredIndicesDeleter>(
+        new RetiredIndices());
+    fresh->approx_bytes = approx_bytes;
+    std::string build_err;
+    if (!CatalogTreeAdapter::build_song_indices(
+            all_songs,
+            b,
+            host_operator_new_,
+            reinterpret_cast<CatalogTreeAdapter::PairInsertFn>(native_helpers_.song_id_insert),
+            reinterpret_cast<CatalogTreeAdapter::RbTreeBalanceFn>(native_helpers_.rb_tree_balance),
+            /*reject_corrupt_or_duplicate=*/true,
+            fresh->indices,
+            &build_err)) {
+        if (out_error) *out_error = build_err;
+        return false;
+    }
+
+    uint64_t committed_rev = 0;
+    {
+        std::lock_guard lock(data_mutex_);
+        auto sit = active_songs_.find(updated.song_id);
+        if (sit == active_songs_.end() || sit->second != old_rec || current_native_catalogue() != list) {
+            if (out_error) *out_error = "Live catalogue changed before song update commit";
+            return false;
+        }
+        // Keep old_rec retained in retained_songs_by_ptr_ so any active scene/gameplay pointer never dangles.
+        old_rec->active = false;
+        retained_catalogues_.push_back(std::move(temp));
+        auto new_rec = std::make_shared<RetainedSong>();
+        new_rec->spec = updated;
+        new_rec->native_song = new_song;
+        new_rec->native_catalogue = list;
+        new_rec->active = true;
+        new_rec->was_favorite = old_rec->was_favorite;
+        retained_songs_by_ptr_[new_song] = new_rec;
+        for (uint32_t rc = 0; rc < 5; ++rc) {
+            if (void* diff = sview.difficulty_at(rc).raw()) {
+                retained_diff_ptrs_.insert(diff);
+            }
+        }
+        active_songs_[updated.song_id] = new_rec;
+        refresh_custom_entry_flags_locked();
+
+        auto old = std::unique_ptr<LiveCatalogService::RetiredIndices, LiveCatalogService::RetiredIndicesDeleter>(
+            new RetiredIndices());
+        old->approx_bytes = fresh->approx_bytes;
+        CatalogTreeAdapter::swap_song_indices(list, b, fresh->indices, old->indices);
+        retired_index_bytes_ += old->approx_bytes;
+        retired_indices_.push_back(std::move(old));
+        ++index_swaps_;
+        committed_rev = ++revision_;
+    }
+
+    finish_commit_side_effects(committed_rev);
+    (void)refresh_song_list_gl();
+    log(ARK_LOG_INFO, "Hot-updated live Song '" + updated.song_id + "' in place (rev=" +
+                          std::to_string(committed_rev) + ")");
+    return true;
 }
 
 bool LiveCatalogService::hot_unregister_song(std::string_view song_id, std::string* out_error) {
@@ -555,6 +974,8 @@ BatchCatalogResult LiveCatalogService::hot_unregister_songs_gl(const std::vector
     void* list = current_native_catalogue();
     std::vector<std::pair<std::string, std::shared_ptr<RetainedSong>>> native_targets;
     std::vector<std::string> unmounted_host_ids;
+    std::vector<std::string> unmounted_host_packs;
+    uint64_t host_rev = 0;
     {
         std::lock_guard lock(data_mutex_);
         bool host_unregistered = false;
@@ -563,6 +984,10 @@ BatchCatalogResult LiveCatalogService::hot_unregister_songs_gl(const std::vector
                 rec->active = false;
                 active_songs_.erase(id);
                 unmounted_host_ids.push_back(id);
+                if (std::find(unmounted_host_packs.begin(), unmounted_host_packs.end(), rec->spec.pack_id) ==
+                    unmounted_host_packs.end()) {
+                    unmounted_host_packs.push_back(rec->spec.pack_id);
+                }
                 result.succeeded_ids.push_back(id);
                 host_unregistered = true;
             } else {
@@ -571,11 +996,25 @@ BatchCatalogResult LiveCatalogService::hot_unregister_songs_gl(const std::vector
         }
         if (host_unregistered && native_targets.empty()) {
             ++index_swaps_;
+            host_rev = ++revision_;
             result.index_swaps = 1;
         }
     }
     for (const auto& id : unmounted_host_ids) {
         unmount_song_vfs(id);
+        if (catalog_) catalog_->remove_live_record(CatalogRecordKind::Song, id);
+        if (parser_ext_) parser_ext_->invalidate_objects("song", id);
+    }
+    if (!unmounted_host_ids.empty() && native_targets.empty()) {
+        notify_catalog_changed(CatalogInvalidation{
+            .revision = host_rev,
+            .song_ids = unmounted_host_ids,
+            .pack_ids = std::move(unmounted_host_packs),
+            .metadata = true,
+            .covers = false,
+            .assets = true,
+            .song_select = true,
+        });
     }
     if (native_targets.empty()) return result;
 
@@ -640,6 +1079,8 @@ BatchCatalogResult LiveCatalogService::hot_unregister_songs_gl(const std::vector
     }
 
     std::vector<std::string> unmounted_native_ids;
+    std::vector<std::string> unmounted_native_packs;
+    uint64_t native_rev = 0;
     {
         std::lock_guard lock(data_mutex_);
         auto old = std::unique_ptr<LiveCatalogService::RetiredIndices, LiveCatalogService::RetiredIndicesDeleter>(new RetiredIndices());
@@ -649,6 +1090,7 @@ BatchCatalogResult LiveCatalogService::hot_unregister_songs_gl(const std::vector
         retired_index_bytes_ += old->approx_bytes;
         retired_indices_.push_back(std::move(old));
         ++index_swaps_;
+        native_rev = ++revision_;
         result.index_swaps = 1;
 
         for (const auto& [id, rec] : valid_native) {
@@ -659,11 +1101,28 @@ BatchCatalogResult LiveCatalogService::hot_unregister_songs_gl(const std::vector
             rec->active = false;
             active_songs_.erase(id);
             unmounted_native_ids.push_back(id);
+            if (std::find(unmounted_native_packs.begin(), unmounted_native_packs.end(), rec->spec.pack_id) ==
+                unmounted_native_packs.end()) {
+                unmounted_native_packs.push_back(rec->spec.pack_id);
+            }
             result.succeeded_ids.push_back(id);
         }
     }
     for (const auto& id : unmounted_native_ids) {
         unmount_song_vfs(id);
+        if (catalog_) catalog_->remove_live_record(CatalogRecordKind::Song, id);
+        if (parser_ext_) parser_ext_->invalidate_objects("song", id);
+    }
+    if (!unmounted_native_ids.empty()) {
+        notify_catalog_changed(CatalogInvalidation{
+            .revision = native_rev,
+            .song_ids = unmounted_native_ids,
+            .pack_ids = std::move(unmounted_native_packs),
+            .metadata = true,
+            .covers = false,
+            .assets = true,
+            .song_select = true,
+        });
     }
 
     (void)refresh_song_list_gl();

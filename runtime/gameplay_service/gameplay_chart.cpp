@@ -30,11 +30,15 @@ void GameplayContext::try_auto_compile_custom_aff() {
     }
     const bindings::GameSceneView sv(scene, bindings_.get());
     if (!sv.game_model()) return;
-    const auto ident = chart_identity();
-    if (ident.song_id.empty() || ident.difficulty < 0) return;
-
+    GameplayChartIdentity ident;
+    uint64_t generation, revision;
     {
         std::lock_guard lock(mutex_);
+        if (active_scene_ != scene || auto_custom_aff_checked_) return;
+        ident = resolve_chart_identity_locked();
+        if (ident.song_id.empty() || ident.difficulty < 0) return;
+        generation = scene_generation_;
+        revision = chart_revision_;
         auto_custom_aff_checked_ = true;
     }
 
@@ -48,7 +52,9 @@ void GameplayContext::try_auto_compile_custom_aff() {
     if (!aff_text || aff_text->empty()) return;
 
     std::string preprocessed;
-    const bool did_preprocess = has_pre && chart_pipeline_->run_aff_preprocessors(*aff_text, preprocessed);
+    const bool did_preprocess = has_pre && chart_pipeline_->run_aff_preprocessors(
+        *aff_text, preprocessed, {.origin = "scene_probe", .song_id = ident.song_id,
+                                 .difficulty = ident.difficulty, .scene_generation = generation, .revision = revision});
     const std::string_view effective = did_preprocess ? std::string_view(preprocessed) : std::string_view(*aff_text);
     bool has_custom_carrier = false;
     if (has_carriers) {
@@ -60,7 +66,8 @@ void GameplayContext::try_auto_compile_custom_aff() {
     }
     if (!did_preprocess && !has_custom_carrier) return;
 
-    const auto res = apply_chart_aff(*aff_text, std::nullopt, 0, scene);
+    if (scene_generation() != generation) return;
+    const auto res = apply_chart_aff(*aff_text, std::nullopt, revision, scene);
     if (!res.ok && logger_) {
         logger_->log(ARK_LOG_WARN, "GameplayContext",
                      "Initial offline custom AFF auto-compile failed: " + res.error);
@@ -427,6 +434,19 @@ bool GameplayContext::perform_chart_hot_swap(const ChartEdit& edit,
         ref_autorelease = native_ref_autorelease_;
     }
 
+    std::string preprocessed_aff;
+    if (chart_pipeline_ && chart_pipeline_->has_aff_preprocessors()) {
+        const auto ident = chart_identity();
+        const AffPreprocessContext context{
+            .origin = "rebuild", .song_id = ident.song_id, .difficulty = ident.difficulty,
+            .scene_generation = edit.generation, .revision = edit.revision,
+        };
+        if (chart_pipeline_->run_aff_preprocessors(aff_text, preprocessed_aff, context)) {
+            aff_text = preprocessed_aff;
+        }
+        if (!still_current()) return false;
+    }
+
     if (cb) {
         if (!cb(scene, aff_text, effective_scroll_speed, out_error)) return false;
         if (!still_current()) return false;
@@ -440,12 +460,6 @@ bool GameplayContext::perform_chart_hot_swap(const ChartEdit& edit,
         !ref_retain || !ref_release || !ref_autorelease) {
         if (out_error) *out_error = "Native chart hot-rebuild signatures unavailable on this host";
         return false;
-    }
-
-    std::string preprocessed_aff;
-    if (chart_pipeline_ && chart_pipeline_->has_aff_preprocessors() &&
-        chart_pipeline_->run_aff_preprocessors(aff_text, preprocessed_aff)) {
-        aff_text = preprocessed_aff;
     }
 
     PendingAffCarriers pending;

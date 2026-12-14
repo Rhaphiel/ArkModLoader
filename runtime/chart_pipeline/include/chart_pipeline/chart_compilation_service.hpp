@@ -17,6 +17,7 @@
 #include "ark_chart_pipeline_api.h"
 #include "chart_pipeline/chart_pipeline_port.hpp"
 #include "chart_service/aff_carrier_lowering.hpp"
+#include "chart_service/parser_extension_port.hpp"
 #include "game/views/gameplay_views.hpp"
 #include "sandbox_service/isolation_port.hpp"
 
@@ -47,14 +48,24 @@ struct ChartCompilationSignatureStatus {
     }
 };
 
-struct ChartCompilationStatus {
+struct ChartHookStatus {
     bool installed = false;
     bool parser_stage_hooked = false;
     bool timinggroup_stage_hooked = false;
     bool logic_stage_hooked = false;
     bool render_stage_hooked = false;
-    bool extended_ast_mode_active = false;
     bool arc_group_hooked = false;
+    bool aff_parse_hooked = false;
+    bool ast_parse_hooked = false;
+    bool arc_mesh_hooked = false;
+    bool arc_material_hooked = false;
+};
+
+struct ChartCompilationStatus : ChartHookStatus {
+    bool extended_ast_mode_active = false;
+    bool scene_control_gate_available = false;
+    bool camera_control_gate_available = false;
+    bool authored_arctap_gate_available = false;
     size_t registered_directives = 0;
     size_t registered_note_parsers = 0;
     size_t registered_timinggroup_hooks = 0;
@@ -133,7 +144,8 @@ public:
     using LuaChartBuildFn = std::function<void(const LuaChartBuildSummary& summary,
                                                LuaChartBuildMutations& out_mutations)>;
     using ChartSkyRangesFn = std::function<std::vector<ChartTimeRange>(const ChartPrepareSummary&)>;
-    using AffPreprocessFn = std::function<std::optional<std::string>(std::string_view aff_text)>;
+    using AffPreprocessFn = std::function<std::optional<std::string>(
+        std::string_view aff_text, const AffPreprocessContext& context)>;
 
     explicit ChartCompilationService(ISandboxIsolationPort* isolator = nullptr,
                                      core::ILogger* logger = nullptr);
@@ -157,11 +169,17 @@ public:
     void uninstall();
 
     [[nodiscard]] ChartCompilationStatus status() const;
-    [[nodiscard]] bool is_installed() const noexcept { return installed_; }
+    [[nodiscard]] bool is_installed() const noexcept { return hooks_.installed; }
     void set_sandbox_mode(ArkSandboxMode mode) noexcept { sandbox_mode_.store(mode, std::memory_order_release); }
     [[nodiscard]] ArkSandboxMode sandbox_mode() const noexcept { return sandbox_mode_.load(std::memory_order_acquire); }
     void set_note_pipeline(INotePipelinePort* notes) noexcept { note_pipeline_.store(notes, std::memory_order_release); }
     [[nodiscard]] INotePipelinePort* note_pipeline() const noexcept { return note_pipeline_.load(std::memory_order_acquire); }
+    void set_parser_extensions(IParserExtensionPort* parser_ext) noexcept {
+        parser_ext_.store(parser_ext, std::memory_order_release);
+    }
+    [[nodiscard]] IParserExtensionPort* parser_extensions() const noexcept {
+        return parser_ext_.load(std::memory_order_acquire);
+    }
     void latch_not_saved(std::string_view reason) const {
         if (isolator_) isolator_->latch_chart_not_saved(reason);
     }
@@ -238,11 +256,14 @@ public:
     [[nodiscard]] bool has_sky_ranges_hooks() const;
     uint64_t register_aff_preprocess(std::string_view mod_id, int32_t priority, AffPreprocessFn fn);
     [[nodiscard]] bool has_aff_preprocessors() const noexcept override {
-        return has_aff_preprocessors_.load(std::memory_order_acquire);
+        if (has_aff_preprocessors_.load(std::memory_order_acquire)) return true;
+        auto* pext = parser_ext_.load(std::memory_order_acquire);
+        return pext && pext->has_hooks_for("aff");
     }
-    [[nodiscard]] bool run_aff_preprocessors(std::string_view input, std::string& out_transformed) const override;
+    [[nodiscard]] bool run_aff_preprocessors(std::string_view input, std::string& out_transformed,
+                                             AffPreprocessContext context = {}) const override;
     [[nodiscard]] bool can_change_sky() const noexcept {
-        return logic_stage_hooked_ && aff_parse_addr_ && ast_destroy_addr_ && note_pos_resolve_addr_;
+        return hooks_.logic_stage_hooked && aff_parse_addr_ && ast_destroy_addr_ && note_pos_resolve_addr_;
     }
 
     bool unregister_callback(std::string_view mod_id, uint64_t handle);
@@ -403,13 +424,9 @@ private:
     void* (*host_op_new_)(size_t) = nullptr;
     std::atomic<ArkSandboxMode> sandbox_mode_{ARK_SANDBOX_STANDARD};
     std::atomic<INotePipelinePort*> note_pipeline_{nullptr};
+    std::atomic<IParserExtensionPort*> parser_ext_{nullptr};
 
-    bool installed_ = false;
-    bool parser_stage_hooked_ = false;
-    bool timinggroup_stage_hooked_ = false;
-    bool logic_stage_hooked_ = false;
-    bool render_stage_hooked_ = false;
-    bool arc_group_hooked_ = false;
+    ChartHookStatus hooks_{};
 
     std::atomic<bool> has_directives_{false};
     std::atomic<bool> has_note_parsers_{false};
@@ -427,6 +444,7 @@ private:
 
     mutable std::mutex mutex_;
     uint64_t next_handle_ = 1;
+    mutable uint64_t next_aff_pass_id_ = 1;
     std::unordered_set<std::string> extended_ast_requesters_;
     std::vector<NoteParserEntry> note_parsers_;
     std::vector<DirectiveEntry> directives_;
@@ -446,6 +464,7 @@ private:
     std::unordered_map<void*, PendingAffCarriers> ast_pending_carriers_;
 
     // LogicChart-scoped metadata (cleared automatically on ChartDestroy / rebuild)
+    std::unordered_map<void*, std::string> chart_song_ids_;
     std::unordered_map<void*, std::unordered_map<std::string, bool>> chart_flags_;
     std::unordered_map<void*, std::vector<void*>> chart_owned_notes_;
     std::unordered_map<void*, ArkTimingGroupProps> note_props_;

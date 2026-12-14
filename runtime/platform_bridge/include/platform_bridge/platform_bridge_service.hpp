@@ -101,6 +101,29 @@ struct SafeAreaInsets {
     float right = 0.0f;
 };
 
+struct StoreWatchOptions {
+    std::string key;
+    std::string path;
+    std::string ns;
+    uint32_t poll_interval_ms = 1000;
+    uint32_t max_entries = 4096;
+    bool recursive = true;
+    bool emit_initial = false;
+};
+
+struct StoreWatchEvent {
+    uint64_t watch_id = 0;
+    std::string key;
+    std::string scope_kind; // "asset_store" | "mod_data" | "staging"
+    std::string ns;
+    std::vector<std::string> added;
+    std::vector<std::string> modified;
+    std::vector<std::string> removed;
+    uint32_t total_files = 0;
+    uint64_t generation = 0;
+    int64_t scanned_at_ms = 0;
+};
+
 /**
  * PlatformBridgeService — Capability-Gated Android SAF/Dialog JNI Bridge,
  * Secure Streaming ZIP Extractor & SHA-256 Revisioned Private Asset Store.
@@ -124,6 +147,7 @@ public:
     using ImageCallback = std::function<void(uint64_t req_id, const ImageProcessResult& result)>;
     using UpdateProgressCallback = std::function<void(uint64_t req_id, uint32_t percent, const std::string& stage)>;
     using UpdateResultCallback = std::function<void(uint64_t req_id, bool ok, const std::string& output_path, const std::string& message)>;
+    using StoreWatchCallback = std::function<void(const StoreWatchEvent& ev)>;
     using KeyEventHandler = IPlatformInputPort::KeyEventHandler;
 
     // Mobile callbacks and the public C API can be bound at different times.
@@ -147,6 +171,7 @@ public:
         std::function<void(uint64_t, const std::string&, const std::string&, const std::string&, const std::string&, const std::string&)> show_form;
         std::function<void(uint64_t)> pick_directory;
         std::function<void(uint64_t, const std::string&)> pick_file;
+        std::function<void(uint64_t, const std::string&, const std::string&, const std::string&)> export_file_to_directory;
         std::function<void(const std::string&, bool)> show_toast;
         std::function<void(uint64_t, const std::string&)> process_image;
         std::function<void(uint64_t, const std::string&)> render_placeholder_cover;
@@ -265,9 +290,14 @@ public:
                        const std::string& cancel_label,
                        DialogCallback cb);
 
-    /* Async SAF Directory / File Pickers (require ARK_CAP_FILE_IMPORT at Lua/caller gate) */
+    /* Async SAF Directory / File Pickers & Export (require ARK_CAP_FILE_IMPORT at Lua/caller gate) */
     uint64_t pick_directory(std::string owner_mod_id, PickerCallback cb);
     uint64_t pick_file(std::string owner_mod_id, const std::string& mime_type, PickerCallback cb);
+    uint64_t export_file_to_directory(std::string owner_mod_id,
+                                      const std::string& src_path,
+                                      const std::string& suggested_name,
+                                      const std::string& mime_type,
+                                      PickerCallback cb);
 
     /* Secure Streaming ZIP Extractor (no artificial size cap) */
     [[nodiscard]] static ZipExtractResult extract_zip_secure(const std::string& zip_path,
@@ -290,6 +320,17 @@ public:
                                     std::string* out_error = nullptr) const;
     bool store_delete(std::string_view ns, std::string_view item_id, std::string* out_error = nullptr);
     uint32_t store_gc(std::string_view ns, std::string_view item_id);
+
+    /* Authorized external store / directory watcher (coalesced diffs, hot-reload idempotent) */
+    std::optional<uint64_t> watch_store(std::string owner_mod_id,
+                                        const StoreWatchOptions& opts,
+                                        std::string_view mod_files_root,
+                                        StoreWatchCallback cb,
+                                        std::string* out_error = nullptr);
+    bool unwatch_store(std::string_view owner_mod_id, uint64_t watch_id);
+    uint32_t poll_store_watches(std::string_view owner_mod_id = {}, uint64_t watch_id = 0);
+    void tick_store_watches(float dt);
+    [[nodiscard]] size_t active_store_watch_count(std::string_view owner_mod_id = {}) const;
 
     void unregister_mod(std::string_view mod_id);
     [[nodiscard]] PlatformBridgeStatus status() const;
@@ -360,10 +401,37 @@ private:
     mutable std::mutex mutex_;
     bool jni_available_ = false;
     JniDispatch jni_{};
+    struct StoreWatchFileStamp {
+        uint64_t size = 0;
+        int64_t mtime_ns = 0;
+        bool is_dir = false;
+        bool operator==(const StoreWatchFileStamp&) const noexcept = default;
+    };
+
+    struct StoreWatchEntry {
+        uint64_t id = 0;
+        std::string owner_mod_id;
+        std::string dedupe_key;
+        std::string key;
+        std::string scope_kind;
+        std::string ns;
+        std::string root_dir;
+        uint32_t poll_interval_ms = 1000;
+        uint32_t max_entries = 4096;
+        bool recursive = true;
+        float accum_ms = 0.0f;
+        uint64_t generation = 0;
+        std::unordered_map<std::string, StoreWatchFileStamp> snapshot;
+        StoreWatchCallback cb;
+    };
+
     std::unordered_map<uint64_t, PendingDialog> pending_dialogs_;
     std::unordered_map<uint64_t, PendingPicker> pending_pickers_;
     std::unordered_map<uint64_t, PendingImage> pending_images_;
     std::unordered_map<uint64_t, PendingUpdate> pending_updates_;
+    std::unordered_map<uint64_t, StoreWatchEntry> store_watches_;
+    std::atomic<uint32_t> store_watch_count_{0};
+    std::atomic<uint64_t> next_watch_id_{1};
     KeyEventHandler key_event_handler_;
     bool window_block_touch_ = false;
     bool window_block_back_ = false;

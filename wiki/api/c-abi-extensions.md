@@ -1,6 +1,6 @@
 # C-ABI v2.2：第一方扩展接口表 (7 表)
 
-> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，部分接口仍在完善中）。本页包含 **7 张接口表 / 84 个 C 方法**。
+> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，部分接口仍在完善中）。本页包含 **7 张接口表 / 87 个 C 方法**。
 
 8 个独立第一方扩展中对外通过 ModBus 导出 C-ABI 服务的 7 张接口表（动态立绘、搭档技能、剧情/VN、段位修饰符、回放与 Ghost，以及可选运维网络组的诊断上报与社区自更新），第三方原生 Mod 可直接导入复用。
 
@@ -13,7 +13,7 @@
 | [`ArkStoryVnAPI`](#arkstoryvnapi) | `ark_story_vn_api.h` | `ark:story_vn` | `1.1` | 12 |
 | [`ArkModesAPI`](#arkmodesapi) | `ark_modes_api.h` | `ark:modes` | `1.0` | 16 |
 | [`ArkReplayAPI`](#arkreplayapi) | `ark_replay_api.h` | `ark:replay` | `1.0` | 18 |
-| [`ArkDiagnosticsAPI`](#arkdiagnosticsapi) | `ark_diagnostics_api.h` | `ark:diagnostics` | `1.0` | 6 |
+| [`ArkDiagnosticsAPI`](#arkdiagnosticsapi) | `ark_diagnostics_api.h` | `ark:diagnostics` | `1.1` | 9 |
 | [`ArkUpdaterAPI`](#arkupdaterapi) | `ark_updater_api.h` | `ark:updater` | `1.0` | 7 |
 
 ---
@@ -571,11 +571,11 @@ typedef struct ArkReplayPlaybackSnapshot {
 ## `ArkDiagnosticsAPI`
 
 - **头文件**：`sdk/c_api/ark_diagnostics_api.h`
-- **版本**：`v1.0`
+- **版本**：`v1.1`
 - **说明**：First-Party Launch Diagnostics, OS Crash Collection & Resumable Report Uploader
 - **ModBus 发现**：`host->import_mod_api("ark", "diagnostics", min_ver, &exp)`
 
-### 方法列表（6 项）
+### 方法列表（9 项）
 
 | 方法名 | 返回类型 | 参数列表 | 对应 Lua API |
 | :--- | :--- | :--- | :--- |
@@ -585,6 +585,9 @@ typedef struct ArkReplayPlaybackSnapshot {
 | `configure_uploader` | `bool` | `const char* server_url, const char* upload_token, bool auto_upload, char* out_err, size_t out_err_cap` | `ark.diagnostics.configure` |
 | `trigger_upload_now` | `bool` | `char* out_err, size_t out_err_cap` | `ark.diagnostics.upload_now` |
 | `queue_crash_report` | `bool` | `const char* reason, char* out_report_id, size_t out_id_cap, char* out_err, size_t out_err_cap` | `ark.diagnostics.queue_report` |
+| `export_logs_to_dir` | `bool` | `const char* dest_dir, char* out_path, size_t out_path_cap, char* out_notice, size_t out_notice_cap` | `ark.diagnostics.export_logs` |
+| `set_export_dir` | `bool` | `const char* dest_dir, char* out_err, size_t out_err_cap` | `ark.diagnostics.set_export_dir` |
+| `get_export_dir` | `bool` | `char* out_dir, size_t out_dir_cap` | `ark.diagnostics.get_export_dir` |
 
 ### `ark_diagnostics_api.h` 结构体定义（1 项）
 
@@ -612,7 +615,7 @@ typedef struct ArkDiagnosticsStatus {
 | :--- | :--- |
 | `ARK_DIAGNOSTICS_API_MOD_ID` | `"ark"` |
 | `ARK_DIAGNOSTICS_API_NAME` | `"diagnostics"` |
-| `ARK_DIAGNOSTICS_API_VERSION` | `0x00010000u` |
+| `ARK_DIAGNOSTICS_API_VERSION` | `0x00010001u` |
 
 ---
 

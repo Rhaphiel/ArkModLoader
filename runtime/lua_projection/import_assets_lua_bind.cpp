@@ -1,5 +1,6 @@
 #include "script_host/bindings/lua_bind_common.hpp"
 #include "script_host/bindings/lua_bindings.hpp"
+#include "lua_projection/text_asset.hpp"
 
 #include "ark/core/fs_utf8.hpp"
 #include "platform_bridge/platform_bridge_service.hpp"
@@ -57,20 +58,6 @@ fs::path resolve_import(const PlatformBridgeStatus& status, std::string_view own
     if (relative.empty()) return base;
     const auto path = fs::canonical(base / core::path_from_utf8(relative), ec);
     return !ec && within(base, path) ? path : fs::path{};
-}
-
-int read_text(lua_State* L, const fs::path& path, size_t limit = 2 * 1024 * 1024) {
-    std::error_code ec;
-    if (path.empty() || !fs::is_regular_file(path, ec)) return failed(L, "File unavailable");
-    const auto size = fs::file_size(path, ec);
-    if (ec || size > limit) return failed(L, "Text asset exceeds size limit");
-    std::ifstream in(path, std::ios::binary);
-    std::string data(static_cast<size_t>(size), '\0');
-    if (!in || !in.read(data.data(), static_cast<std::streamsize>(size)) || data.find('\0') != std::string::npos) {
-        return failed(L, "Invalid text asset");
-    }
-    lua_pushlstring(L, data.data(), data.size());
-    return 1;
 }
 
 uint16_t read_be16(const uint8_t* p) noexcept {
@@ -239,7 +226,8 @@ int lua_platform_read_import_text(lua_State* L) {
     }
     const auto path = resolve_import(host->service<PlatformBridgeService>()->status(),
                                      caller_mod_id(L), directory, relative);
-    return read_text(L, path, relative.ends_with(".aff") ? 16 * 1024 * 1024 : 2 * 1024 * 1024);
+    const size_t limit = relative.ends_with(".aff") ? 16 * 1024 * 1024 : 2 * 1024 * 1024;
+    return lua_bind::read_text_asset(L, path, limit, /*allow_empty=*/true);
 }
 
 int lua_platform_validate_import_media(lua_State* L) {

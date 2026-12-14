@@ -5,6 +5,7 @@
 #pragma once
 
 #include "ark/core/core_facets.hpp"
+#include "chart_service/parser_extension_port.hpp"
 #include "host/runtime_module.hpp"
 #include "host/service_locator.hpp"
 #include "note_pipeline/note_pipeline_port.hpp"
@@ -15,6 +16,7 @@ namespace ark::runtime {
 struct ChartPipelineDeps {
     INotePipelinePort* note_pipeline = nullptr;
     ISandboxIsolationPort* sandbox_isolation = nullptr;
+    IParserExtensionPort* parser_extension = nullptr;
     core::IHookFacet* hook_facet = nullptr;
     core::IModBusFacet* mod_bus_facet = nullptr;
 };
@@ -29,6 +31,7 @@ public:
         (void)facets;
         deps_.note_pipeline = &services.require<INotePipelinePort>();
         deps_.sandbox_isolation = &services.require<ISandboxIsolationPort>();
+        deps_.parser_extension = services.get<IParserExtensionPort>();
         deps_.hook_facet = facets.hook;
         deps_.mod_bus_facet = facets.mod_bus;
     }

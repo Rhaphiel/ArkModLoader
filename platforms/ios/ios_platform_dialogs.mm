@@ -380,6 +380,64 @@ void write_plain_recovery_flag(const std::string& base_dir, const char* filename
     }
 }
 
+void present_ios_escape_hatch_share_sheet(const std::string& zip_copy) {
+    UIViewController* curVc = top_view_controller();
+    if (!curVc) return;
+    NSURL* fileUrl = [NSURL fileURLWithPath:to_ns(zip_copy)];
+    UIActivityViewController* avc = [[UIActivityViewController alloc]
+        initWithActivityItems:@[fileUrl]
+        applicationActivities:nil];
+    if (avc.popoverPresentationController) {
+        avc.popoverPresentationController.sourceView = curVc.view;
+        avc.popoverPresentationController.sourceRect = CGRectMake(
+            curVc.view.bounds.size.width * 0.5,
+            curVc.view.bounds.size.height * 0.5, 1, 1);
+    }
+    [curVc presentViewController:avc animated:YES completion:nil];
+}
+
+void present_ios_escape_hatch_export_flow(const std::string& zip_copy) {
+    const std::string fname = std::filesystem::path(zip_copy).filename().string();
+    present_ios_export_file_picker(
+        0, zip_copy, fname,
+        ^(BOOL ok, NSString* exportedPath, NSString* error) {
+            UIViewController* curVc = top_view_controller();
+            if (!curVc) return;
+            const BOOL cancelled = [error isEqualToString:@"Cancelled"];
+            NSString* title = ok
+                ? @"诊断日志已导出"
+                : (cancelled ? @"未选择导出目录" : @"自选目录导出失败");
+            NSString* msg = ok
+                ? [NSString stringWithFormat:@"已导出至自选目录:\n%@\n\n应用内路径:\n%s",
+                                             exportedPath, zip_copy.c_str()]
+                : [NSString stringWithFormat:@"%@\n\n应用内路径:\n%s",
+                                             cancelled
+                                                 ? @"已取消选择导出目录，可重新选择或使用系统分享面板。"
+                                                 : (error ?: @"导出失败"),
+                                             zip_copy.c_str()];
+            UIAlertController* done = [UIAlertController
+                alertControllerWithTitle:title
+                                 message:msg
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [done addAction:[UIAlertAction
+                                actionWithTitle:ok ? @"导出到其他目录" : @"重新选择目录"
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction*) {
+                                            present_ios_escape_hatch_export_flow(zip_copy);
+                                        }]];
+            [done addAction:[UIAlertAction
+                                actionWithTitle:@"系统分享面板"
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction*) {
+                                            present_ios_escape_hatch_share_sheet(zip_copy);
+                                        }]];
+            [done addAction:[UIAlertAction actionWithTitle:@"确定"
+                                                     style:UIAlertActionStyleCancel
+                                                   handler:nil]];
+            [curVc presentViewController:done animated:YES completion:nil];
+        });
+}
+
 void stage_ios_incoming_url(NSURL* url, bool remove_source_after_copy) {
     if (!url || !url.isFileURL) return;
     auto st = shared_bridge_state();
@@ -700,17 +758,7 @@ void install_ios_open_url_swizzle() {
                                       }
                                   }
                                   if (!zip_path.empty()) {
-                                      NSURL* fileUrl = [NSURL fileURLWithPath:ark::ios::to_ns(zip_path)];
-                                      UIActivityViewController* avc = [[UIActivityViewController alloc]
-                                          initWithActivityItems:@[fileUrl]
-                                          applicationActivities:nil];
-                                      if (avc.popoverPresentationController) {
-                                          avc.popoverPresentationController.sourceView = vc.view;
-                                          avc.popoverPresentationController.sourceRect = CGRectMake(
-                                              vc.view.bounds.size.width * 0.5,
-                                              vc.view.bounds.size.height * 0.5, 1, 1);
-                                      }
-                                      [vc presentViewController:avc animated:YES completion:nil];
+                                      ark::ios::present_ios_escape_hatch_export_flow(zip_path);
                                   } else {
                                       UIAlertController* err = [UIAlertController
                                           alertControllerWithTitle:@"日志导出"

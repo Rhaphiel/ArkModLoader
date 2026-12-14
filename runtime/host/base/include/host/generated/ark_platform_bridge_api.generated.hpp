@@ -31,7 +31,8 @@ inline ArkPlatformBridgeAPI make_ArkPlatformBridgeAPI(
     decltype(ArkPlatformBridgeAPI::open_url) open_url,
     decltype(ArkPlatformBridgeAPI::collect_platform_diagnostics) collect_platform_diagnostics,
     decltype(ArkPlatformBridgeAPI::repackage_and_install_update) repackage_and_install_update,
-    decltype(ArkPlatformBridgeAPI::get_safe_area_insets) get_safe_area_insets) noexcept {
+    decltype(ArkPlatformBridgeAPI::get_safe_area_insets) get_safe_area_insets,
+    decltype(ArkPlatformBridgeAPI::export_file_to_directory) export_file_to_directory) noexcept {
     return {
         .api_version = ARK_PLATFORM_BRIDGE_API_VERSION,
         .struct_size = sizeof(ArkPlatformBridgeAPI),
@@ -60,6 +61,7 @@ inline ArkPlatformBridgeAPI make_ArkPlatformBridgeAPI(
         .collect_platform_diagnostics = collect_platform_diagnostics,
         .repackage_and_install_update = repackage_and_install_update,
         .get_safe_area_insets = get_safe_area_insets,
+        .export_file_to_directory = export_file_to_directory,
     };
 }
 

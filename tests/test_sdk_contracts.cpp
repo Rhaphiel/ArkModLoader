@@ -675,7 +675,7 @@ void test_c_abi_v1_freeze_and_layout_locks() {
     ARK_CHECK(exp.api_version == 0x00010002u && exp.struct_size == sizeof(ArkHostVfsAPI));
     ARK_CHECK(api.import_mod_api(ARK_PLATFORM_BRIDGE_API_MOD_ID, ARK_PLATFORM_BRIDGE_API_NAME,
                                  ARK_PLATFORM_BRIDGE_API_VERSION, &exp));
-    ARK_CHECK(exp.api_version == 0x00010004u && exp.struct_size == sizeof(ArkPlatformBridgeAPI));
+    ARK_CHECK(exp.api_version == ARK_PLATFORM_BRIDGE_API_VERSION && exp.struct_size == sizeof(ArkPlatformBridgeAPI));
     if (auto* lc = host.module_registry().service<LiveCatalogService>()) {
         ARK_CHECK(lc->export_to_mod_bus(host.loader()->mod_bus()));
         ARK_CHECK(api.import_mod_api(ARK_LIVE_CATALOG_API_MOD_ID, ARK_LIVE_CATALOG_API_NAME,
