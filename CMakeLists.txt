@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ArkModLoader VERSION 3.1.0 LANGUAGES C CXX)
+project(ArkModLoader VERSION 3.2.0 LANGUAGES C CXX)
 set(ARK_LOADER_VERSION_STRING "${PROJECT_VERSION}-beta")
 
 set(CMAKE_C_STANDARD 11)
@@ -339,6 +339,7 @@ if (ANDROID)
         platforms/android/android_jni_entrypoint.cpp
         platforms/android/android_native_plugins.cpp
         platforms/android/android_platform_bridge_jni.cpp
+        platforms/android/android_webview_jni.cpp
         platforms/android/android_runtime_config.cpp
         platforms/android/bootstrap.cpp
     )
@@ -348,6 +349,7 @@ if (ANDROID)
         ark_data
         ark_mod_net
         ark_mod_platform_bridge
+        ark_mod_webview
         log
         dl
     )
@@ -507,6 +509,7 @@ if (IOS)
         platforms/ios/ios_platform_bridge.mm
         platforms/ios/ios_platform_dialogs.mm
         platforms/ios/ios_platform_files.mm
+        platforms/ios/ios_webview.mm
         platforms/ios/ios_runtime_config.mm
         platforms/ios/bootstrap.mm
     )
@@ -522,6 +525,7 @@ if (IOS)
         $<TARGET_PROPERTY:ark_data,INTERFACE_INCLUDE_DIRECTORIES>
         $<TARGET_PROPERTY:ark_mod_net,INTERFACE_INCLUDE_DIRECTORIES>
         $<TARGET_PROPERTY:ark_mod_platform_bridge,INTERFACE_INCLUDE_DIRECTORIES>
+        $<TARGET_PROPERTY:ark_mod_webview,INTERFACE_INCLUDE_DIRECTORIES>
     )
     target_link_libraries(arkloader PRIVATE
         ark_runtime
@@ -531,6 +535,7 @@ if (IOS)
         "-framework ImageIO"
         "-weak_framework MetricKit"
         "-weak_framework OSLog"
+        "-weak_framework WebKit"
     )
     target_compile_options(arkloader PRIVATE -fvisibility=hidden -fobjc-arc -Wall -Wextra)
     target_link_options(arkloader PRIVATE
@@ -667,6 +672,9 @@ if (ARK_BUILD_TESTS AND NOT ANDROID AND NOT IOS)
     )
     ark_add_test_suite(ark_test_wasm_host
         tests/test_wasm_host.cpp
+    )
+    ark_add_test_suite(ark_test_webview
+        tests/test_webview.cpp
     )
 endif()
 

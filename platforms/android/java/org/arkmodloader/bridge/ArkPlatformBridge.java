@@ -209,6 +209,10 @@ public final class ArkPlatformBridge {
         return (a != null && !a.isFinishing() && !a.isDestroyed()) ? a : null;
     }
 
+    static Activity currentActivity() {
+        return owner();
+    }
+
     public static void showAlert(final long reqId, final String title, final String message, final String okLabel) {
         Activity a = owner();
         if (a == null) {
@@ -1593,7 +1597,13 @@ public final class ArkPlatformBridge {
                                 if (isProtectedSystemKey(code)) {
                                     return method.invoke(orig, args);
                                 }
-                                if (sKeyForwarding) {
+                                if (code == KeyEvent.KEYCODE_BACK && ArkWebViewBridge.hasOpenViews()) {
+                                    if (ev.getAction() == KeyEvent.ACTION_UP) {
+                                        ArkWebViewBridge.handleBackKey();
+                                    }
+                                    return Boolean.TRUE;
+                                }
+                                if (sKeyForwarding && !ArkWebViewBridge.hasOpenViews()) {
                                     int action = ev.getAction() == KeyEvent.ACTION_UP ? 1 :
                                                  (ev.getRepeatCount() > 0 ? 2 : 0);
                                     try {
@@ -1602,10 +1612,10 @@ public final class ArkPlatformBridge {
                                         }
                                     } catch (UnsatisfiedLinkError ignored) {}
                                 }
-                                if (code == KeyEvent.KEYCODE_BACK && sBlockBackKey) {
+                                if (code == KeyEvent.KEYCODE_BACK && sBlockBackKey && !ArkWebViewBridge.hasOpenViews()) {
                                     return Boolean.TRUE;
                                 }
-                                if (code != KeyEvent.KEYCODE_BACK && sBlockKeyboard) {
+                                if (code != KeyEvent.KEYCODE_BACK && sBlockKeyboard && !ArkWebViewBridge.hasOpenViews()) {
                                     return Boolean.TRUE;
                                 }
                             } else if ("dispatchTouchEvent".equals(name) &&
@@ -1614,7 +1624,7 @@ public final class ArkPlatformBridge {
                                 if (SystemClock.uptimeMillis() <= sEscapeHatchArmedUntilMs && !sEscapeHatchShowing) {
                                     observeEscapeHatchTouch(a, mev);
                                 }
-                                if (sBlockTouch) {
+                                if (sBlockTouch && !ArkWebViewBridge.hasOpenViews()) {
                                     return Boolean.TRUE;
                                 }
                             }

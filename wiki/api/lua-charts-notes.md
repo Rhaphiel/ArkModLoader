@@ -1,6 +1,6 @@
 # Lua SDK：曲库、谱面、解析器扩展与自定义音符
 
-> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，接口细节仍可能调整）。本页包含 **9 个命名空间 / 123 个 Lua 函数**。
+> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，接口细节仍可能调整）。本页包含 **9 个命名空间 / 129 个 Lua 函数**。
 
 涵盖曲库/曲包查询与热注册（`ark.catalog`）、自制曲注册（`ark.charts`）、AFF 谱面 AST 解析与序列化（`ark.aff`）、通用解析器接管与统一 IR（`ark.parser`）、受控对象生命周期（`ark.object`）、4 阶段谱面编译钩子（`ark.chart_pipeline`）、自定义音符管线（`ark.notes`）、选曲视图控制（`ark.song_select`）及自制曲解锁规则（`ark.unlocks`）。
 
@@ -8,7 +8,7 @@
 
 | 命名空间 | 函数数 | 引入版本 | 功能简介 |
 | :--- | :---: | :---: | :--- |
-| [`ark.catalog`](#arkcatalog) | 41 | `0.1` | Song/pack catalog lookup and hot registration |
+| [`ark.catalog`](#arkcatalog) | 47 | `0.1` | Song/pack catalog lookup and hot registration |
 | [`ark.charts`](#arkcharts) | 1 | `0.1` | Custom chart registration and offline isolation |
 | [`ark.aff`](#arkaff) | 2 | `0.1` | AFF chart parsing, mutation, and serialization |
 | [`ark.parser`](#arkparser) | 24 | `1.3` | Universal parser takeover (observe/transform/extend/replace), Unified IR, extension fields, validators & diagnostics |
@@ -37,7 +37,7 @@ ark.log("info", "Loaded songs: " .. tostring(songs and #songs or 0))
 
 ## `ark.catalog`
 
-Song/pack catalog lookup and hot registration *（引入版本：`0.1`，所属契约域：`live_catalog`，共 41 个函数）*
+Song/pack catalog lookup and hot registration *（引入版本：`0.1`，所属契约域：`live_catalog`，共 47 个函数）*
 
 | 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
@@ -63,6 +63,9 @@ Song/pack catalog lookup and hot registration *（引入版本：`0.1`，所属�
 | `ark.catalog.hot_update_pack` | `(pack_id: string, patch: table) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkLiveCatalogAPI.hot_update_pack` | Hot-update a mod-owned custom pack's JSON metadata, cover, custom category, or ordering |
 | `ark.catalog.move_custom_song` | `(song_id: string, target_pack_id: string) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkLiveCatalogAPI.move_custom_song` | Move a mod-owned custom song between custom packs (refuses official songs and packs) |
 | `ark.catalog.set_pack_cover` | `(pack_id: string, host_image_path: string) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkLiveCatalogAPI.set_pack_cover` | Attach or replace a custom pack's cover image via scoped VFS routing |
+| `ark.catalog.set_pack_hidden` | `(pack_id: string, hidden: boolean) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Hide or restore a pack in the live native pack list without mutating packs_by_id or official unlocks; automatically restored when the calling mod unloads |
+| `ark.catalog.is_pack_hidden` | `(pack_id: string) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Return true if the given pack_id is currently hidden from the live native pack list by any active mod |
+| `ark.catalog.list_hidden_packs` | `() -> string[]` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Return sorted pack IDs currently hidden from the live native pack list |
 | `ark.catalog.hot_register_song` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | `ArkLiveCatalogAPI.hot_register_song` | - |
 | `ark.catalog.hot_update_song` | `(song_id: string, patch: table) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Atomically update a hot-registered custom song's JSON metadata, pack assignment, or mounted assets in place, preserving prior state on failure. |
 | `ark.catalog.get_revision` | `() -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Return the current monotonic catalog revision for optimistic concurrency checks. |
@@ -82,6 +85,9 @@ Song/pack catalog lookup and hot registration *（引入版本：`0.1`，所属�
 | `ark.catalog.on_collision_notice` | `(...)` | <span class="ark-badge ark-badge-experimental">experimental</span> | `standard` | - | `main_gl` | `ArkLiveCatalogAPI.on_collision_notice` | - |
 | `ark.catalog.unregister_collision_notice` | `(...)` | <span class="ark-badge ark-badge-experimental">experimental</span> | `standard` | - | `main_gl` | `ArkLiveCatalogAPI.unregister_collision_notice` | - |
 | `ark.catalog.live_status` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
+| `ark.catalog.set_pack_order` | `(pack_ids: string[]) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Reorder the live native Arcaea pack list to match a custom pack ID sequence |
+| `ark.catalog.get_pack_order` | `() -> string[]` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Return the currently active custom pack ID order override |
+| `ark.catalog.get_difficulty_unlocks` | `(song_id: string) -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Query live native per-difficulty unlock state (0..4) for a song via SongDifficulty::isUnlocked |
 
 ---
 

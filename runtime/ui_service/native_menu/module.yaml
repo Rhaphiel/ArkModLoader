@@ -12,6 +12,7 @@ includes:
 sources:
   - runtime/ui_service/native_menu_service.cpp
   - runtime/ui_service/settings_ui_injector.cpp
+  - runtime/ui_service/web_settings_renderer.cpp
   - runtime/ui_service/native_menu_module.cpp
 public_depends:
   - storage
@@ -19,6 +20,7 @@ public_depends:
   - ui_bridge
 depends:
   - gameplay
+  - webview
 public_links:
   - ark_arcaea_bindings
 requires_ports:
@@ -46,6 +48,7 @@ optional_ports:
   - IGameplayPort
   - ITouchRouterPort
   - IRuntimeServicesRegistryPort
+  - IWebViewPort
 core_facets:
   - hook
   - vfs

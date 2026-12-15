@@ -1,4 +1,5 @@
 #include "android_hal.hpp"
+#include "android_platform_bridge_jni.hpp"
 
 #include <android/log.h>
 #include <dirent.h>
@@ -488,6 +489,7 @@ private:
                     bridge->text_rva() == note.text_rva && bridge->text_size() == note.text_size) {
                     static_bridge_ = std::move(bridge);
                     invalid_bridge_ = false;
+                    set_android_static_bridge_active(true);
                 }
             }
         }

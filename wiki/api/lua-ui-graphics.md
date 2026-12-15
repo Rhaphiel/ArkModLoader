@@ -1,14 +1,15 @@
-# Lua SDK：UI、图形特效与立绘
+# Lua SDK：UI、WebView、图形特效与立绘
 
-> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，接口细节仍可能调整）。本页包含 **8 个命名空间 / 186 个 Lua 函数**。
+> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，接口细节仍可能调整）。本页包含 **9 个命名空间 / 202 个 Lua 函数**。
 
-涵盖托管式 Cocos2d-x 节点与矢量 DrawNode（`ark.ui`）、`.csb` 拦截补丁（`ark.ui.csb`）、全场景树检查与改造（`ark.ui.tree`）、动态 GLSL 着色器与 3D 精灵四边形（`ark.gfx`）、帧驱动 Tween 动画（`ark.fx`）、动态立绘与 Sprite3D（`ark.live_art`）、多 Mod 主题（`ark.theme`）与 `.mo` 本地化（`ark.i18n`）。
+涵盖托管式 Cocos2d-x 节点与矢量 DrawNode（`ark.ui`）、离线原生 WebView 前端界面与双向 JSON-RPC（`ark.webview`）、`.csb` 拦截补丁（`ark.ui.csb`）、全场景树检查与改造（`ark.ui.tree`）、动态 GLSL 着色器与 3D 精灵四边形（`ark.gfx`）、帧驱动 Tween 动画（`ark.fx`）、动态立绘与 Sprite3D（`ark.live_art`）、多 Mod 主题（`ark.theme`）与 `.mo` 本地化（`ark.i18n`）。
 
 ## 本页命名空间速览
 
 | 命名空间 | 函数数 | 引入版本 | 功能简介 |
 | :--- | :---: | :---: | :--- |
-| [`ark.ui`](#arkui) | 88 | `0.1` | Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing |
+| [`ark.ui`](#arkui) | 92 | `0.1` | Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing |
+| [`ark.webview`](#arkwebview) | 12 | `1.2` | Sandboxed offline OS WebView surfaces for Mod popups, config UIs, and custom scenes |
 | [`ark.ui.csb`](#arkuicsb) | 4 | `0.6` | CSB load interception and declarative node patching |
 | [`ark.ui.tree`](#arkuitree) | 26 | `0.6` | Universal Cocos2d-x scene graph inspection and widget surgery |
 | [`ark.gfx`](#arkgfx) | 21 | `0.5` | Dynamic GLSL shaders, screen FX, 3D quads, video, and presentation masks |
@@ -35,7 +36,7 @@ end)
 
 ## `ark.ui`
 
-Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing *（引入版本：`0.1`，所属契约域：`ui_tree`，共 88 个函数）*
+Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing *（引入版本：`0.1`，所属契约域：`ui_tree`，共 92 个函数）*
 
 | 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
@@ -67,6 +68,7 @@ Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing *（引�
 | `ark.ui.load_csb` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | - | - |
 | `ark.ui.create_label` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | `ArkUiTreeAPI.create_label` | - |
 | `ark.ui.set_text` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | `ArkUiTreeAPI.set_handle_text` | - |
+| `ark.ui.set_font` | `(node: integer, font_path: string) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | - | Set TTF/OTF font asset path (game Fonts/* or VFS mod font) on a label node |
 | `ark.ui.set_sprite_texture` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | `ArkUiTreeAPI.set_handle_sprite_texture` | - |
 | `ark.ui.create_dialog_panel` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | - | - |
 | `ark.ui.create_button` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | - | - |
@@ -127,6 +129,30 @@ Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing *（引�
 | `ark.ui.set_anchor_layout_child` | `(container: integer, child: integer, anchor: string, offset_x?: number, offset_y?: number) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | `ArkUiTreeAPI.set_anchor_layout_child` | Set a per-child 9-point anchor and offset constraint within an AnchorLayout container |
 | `ark.ui.clear_layout` | `(container: integer) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | `ArkUiTreeAPI.clear_layout` | Detach any AxisLayout or AnchorLayout managed on a container node |
 | `ark.ui.update_layout` | `(container: integer) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | `ArkUiTreeAPI.update_layout` | Recompute child layout positions and scales for a layout-managed container |
+| `ark.ui.tap_node` | `(node: integer) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | - | Synthesize a native touch tap at the center of a Cocos2d-x node |
+| `ark.ui.intercept_node_tap` | `(node: integer, on_tap: fun()) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | - | Intercept touches on a live Cocos2d-x node at GLView level before native widget dispatch |
+| `ark.ui.remove_node_interceptor` | `(id: integer) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `hud_overlay` | `main_gl` | - | Unregister a node tap interceptor created by ark.ui.intercept_node_tap |
+
+---
+
+## `ark.webview`
+
+Sandboxed offline OS WebView surfaces for Mod popups, config UIs, and custom scenes *（引入版本：`1.2`，所属契约域：`webview`，共 12 个函数）*
+
+| 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
+| `ark.webview.is_available` | `() -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `any` | - | Returns true when the OS WebView platform backend is available on this device. |
+| `ark.webview.status` | `() -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `any` | `ArkWebViewAPI.get_status` | Returns current WebView subsystem status (backend_available, active_count, max_concurrent, in_gameplay, safe_mode). |
+| `ark.webview.open` | `(opts: table) -> integer?, string?` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-privileged">privileged</span> | `platform_ui` | `main_gl` | `ArkWebViewAPI.open` | Opens a sandboxed offline WebView modal, panel, or fullscreen overlay owned by the calling Mod. |
+| `ark.webview.open_scene` | `(opts: table) -> integer?, integer\|string?` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-privileged">privileged</span> | `platform_ui` | `main_gl` | - | Opens a WebView bound to a pushed/replaced custom Cocos host scene (pure or transparent hybrid_scene). Returns handle and Cocos scene root on success. |
+| `ark.webview.open_settings` | `(mod_id?: string, title?: string, opts?: table) -> integer?, string?` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-privileged">privileged</span> | `platform_ui` | `main_gl` | - | Opens the built-in offline WebView settings renderer for a Mod's registered ark.settings / mod.json settings (or global native settings when mod_id is omitted). |
+| `ark.webview.close` | `(handle: integer, reason?: string) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-privileged">privileged</span> | `platform_ui` | `main_gl` | `ArkWebViewAPI.close` | Closes an open WebView owned by the calling Mod. |
+| `ark.webview.post_message` | `(handle: integer, event_name: string, payload?: any) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-privileged">privileged</span> | `platform_ui` | `main_gl` | `ArkWebViewAPI.post_message` | Sends a JSON-encoded event message to a WebView owned by the calling Mod. |
+| `ark.webview.reply` | `(handle: integer, req_id: integer, ok: boolean, payload?: any) -> boolean, string?` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-privileged">privileged</span> | `platform_ui` | `main_gl` | `ArkWebViewAPI.reply` | Resolves or rejects an in-flight window.arkWeb.invoke() Promise on a WebView owned by the calling Mod. |
+| `ark.webview.set_visible` | `(handle: integer, visible: boolean) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-privileged">privileged</span> | `platform_ui` | `main_gl` | `ArkWebViewAPI.set_visible` | Shows or hides an open WebView owned by the calling Mod. |
+| `ark.webview.reload` | `(handle: integer) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-privileged">privileged</span> | `platform_ui` | `main_gl` | `ArkWebViewAPI.reload` | Reloads an open WebView's local entry document (useful during ark dev --watch hot reload). |
+| `ark.webview.is_open` | `(handle: integer) -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `any` | `ArkWebViewAPI.is_open` | Returns true if the given WebView handle is currently open. |
+| `ark.webview.close_all` | `(reason?: string) -> integer` | <span class="ark-badge ark-badge-stable">stable</span> | <span class="ark-badge ark-badge-privileged">privileged</span> | `platform_ui` | `main_gl` | `ArkWebViewAPI.close_all_for_mod` | Closes all open WebViews owned by the calling Mod and returns the count closed. |
 
 ---
 

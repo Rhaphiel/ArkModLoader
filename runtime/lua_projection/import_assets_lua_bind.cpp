@@ -4,6 +4,7 @@
 
 #include "ark/core/fs_utf8.hpp"
 #include "platform_bridge/platform_bridge_service.hpp"
+#include "storage_service/mod_storage_port.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -42,6 +43,7 @@ bool safe_import_path(std::string_view path) {
 }
 
 fs::path resolve_import(const PlatformBridgeStatus& status, std::string_view owner,
+                        std::string_view mod_files_root,
                         std::string_view directory, std::string_view relative) {
     if (directory.empty() || directory.find('\0') != std::string_view::npos) return {};
     if (!relative.empty() && !safe_import_path(relative)) return {};
@@ -54,10 +56,23 @@ fs::path resolve_import(const PlatformBridgeStatus& status, std::string_view own
     if (!status.store_root.empty() && PlatformBridgeService::is_valid_store_token(owner)) {
         store = fs::canonical(core::path_from_utf8(status.store_root) / core::path_from_utf8(owner), ec);
     }
-    if (!within(staging, base) && !within(store, base)) return {};
+    ec.clear();
+    fs::path mod_data;
+    if (!mod_files_root.empty()) {
+        mod_data = fs::canonical(core::path_from_utf8(mod_files_root), ec);
+    }
+    if (!within(staging, base) && !within(store, base) && !within(mod_data, base)) return {};
     if (relative.empty()) return base;
     const auto path = fs::canonical(base / core::path_from_utf8(relative), ec);
     return !ec && within(base, path) ? path : fs::path{};
+}
+
+std::string resolve_mod_files_root(LuaScriptHost* host, std::string_view owner) {
+    if (!host) return {};
+    if (auto* storage = host->service<IModStoragePort>()) {
+        return storage->mod_files_root(owner);
+    }
+    return {};
 }
 
 uint16_t read_be16(const uint8_t* p) noexcept {
@@ -193,8 +208,9 @@ int lua_platform_import_entries(lua_State* L) {
         !host->has_capability(caller_mod_id(L), ARK_CAP_FILE_IMPORT)) {
         return failed(L, "Import requires file_import");
     }
+    const auto owner = caller_mod_id(L);
     const auto root = resolve_import(host->service<PlatformBridgeService>()->status(),
-                                     caller_mod_id(L), directory, {});
+                                     owner, resolve_mod_files_root(host, owner), directory, {});
     if (root.empty()) return failed(L, "Invalid import directory");
 
     std::error_code ec;
@@ -224,8 +240,9 @@ int lua_platform_read_import_text(lua_State* L) {
         !host->has_capability(caller_mod_id(L), ARK_CAP_FILE_IMPORT)) {
         return failed(L, "Import requires file_import");
     }
+    const auto owner = caller_mod_id(L);
     const auto path = resolve_import(host->service<PlatformBridgeService>()->status(),
-                                     caller_mod_id(L), directory, relative);
+                                     owner, resolve_mod_files_root(host, owner), directory, relative);
     const size_t limit = relative.ends_with(".aff") ? 16 * 1024 * 1024 : 2 * 1024 * 1024;
     return lua_bind::read_text_asset(L, path, limit, /*allow_empty=*/true);
 }
@@ -239,8 +256,9 @@ int lua_platform_validate_import_media(lua_State* L) {
         !host->has_capability(caller_mod_id(L), ARK_CAP_FILE_IMPORT)) {
         return failed(L, "Import requires file_import");
     }
+    const auto owner = caller_mod_id(L);
     const auto path = resolve_import(host->service<PlatformBridgeService>()->status(),
-                                     caller_mod_id(L), directory, relative);
+                                     owner, resolve_mod_files_root(host, owner), directory, relative);
     std::error_code ec;
     if (path.empty() || !fs::is_regular_file(path, ec)) return failed(L, "Media file unavailable");
     const uint64_t size = fs::file_size(path, ec);
@@ -314,7 +332,7 @@ int lua_platform_release_import_stage(lua_State* L) {
         return failed(L, "Import requires file_import");
     }
     const auto status = host->service<PlatformBridgeService>()->status();
-    const auto stage = resolve_import(status, caller_mod_id(L), directory, {});
+    const auto stage = resolve_import(status, caller_mod_id(L), {}, directory, {});
     std::error_code ec;
     const auto root = status.staging_root.empty() ? fs::path{} : fs::canonical(core::path_from_utf8(status.staging_root), ec);
     const auto stage_name = core::path_to_generic_utf8(stage.filename());

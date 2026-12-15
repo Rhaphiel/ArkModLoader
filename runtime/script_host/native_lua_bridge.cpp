@@ -207,6 +207,21 @@ bool push_table_from_arena(ArkLuaCallContext& call, ArkLuaTableHandle handle) {
     return true;
 }
 
+struct NativeBridgeCallFrame {
+    ArkLuaCallContext call{};
+    std::vector<ArkValue> args;
+    bool destroyed = false;
+};
+
+int gc_native_bridge_call_frame(lua_State* L) {
+    auto* frame = static_cast<NativeBridgeCallFrame*>(lua_touserdata(L, 1));
+    if (frame && !frame->destroyed) {
+        frame->destroyed = true;
+        frame->~NativeBridgeCallFrame();
+    }
+    return 0;
+}
+
 } // namespace
 
 int NativeLuaBridgeAdapter::lua_native_bridge_trampoline(lua_State* L) {
@@ -259,7 +274,10 @@ int NativeLuaBridgeAdapter::lua_native_bridge_trampoline(lua_State* L) {
         }
 
         const int argc = lua_gettop(L);
-        luaL_checkstack(L, 16, "native Lua bridge stack overflow");
+        if (!lua_checkstack(L, 20)) {
+            lua_pushliteral(L, "native Lua bridge stack overflow");
+            return lua_error(L);
+        }
 
         lua_newtable(L);
         const int table_arena_idx = lua_gettop(L);
@@ -268,47 +286,74 @@ int NativeLuaBridgeAdapter::lua_native_bridge_trampoline(lua_State* L) {
         lua_newtable(L);
         const int results_idx = lua_gettop(L);
 
-        ArkLuaCallContext call{};
-        call.L = L;
-        call.host = host;
-        call.caller_mod_id = caller_mod;
-        call.table_arena_idx = table_arena_idx;
-        call.cb_arena_idx = cb_arena_idx;
-        call.results_idx = results_idx;
+        // Allocate the C++ call frame inside a GC-managed Lua userdata so any Lua C API
+        // longjmp (e.g. OOM inside entry->fn) still deterministically destroys C++ state.
+        void* frame_mem = lua_newuserdatauv(L, sizeof(NativeBridgeCallFrame), 0);
+        auto* frame = new (frame_mem) NativeBridgeCallFrame();
+        const int frame_idx = lua_gettop(L);
+        lua_createtable(L, 0, 1);
+        lua_pushcfunction(L, &gc_native_bridge_call_frame);
+        lua_setfield(L, -2, "__gc");
+        lua_setmetatable(L, frame_idx);
 
-        std::vector<ArkValue> args;
-        args.reserve(static_cast<size_t>(std::max(0, argc)));
+        frame->call.L = L;
+        frame->call.host = host;
+        frame->call.caller_mod_id = caller_mod;
+        frame->call.table_arena_idx = table_arena_idx;
+        frame->call.cb_arena_idx = cb_arena_idx;
+        frame->call.results_idx = results_idx;
+
+        frame->args.reserve(static_cast<size_t>(std::max(0, argc)));
         for (int i = 1; i <= argc; ++i) {
-            args.push_back(lua_stack_to_ark_value(call, i));
+            frame->args.push_back(lua_stack_to_ark_value(frame->call, i));
         }
 
         bool ok = false;
         {
             core::CrashBreadcrumb::Scope bc(entry->owner_mod_id, "native.lua_fn");
-            ok = entry->fn(&call,
+            ok = entry->fn(&frame->call,
                            caller_mod.c_str(),
-                           args.empty() ? nullptr : args.data(),
-                           args.size(),
+                           frame->args.empty() ? nullptr : frame->args.data(),
+                           frame->args.size(),
                            entry->user_data);
         }
 
-        if (!ok || !call.error_message.empty()) {
-            const std::string err = call.error_message.empty()
-                                        ? ("native Lua call failed: " + entry->full_name)
-                                        : call.error_message;
-            lua_settop(L, argc);
-            lua_pushlstring(L, err.data(), err.size());
+        if (!ok || !frame->call.error_message.empty()) {
+            const char* err_ptr = frame->call.error_message.empty()
+                                      ? entry->full_name.c_str()
+                                      : frame->call.error_message.c_str();
+            const size_t err_len = frame->call.error_message.empty()
+                                       ? entry->full_name.size()
+                                       : frame->call.error_message.size();
+            const bool custom_err = !frame->call.error_message.empty();
+            if (custom_err) {
+                lua_pushlstring(L, err_ptr, err_len);
+            } else {
+                lua_pushfstring(L, "native Lua call failed: %s", err_ptr);
+            }
+            lua_replace(L, table_arena_idx);
+            frame->destroyed = true;
+            frame->~NativeBridgeCallFrame();
+            lua_settop(L, table_arena_idx);
             raise_lua_error = true;
         } else {
-            const int nres = static_cast<int>(call.result_count);
-            luaL_checkstack(L, nres + 4, "native Lua bridge result stack overflow");
-            for (int i = 1; i <= nres; ++i) {
-                lua_rawgeti(L, results_idx, i);
+            const int nres = static_cast<int>(frame->call.result_count);
+            frame->destroyed = true;
+            frame->~NativeBridgeCallFrame();
+            if (!lua_checkstack(L, nres + 4)) {
+                lua_settop(L, argc);
+                lua_pushliteral(L, "native Lua bridge result stack overflow");
+                raise_lua_error = true;
+            } else {
+                lua_remove(L, frame_idx);
+                for (int i = 1; i <= nres; ++i) {
+                    lua_rawgeti(L, results_idx, i);
+                }
+                lua_remove(L, results_idx);
+                lua_remove(L, cb_arena_idx);
+                lua_remove(L, table_arena_idx);
+                result_count = nres;
             }
-            lua_remove(L, results_idx);
-            lua_remove(L, cb_arena_idx);
-            lua_remove(L, table_arena_idx);
-            result_count = nres;
         }
     }
 

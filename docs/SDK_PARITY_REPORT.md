@@ -6,8 +6,8 @@
 ## Summary
 
 - **C-ABI Contract Version**: `v2.2` (FROZEN)
-- **Total C-ABI Table Methods**: `517` (`222` mapped to Lua = **42.9%**; `295` native-only ABI/hook/binary-event primitives)
-- **Total Lua SDK Functions**: `818` (`190` mapped directly to C-ABI = **23.2%**; `628` Lua-only ergonomics & kernel services)
+- **Total C-ABI Table Methods**: `528` (`231` mapped to Lua = **43.8%**; `297` native-only ABI/hook/binary-event primitives)
+- **Total Lua SDK Functions**: `846` (`199` mapped directly to C-ABI = **23.5%**; `647` Lua-only ergonomics & kernel services)
 
 ## Per-Domain Parity Matrix
 
@@ -25,11 +25,12 @@
 | [`gameplay`](../sdk/idl/gameplay.yaml) | `ArkGameplayAPI` | 32 | 23 | 87 | 19 |
 | [`geometry`](../sdk/idl/geometry.yaml) | `ArkGeometryAPI` | 16 | 8 | 0 | 0 |
 | [`chart_pipeline`](../sdk/idl/chart_pipeline.yaml) | `ArkChartPipelineAPI` | 24 | 5 | 54 | 3 |
-| [`live_catalog`](../sdk/idl/live_catalog.yaml) | `ArkLiveCatalogAPI` | 19 | 11 | 41 | 11 |
+| [`live_catalog`](../sdk/idl/live_catalog.yaml) | `ArkLiveCatalogAPI` | 19 | 11 | 47 | 11 |
 | [`input_pipeline`](../sdk/idl/input_pipeline.yaml) | `ArkInputPipelineAPI` | 20 | 6 | 14 | 6 |
-| [`ui_tree`](../sdk/idl/ui_tree.yaml) | `ArkUiTreeAPI` | 70 | 42 | 159 | 31 |
+| [`ui_tree`](../sdk/idl/ui_tree.yaml) | `ArkUiTreeAPI` | 70 | 42 | 163 | 31 |
 | [`graphics_media`](../sdk/idl/graphics_media.yaml) | `ArkGraphicsMediaAPI` | 25 | 8 | 21 | 7 |
-| [`platform_bridge`](../sdk/idl/platform_bridge.yaml) | `ArkPlatformBridgeAPI` | 26 | 16 | 43 | 16 |
+| [`platform_bridge`](../sdk/idl/platform_bridge.yaml) | `ArkPlatformBridgeAPI` | 26 | 16 | 45 | 16 |
+| [`webview`](../sdk/idl/webview.yaml) | `ArkWebViewAPI` | 11 | 9 | 12 | 9 |
 | [`i18n_theme`](../sdk/idl/i18n_theme.yaml) | `ArkI18nThemeAPI` | 11 | 6 | 21 | 6 |
 | [`runtime_services`](../sdk/idl/runtime_services.yaml) | `ArkRuntimeServicesAPI` | 60 | 8 | 0 | 0 |
 | [`live_art`](../sdk/idl/live_art.yaml) | `ArkLiveArtAPI` | 11 | 7 | 15 | 3 |
@@ -41,7 +42,7 @@
 | [`diagnostics`](../sdk/idl/diagnostics.yaml) | `ArkDiagnosticsAPI` | 9 | 9 | 9 | 8 |
 | [`updater`](../sdk/idl/updater.yaml) | `ArkUpdaterAPI` | 7 | 7 | 7 | 7 |
 | [`reflect`](../sdk/idl/reflect.yaml) | - | 0 | 0 | 5 | 0 |
-| [`lua_services`](../sdk/idl/lua_services.yaml) | - | 0 | 0 | 98 | 5 |
+| [`lua_services`](../sdk/idl/lua_services.yaml) | - | 0 | 0 | 102 | 5 |
 
 ## Domain Breakdown
 
@@ -112,7 +113,7 @@
 
 - **C-ABI Table**: `ArkLiveCatalogAPI` (11/19 methods mapped to Lua)
   - Native/C-only (8): `get_status`, `check_and_purge_collisions`, `on_custom_favorite_click`, `unregister_favorite_click`, `unregister_cell_update`, `unregister_mod`, `hot_register_songs_batch`, `hot_unregister_songs_batch`
-- **Lua Functions**: 11/41 mapped directly to C-ABI methods
+- **Lua Functions**: 11/47 mapped directly to C-ABI methods
 
 ### Domain: `input_pipeline` — Multi-Touch Gestures, Dynamic Hitboxes & Input Arbitration
 
@@ -124,7 +125,7 @@
 
 - **C-ABI Table**: `ArkUiTreeAPI` (42/70 methods mapped to Lua)
   - Native/C-only (28): `is_csb_hook_installed`, `get_running_scene`, `inspect_node`, `find_by_path`, `find_by_tag`, `find_by_rtti`, `reparent_node`, `create_node`, `unregister_csb_callback`, `unregister_mod`, `set_handle_position`, `create_container_handle`, `is_handle_visible`, `set_handle_skew`, `set_handle_transform_3d`, `get_handle_children`, `raw_node_of`, `owner_scene_of`, `wrap_mod_node`, `wrap_borrowed_node`, `add_child_raw`, `start_tween`, `cancel_tween`, `fx_fade`, `fx_move`, `get_or_create_field_blob`, `erase_field_blob`, `get_handle_text`
-- **Lua Functions**: 31/159 mapped directly to C-ABI methods
+- **Lua Functions**: 31/163 mapped directly to C-ABI methods
 
 ### Domain: `graphics_media` — GLSL Shaders, Framebuffer Passes, Video & SpecialScene Timeline
 
@@ -136,7 +137,13 @@
 
 - **C-ABI Table**: `ArkPlatformBridgeAPI` (16/26 methods mapped to Lua)
   - Native/C-only (10): `get_status`, `show_text_input`, `unregister_mod`, `ed25519_verify_hex`, `get_host_app_info`, `copy_text_to_clipboard`, `share_file`, `open_url`, `collect_platform_diagnostics`, `repackage_and_install_update`
-- **Lua Functions**: 16/43 mapped directly to C-ABI methods
+- **Lua Functions**: 16/45 mapped directly to C-ABI methods
+
+### Domain: `webview` — Sandboxed Offline OS WebView Surfaces for Mod Popups, Config UIs & Custom Scenes
+
+- **C-ABI Table**: `ArkWebViewAPI` (9/11 methods mapped to Lua)
+  - Native/C-only (2): `mount_virtual_file`, `unregister_mod`
+- **Lua Functions**: 9/12 mapped directly to C-ABI methods
 
 ### Domain: `i18n_theme` — .mo Localization, Translation Overrides, Fonts & Themes
 
@@ -203,4 +210,4 @@
 ### Domain: `lua_services` — Lua-Primary Kernel Services (Audio, IPC, Song Select, Scenes, History)
 
 - **C-ABI Table**: *(Lua-primary kernel services — no C-ABI ModBus table yet)*
-- **Lua Functions**: 5/98 mapped directly to C-ABI methods
+- **Lua Functions**: 5/102 mapped directly to C-ABI methods

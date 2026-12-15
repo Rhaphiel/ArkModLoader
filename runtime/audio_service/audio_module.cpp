@@ -29,6 +29,13 @@ public:
             subs_.subscribe<SandboxChangedEvent>(*ctx.events, [this](const SandboxChangedEvent& ev) {
                 fmod_audio_->set_sandbox_mode(ev.mode);
             }, event_priority::kSandboxModule);
+            subs_.subscribe<SceneEnterEvent>(*ctx.events, [this](const SceneEnterEvent& ev) {
+                if (ev.scene.active_game && fmod_audio_) {
+                    // Always release mod BGM takeover when entering GameScene so gameplay music plays cleanly
+                    // (or stays muted cleanly if entering blank calibration sandbox).
+                    fmod_audio_->release_all_bgm_control();
+                }
+            }, event_priority::kSceneEnterModule);
             subs_.subscribe<PostSceneEnterEvent>(*ctx.events, [this](const PostSceneEnterEvent& ev) {
                 if (ev.scene.active_game && fmod_audio_->bgm_override_active() && deps().sandbox_isolation) {
                     deps().sandbox_isolation->latch_chart_not_saved("bgm_source_override");

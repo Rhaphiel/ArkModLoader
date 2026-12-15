@@ -82,6 +82,7 @@ HOST_C_ABI_BACKING: dict[str, tuple[str, ...]] = {
     "ark:ui_tree": ("ui_bridge", "native_menu", "scene_lifecycle"),
     "ark:graphics_media": ("gfx",),
     "ark:platform_bridge": ("platform_bridge", "storage"),
+    "ark:webview": ("webview",),
     "ark:i18n_theme": ("i18n_theme",),
     "ark:runtime_services": ("c_abi_bridge", "storage", "registry", "audio", "catalog", "vfs"),
     "ark:live_art": ("ark.live_art",),
@@ -1037,8 +1038,8 @@ def render_markdown(graph: dict[str, Any]) -> str:
 
 def run_self_test() -> int:
     graph = build_cost_graph()
-    assert len(graph["lua_namespaces"]) == 48, f"Expected 48 Lua namespaces, got {len(graph['lua_namespaces'])}"
-    assert len(graph["c_abi_tables"]) == 27, f"Expected 27 C-ABI tables, got {len(graph['c_abi_tables'])}"
+    assert len(graph["lua_namespaces"]) == 49, f"Expected 49 Lua namespaces, got {len(graph['lua_namespaces'])}"
+    assert len(graph["c_abi_tables"]) == 28, f"Expected 28 C-ABI tables, got {len(graph['c_abi_tables'])}"
     total_fns = sum(n["function_count"] for n in graph["lua_namespaces"])
     assert total_fns >= 650, f"Unexpectedly low Lua function count: {total_fns}"
     # Gameplay must rank as the highest-cost component due to GameplaySeams offsets + churn
@@ -1046,7 +1047,7 @@ def run_self_test() -> int:
     assert top_comp == "gameplay", f"Expected gameplay to lead direct binding cost, got {top_comp}"
     # Pure host services must carry zero direct binding cost
     by_id = {c["id"]: c for c in graph["components"]}
-    for pure_id in ("ipc", "registry", "data", "safety"):
+    for pure_id in ("ipc", "registry", "data", "safety", "webview"):
         assert by_id[pure_id]["direct_metrics"]["score"] == 0, f"{pure_id} should have 0 direct binding cost"
     assert graph["churn_summary"]["struct_offset"] >= 40, "Expected >=40 empirical cross-version struct_offset shifts"
     assert len(graph["redundant_raw_offsets"]) >= 15, "Expected >=15 raw-offset/vgetter pairs"

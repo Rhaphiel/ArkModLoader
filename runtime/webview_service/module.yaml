@@ -1,0 +1,27 @@
+# ArkModLoader Runtime Module Manifest (webview)
+schema_version: 1
+id: webview
+kind: kernel
+layer: kernel
+domain_tier: mechanism
+factory: create_webview_module
+required_in_safe_mode: true
+boot_phase: 0
+includes:
+  - runtime/webview_service/include
+sources:
+  - runtime/webview_service/webview_service.cpp
+  - runtime/webview_service/webview_module.cpp
+order_depends:
+  - director_tick
+  - platform_bridge
+provides_ports:
+  - IWebViewPort
+provided_capabilities:
+  - webview_service
+  - webview_platform_backend
+core_facets:
+  - mod_bus
+  - vfs
+lua_registrars:
+  - webview

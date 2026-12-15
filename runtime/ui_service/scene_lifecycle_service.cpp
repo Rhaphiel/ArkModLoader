@@ -45,7 +45,14 @@ struct SceneLifecycleState {
         ArkNodeHandle handle;
         bool initialized;
     };
+    struct CustomSceneRecord {
+        ArkNodeHandle root = kInvalidNodeHandle;
+        std::string scene_id;
+    };
     std::unordered_map<void*, SceneRoot> active_roots;
+    std::unordered_map<void*, CustomSceneRecord> custom_scenes;
+    void* (*director_get_instance)() = nullptr;
+    bindings::BindingsHolder bindings{};
 
     struct PreInitSub { uint64_t id; ScenePreInitListener cb; };
     struct InitSub  { uint64_t id; SceneInitListener cb; };
@@ -84,11 +91,70 @@ ArkNodeHandle get_or_register_root(SceneLifecycleState& st, void* self, std::str
     return root;
 }
 
+void reconcile_replaced_custom_scenes(SceneLifecycleState& st) {
+    struct DeadCustom {
+        void* scene_ptr = nullptr;
+        ArkNodeHandle root = kInvalidNodeHandle;
+        std::string scene_id;
+    };
+    std::vector<DeadCustom> dead;
+    std::vector<SceneExitListener> exit_cbs;
+    {
+        std::lock_guard lock(st.mutex);
+        if (st.custom_scenes.empty() || !st.director_get_instance) return;
+        void* director = st.director_get_instance();
+        if (!director) return;
+
+        const bindings::DirectorView dir(director, st.bindings.get());
+        void* running = dir.running_scene();
+        void* next = dir.next_scene();
+        void** stack_begin = dir.scenes_stack_begin();
+        void** stack_end = dir.scenes_stack_end();
+
+        auto is_live_in_director = [&](void* ptr) -> bool {
+            if (!ptr) return false;
+            if (ptr == running || ptr == next) return true;
+            if (stack_begin && stack_end && stack_end > stack_begin) {
+                for (void** it = stack_begin; it < stack_end; ++it) {
+                    if (*it == ptr) return true;
+                }
+            }
+            return false;
+        };
+
+        for (auto it = st.custom_scenes.begin(); it != st.custom_scenes.end();) {
+            if (!is_live_in_director(it->first)) {
+                dead.push_back({it->first, it->second.root, std::move(it->second.scene_id)});
+                st.active_roots.erase(it->first);
+                it = st.custom_scenes.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (dead.empty()) return;
+        exit_cbs.reserve(st.exit_subs.size());
+        for (const auto& s : st.exit_subs) {
+            if (s.cb) exit_cbs.push_back(s.cb);
+        }
+    }
+
+    auto* tw = st.tweens.load(std::memory_order_acquire);
+    auto* br = st.bridge.load(std::memory_order_acquire);
+    for (const auto& d : dead) {
+        for (const auto& cb : exit_cbs) {
+            cb(d.scene_id, d.root);
+        }
+        if (tw) tw->cancel_for_scene(d.scene_ptr);
+        if (br) br->cleanup_scene(d.scene_ptr, false);
+    }
+}
+
 bool hooked_scene_init(void* self) {
     if (!self) return false;
     auto route = active_route.acquire();
     if (!route) return false;
     auto& st = *route;
+    reconcile_replaced_custom_scenes(st);
 
     void** vptr = core::ShadowVTableManager::canonical_vtable(self);
     InitFn orig = nullptr;
@@ -137,6 +203,7 @@ void hooked_scene_on_enter(void* self) {
     auto route = active_route.acquire();
     if (!route) return;
     auto& st = *route;
+    reconcile_replaced_custom_scenes(st);
 
     void** vptr = core::ShadowVTableManager::canonical_vtable(self);
     LifecycleFn orig = nullptr;
@@ -437,6 +504,8 @@ void SceneLifecycleService::uninstall() {
     std::lock_guard lock(st.mutex);
     st.vptr_map.clear();
     st.active_roots.clear();
+    st.custom_scenes.clear();
+    st.director_get_instance = nullptr;
     st.pre_init_subs.clear();
     st.init_subs.clear();
     st.enter_subs.clear();
@@ -553,6 +622,11 @@ bool SceneLifecycleService::bind_scene_factory(const core::IBinaryImage& image) 
     native_director_get_instance_ = reinterpret_cast<decltype(native_director_get_instance_)>(*dir_inst);
     native_director_push_scene_ = reinterpret_cast<decltype(native_director_push_scene_)>(*dir_push);
     native_director_replace_scene_ = reinterpret_cast<decltype(native_director_replace_scene_)>(*dir_replace);
+    {
+        std::lock_guard lock(state_->mutex);
+        state_->director_get_instance = native_director_get_instance_;
+        state_->bindings.set_from_image(image);
+    }
     if (logger_) {
         logger_->log(ARK_LOG_INFO, "SceneLifecycle",
                      "Bound native cocos2d::Scene factory & Director push/pop/replace adapter");
@@ -602,6 +676,8 @@ ArkNodeHandle SceneLifecycleService::create_and_present_custom_scene(std::string
         {
             std::lock_guard lock(state_->mutex);
             state_->active_roots.insert_or_assign(scene_ptr, SceneLifecycleState::SceneRoot{root, true});
+            state_->custom_scenes.insert_or_assign(
+                scene_ptr, SceneLifecycleState::CustomSceneRecord{root, std::string(scene_id)});
         }
 
         if (push_mode) {
@@ -635,6 +711,7 @@ bool SceneLifecycleService::dismiss_custom_scene(ArkNodeHandle root, bool was_pu
     {
         std::lock_guard lock(state_->mutex);
         state_->active_roots.erase(scene_ptr);
+        state_->custom_scenes.erase(scene_ptr);
         for (const auto& s : state_->exit_subs) exit_cbs.push_back(s.cb);
     }
     for (const auto& cb : exit_cbs) {

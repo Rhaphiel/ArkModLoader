@@ -7,16 +7,16 @@
 
 | Metric | Value | Source of Truth |
 | :--- | :---: | :--- |
-| Runtime single-source targets | **36** (6 infra, 27 kernel, 0 in-process ext, 3 composition) | `runtime/**/module.yaml` |
-| Runtime kernel modules | **27** (0 in-process extensions) | `runtime/**/module.yaml` |
-| Declared narrow service ports | **30** | `runtime/**/module.yaml` |
+| Runtime single-source targets | **37** (6 infra, 28 kernel, 0 in-process ext, 3 composition) | `runtime/**/module.yaml` |
+| Runtime kernel modules | **28** (0 in-process extensions) | `runtime/**/module.yaml` |
+| Declared narrow service ports | **31** | `runtime/**/module.yaml` |
 | Standalone C-ABI first-party extensions | **8** | `extensions/*/mod.json` |
-| SDK IDL domains | **29** | `sdk/idl/manifest.yaml` |
+| SDK IDL domains | **30** | `sdk/idl/manifest.yaml` |
 | Converged C-ABI version | **v2.2** (`ArkHostAPI`: **18** bootstrap methods) | `sdk/idl/manifest.yaml` / `sdk/c_api/abi_v2.0.lock.json` |
-| Public C-ABI headers / structs / enums | **27** / **135** / **20** | `sdk/c_api/*.h` |
+| Public C-ABI headers / structs / enums | **28** / **139** / **21** | `sdk/c_api/*.h` |
 | Unified IDL event catalog entries | **23** | `sdk/idl/*.yaml` |
-| Declarative Lua SDK namespaces / functions | **48** / **818** | `sdk/idl/*.yaml` |
-| Validated mod & extension manifests (`mod.json`) | **16** | `examples/`, `extensions/`, `mods_builtin/` |
+| Declarative Lua SDK namespaces / functions | **49** / **846** | `sdk/idl/*.yaml` |
+| Validated mod & extension manifests (`mod.json`) | **18** | `examples/`, `extensions/`, `mods_builtin/` |
 | Formal JSON Schemas (Draft 2020-12) | **5** | `schemas/*.schema.json` |
 | Non-proprietary binding fact snapshots | **5** | `bindings/profiles/*.facts.json` |
 
@@ -41,14 +41,14 @@
 
 ## Verification & Test Coverage
 
-- **Per-test CTest registrations**: **250** across **22** suites
-- **Python tooling tests (`tools/test_tools_suite.py`)**: **33**
+- **Per-test CTest registrations**: **262** across **23** suites
+- **Python tooling tests (`tools/test_tools_suite.py`)**: **35**
 - **libFuzzer untrusted-input targets**: **7** (`fuzz_aff, fuzz_amod_zip, fuzz_binding_profile, fuzz_ipc_jsonrpc, fuzz_json, fuzz_manifest, fuzz_wasm_module`)
 
 | CTest Suite | Registered Tests |
 | :--- | :---: |
 | `UxLayoutSettings` | 5 |
-| `api_extensions` | 11 |
+| `api_extensions` | 16 |
 | `audio_catalog` | 21 |
 | `backup_restore` | 8 |
 | `binding_profiles` | 16 |
@@ -66,6 +66,7 @@
 | `sdk_contracts` | 10 |
 | `ui_ipc` | 13 |
 | `wasm_host` | 4 |
+| `webview` | 7 |
 | `wp210` | 5 |
 | `wp220` | 4 |
 | `wp230` | 9 |

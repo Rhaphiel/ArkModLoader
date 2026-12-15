@@ -600,9 +600,9 @@ std::optional<std::string> validate_and_normalize_live_song_json(
     if (auto* side_v = find_field(song, "side")) {
         if (!side_v->is_num() || !std::isfinite(side_v->as_num()) ||
             std::trunc(side_v->as_num()) != side_v->as_num() ||
-            side_v->as_num() < 0.0 || side_v->as_num() > 3.0) {
+            side_v->as_num() < 0.0 || side_v->as_num() > 7.0) {
             push_issue(out_issues, "invalid_field", "song", expected_song_id, "/side",
-                       "side must be an integer in 0..3", op_index);
+                       "side must be an integer in 0..7", op_index);
         }
     }
 

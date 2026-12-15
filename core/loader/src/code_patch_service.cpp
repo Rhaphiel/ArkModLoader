@@ -153,17 +153,23 @@ void CodePatchService::release_for_mod(std::string_view mod_id) {
     std::lock_guard lock(mutex_);
     const std::string owner_str(mod_id);
     for (auto it = active_patches_.begin(); it != active_patches_.end();) {
-        it->second.owners.erase(owner_str);
-        if (it->second.owners.empty()) {
+        const bool had_owner = it->second.owners.erase(owner_str) > 0;
+        if (had_owner && it->second.owners.empty()) {
+            bool restored = true;
             if (!it->second.simulated) {
                 std::vector<CodeWordChange> restore;
                 restore.reserve(it->second.changes.size());
                 for (const auto& c : it->second.changes) {
                     restore.push_back(CodeWordChange{c.address, c.replacement, c.expected});
                 }
-                (void)hook_registry_->replace_code_words(restore, it->second.safe_mode_required);
+                restored = hook_registry_->replace_code_words(restore, it->second.safe_mode_required);
             }
-            it = active_patches_.erase(it);
+            if (restored) {
+                it = active_patches_.erase(it);
+            } else {
+                // Keep patch record active so active_patch_count() remains accurate and restore_all() can retry.
+                ++it;
+            }
         } else {
             ++it;
         }
@@ -172,19 +178,26 @@ void CodePatchService::release_for_mod(std::string_view mod_id) {
 
 void CodePatchService::restore_all() {
     std::lock_guard lock(mutex_);
-    if (hook_registry_) {
-        for (auto& [_, patch] : active_patches_) {
-            if (!patch.simulated) {
-                std::vector<CodeWordChange> restore;
-                restore.reserve(patch.changes.size());
-                for (const auto& c : patch.changes) {
-                    restore.push_back(CodeWordChange{c.address, c.replacement, c.expected});
-                }
-                (void)hook_registry_->replace_code_words(restore, patch.safe_mode_required);
+    if (!hook_registry_) {
+        active_patches_.clear();
+        return;
+    }
+    for (auto it = active_patches_.begin(); it != active_patches_.end();) {
+        bool restored = true;
+        if (!it->second.simulated) {
+            std::vector<CodeWordChange> restore;
+            restore.reserve(it->second.changes.size());
+            for (const auto& c : it->second.changes) {
+                restore.push_back(CodeWordChange{c.address, c.replacement, c.expected});
             }
+            restored = hook_registry_->replace_code_words(restore, it->second.safe_mode_required);
+        }
+        if (restored) {
+            it = active_patches_.erase(it);
+        } else {
+            ++it;
         }
     }
-    active_patches_.clear();
 }
 
 size_t CodePatchService::active_patch_count() const {

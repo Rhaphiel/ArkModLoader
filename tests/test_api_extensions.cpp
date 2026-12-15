@@ -17,6 +17,9 @@
 #include <thread>
 #include <vector>
 
+#include "ark/core/core_facets.hpp"
+#include "ark/core/fs_utf8.hpp"
+#include "ark/core/mod_bus.hpp"
 #include "ark/core/rtti_resolver.hpp"
 #include "ark/core/vfs.hpp"
 #include "audio_service/fmod_audio_service.hpp"
@@ -25,8 +28,11 @@
 #include "game/views.hpp"
 #include "gameplay_service/gameplay_context.hpp"
 #include "gameplay_service/gameplay_timing_service.hpp"
+#include "hook_service/hook_arbitration_service.hpp"
 #include "i18n_theme_service/i18n_theme_service.hpp"
 #include "input_pipeline/advanced_input_service.hpp"
+#include "ipc_service/ipc_jsonrpc.hpp"
+#include "mod_discovery/mod_scanner.hpp"
 #include "platform_bridge/platform_bridge_service.hpp"
 #include "sandbox_service/online_sync_isolator.hpp"
 #include "storage_service/mod_storage_service.hpp"
@@ -34,6 +40,7 @@
 #include "ui_service/scene_lifecycle_port.hpp"
 #include "ui_service/touch_router_service.hpp"
 #include "ui_service/tween_engine.hpp"
+#include "webview_service/webview_service.hpp"
 
 namespace ark::tests {
 namespace {
@@ -1233,7 +1240,983 @@ void test_e3_store_watch_asset_describe_invalidation_and_theme_6k_restore() {
     fs::remove_all(tmp, rm_ec);
 }
 
+void test_live_catalog_official_pack_hiding_and_mod_unload_restore() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+
+    VirtualFileSystem vfs;
+    CatalogService catalog;
+    catalog.set_asset_reader([](std::string_view p) -> std::optional<std::string> {
+        if (p == "songs/packlist") {
+            return R"({"packs":[
+                {"id":"base","section":"arcaea","name_localized":{"en":"Arcaea"}},
+                {"id":"single","section":"arcaea","name_localized":{"en":"Memory Archive"}},
+                {"id":"core","section":"mainstory","name_localized":{"en":"Eternal Core"}}
+            ]})";
+        }
+        if (p == "songs/songlist") {
+            return R"({"songs":[{"id":"sayonarahatsukoi","set":"base","title_localized":{"en":"Sayonara Hatsukoi"},"artist":"REDSHiFT","bpm":"178","bpm_base":178,"difficulties":[{"ratingClass":2,"rating":7}]}]})";
+        }
+        return std::nullopt;
+    });
+    catalog.set_original_asset_reader([](std::string_view p) -> std::optional<std::string> {
+        if (p == "songs/packlist") {
+            return R"({"packs":[
+                {"id":"base","section":"arcaea","name_localized":{"en":"Arcaea"}},
+                {"id":"single","section":"arcaea","name_localized":{"en":"Memory Archive"}},
+                {"id":"core","section":"mainstory","name_localized":{"en":"Eternal Core"}}
+            ]})";
+        }
+        if (p == "songs/songlist") {
+            return R"({"songs":[{"id":"sayonarahatsukoi","set":"base","title_localized":{"en":"Sayonara Hatsukoi"},"artist":"REDSHiFT","bpm":"178","bpm_base":178,"difficulties":[{"ratingClass":2,"rating":7}]}]})";
+        }
+        return std::nullopt;
+    });
+    ARK_CHECK(catalog.reload());
+
+    OnlineSyncIsolator isolator;
+    MainThreadDispatcher dispatcher;
+    dispatcher.bind_current_thread_as_main();
+    LiveCatalogService live(&vfs, &catalog, nullptr, &isolator, nullptr, &dispatcher);
+
+    int song_select_invalidations = 0;
+    live.set_catalog_invalidator([&](const CatalogInvalidation& inv) {
+        if (inv.song_select) ++song_select_invalidations;
+    });
+
+    TestLuaBindings sb;
+    sb.vfs = &vfs;
+    sb.catalog = &catalog;
+    sb.live_catalog = &live;
+    sb.isolator = &isolator;
+    TestLuaHost lua(std::move(sb));
+
+    std::string err;
+    ARK_CHECK(lua.execute_script("mod.studio", 10, R"LUA(
+        local c = ark.catalog
+        assert(#c.list_hidden_packs() == 0)
+        assert(c.is_pack_hidden("single") == false)
+        local ok_empty, err_empty = c.set_pack_hidden("", true)
+        assert(ok_empty == false and type(err_empty) == "string")
+
+        assert(c.set_pack_hidden("single", true))
+        assert(c.set_pack_hidden("core", true))
+        assert(c.is_pack_hidden("single") == true)
+        assert(c.is_pack_hidden("core") == true)
+        assert(c.is_pack_hidden("base") == false)
+
+        local hidden = c.list_hidden_packs()
+        assert(#hidden == 2 and hidden[1] == "core" and hidden[2] == "single")
+        local st = c.live_status()
+        assert(#st.hidden_packs == 2 and st.hidden_packs[1] == "core")
+
+        -- Official pack remains readable in ark.catalog.list_packs() so UI can unhide it
+        assert(c.get_pack("single") ~= nil)
+    )LUA", &err));
+    ARK_CHECK(err.empty());
+    ARK_CHECK(song_select_invalidations >= 2);
+
+    // Multi-mod reference counting: mod.other also hides "single"
+    ARK_CHECK(lua.execute_script("mod.other", 10, R"LUA(
+        assert(ark.catalog.set_pack_hidden("single", true))
+    )LUA", &err));
+    ARK_CHECK(err.empty());
+
+    // mod.studio unhides "single" -> still hidden because mod.other still hides it
+    ARK_CHECK(lua.execute_script("mod.studio", 10, R"LUA(
+        assert(ark.catalog.set_pack_hidden("single", false))
+        assert(ark.catalog.is_pack_hidden("single") == true)
+        assert(ark.catalog.is_pack_hidden("core") == true)
+    )LUA", &err));
+    ARK_CHECK(err.empty());
+
+    // Unloading mod.other restores "single"; unloading mod.studio restores "core"
+    live.unregister_mod("mod.other");
+    ARK_CHECK(!live.is_pack_hidden("single"));
+    ARK_CHECK(live.is_pack_hidden("core"));
+
+    live.unregister_mod("mod.studio");
+    ARK_CHECK(!live.is_pack_hidden("core"));
+    ARK_CHECK(live.list_hidden_pack_ids().empty());
+}
+
+void test_platform_copy_import_file_store_patch_and_data_dir_helpers() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+
+    const fs::path tmp = make_temp_dir("platform_gap_b");
+    const fs::path store_root = tmp / "store";
+    const fs::path stage_root = tmp / "stage";
+    const fs::path storage_root = tmp / "mod_storage";
+    const fs::path outside_file = tmp / "outside_secret.txt";
+    fs::create_directories(store_root);
+    fs::create_directories(stage_root / "src_bundle");
+    fs::create_directories(storage_root);
+
+    write_text_file(outside_file, "secret");
+    // Minimal valid 1x1 PNG bytes for validate_import_media
+    static constexpr uint8_t kPng1x1Bytes[] = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+        0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54,
+        0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+        0x0D, 0x0A, 0x2D, 0xB4,
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
+    };
+    const std::string png_1x1(reinterpret_cast<const char*>(kPng1x1Bytes), sizeof(kPng1x1Bytes));
+    write_text_file(stage_root / "src_bundle" / "2.aff", "AudioOffset:0\n-\ntiming(0,160.00,4.00);\n");
+    write_text_file(stage_root / "src_bundle" / "base.jpg", png_1x1);
+    write_text_file(stage_root / "src_bundle" / "new_cover.png", png_1x1 + "extra");
+    write_text_file(stage_root / "src_bundle" / "extra_3.aff", "AudioOffset:0\n-\ntiming(0,180.00,4.00);\n");
+    write_text_file(stage_root / "src_bundle" / "bad_elf.bin", std::string("\x7f""ELF\x02\x01\x01\x00", 8));
+    write_text_file(stage_root / "src_bundle" / "bad.so", "not_allowed");
+
+    MainThreadDispatcher dispatcher;
+    dispatcher.bind_current_thread_as_main();
+    PlatformBridgeService bridge(store_root.generic_string(), stage_root.generic_string(), nullptr, &dispatcher);
+    ModStorageService storage(storage_root.generic_string());
+
+    TestLuaBindings sb;
+    sb.platform_bridge = &bridge;
+    sb.storage = &storage;
+    TestLuaHost lua(std::move(sb));
+    lua.set_mod_capabilities("mod.studio", ARK_CAP_FILE_IMPORT | ARK_CAP_PLATFORM_UI);
+
+    std::string err;
+    const std::string script =
+        "local stage = [[" + (stage_root / "src_bundle").generic_string() + "]]\n"
+        "local outside = [[" + outside_file.generic_string() + "]]\n"
+        "local store_root = [[" + store_root.generic_string() + "]]\n"
+        "local data_dir = assert(ark.storage.data_dir())\n"
+        "local work_dir = data_dir .. '/work_song'\n"
+        "\n"
+        "-- 1. copy_import_file: valid staging -> data_dir copy\n"
+        "local ok1, e1 = ark.platform.copy_import_file(stage .. '/2.aff', work_dir .. '/2.aff')\n"
+        "assert(ok1 == true, tostring(e1))\n"
+        "assert(ark.platform.copy_import_file(stage .. '/base.jpg', work_dir .. '/base.jpg'))\n"
+        "\n"
+        "-- Reject ELF binary magic, executable extension, escaping root, and direct store writes\n"
+        "local ok_elf = ark.platform.copy_import_file(stage .. '/bad_elf.bin', work_dir .. '/bad_elf.bin')\n"
+        "assert(ok_elf == false)\n"
+        "local ok_so = ark.platform.copy_import_file(stage .. '/bad.so', work_dir .. '/bad.so')\n"
+        "assert(ok_so == false)\n"
+        "local ok_esc = ark.platform.copy_import_file(outside, work_dir .. '/leak.txt')\n"
+        "assert(ok_esc == false)\n"
+        "local ok_store_wr = ark.platform.copy_import_file(stage .. '/2.aff', store_root .. '/mod.studio/direct.aff')\n"
+        "assert(ok_store_wr == false)\n"
+        "\n"
+        "-- 2. import_entries / read_import_text / validate_import_media work inside storage.data_dir()\n"
+        "local entries, e_ent = ark.platform.import_entries(work_dir)\n"
+        "assert(entries and entries['2.aff'] == 'file' and entries['base.jpg'] == 'file', tostring(e_ent))\n"
+        "local aff_txt, e_txt = ark.platform.read_import_text(work_dir, '2.aff')\n"
+        "assert(aff_txt and aff_txt:find('160.00', 1, true), tostring(e_txt))\n"
+        "local img_info, e_img = ark.platform.validate_import_media(work_dir, 'base.jpg', 'image')\n"
+        "assert(img_info and img_info.format == 'png' and img_info.width == 1 and img_info.height == 1, tostring(e_img))\n"
+        "\n"
+        "-- 3. store_commit + store_patch_file (replace, add, remove, verify, guard rails)\n"
+        "local rec0, e_c = ark.platform.store_commit('mod.studio', 'song_alpha', work_dir)\n"
+        "assert(rec0 and rec0.file_count == 2, tostring(e_c))\n"
+        "assert(ark.platform.verify_assets('song_alpha'))\n"
+        "\n"
+        "-- Replace base.jpg\n"
+        "local rec1, e_p1 = ark.platform.store_patch_file('mod.studio', 'song_alpha', 'base.jpg', stage .. '/new_cover.png')\n"
+        "assert(rec1 and rec1.file_count == 2 and rec1.revision ~= rec0.revision, tostring(e_p1))\n"
+        "assert(ark.platform.verify_assets('song_alpha'))\n"
+        "\n"
+        "-- Add 3.aff\n"
+        "local rec2, e_p2 = ark.platform.store_patch_file('mod.studio', 'song_alpha', '3.aff', stage .. '/extra_3.aff')\n"
+        "assert(rec2 and rec2.file_count == 3 and rec2.revision ~= rec1.revision, tostring(e_p2))\n"
+        "assert(ark.platform.verify_assets('song_alpha'))\n"
+        "\n"
+        "-- Remove 3.aff (src_path omitted/nil)\n"
+        "local rec3, e_p3 = ark.platform.store_patch_file('mod.studio', 'song_alpha', '3.aff')\n"
+        "assert(rec3 and rec3.file_count == 2 and rec3.revision == rec1.revision, tostring(e_p3))\n"
+        "assert(ark.platform.verify_assets('song_alpha'))\n"
+        "\n"
+        "-- Reject cross-namespace patch and ELF payload\n"
+        "local bad_ns = ark.platform.store_patch_file('mod.other', 'song_alpha', '2.aff', stage .. '/2.aff')\n"
+        "assert(bad_ns == nil)\n"
+        "local bad_elf = ark.platform.store_patch_file('mod.studio', 'song_alpha', '2.aff', stage .. '/bad_elf.bin')\n"
+        "assert(bad_elf == nil)\n"
+        "\n"
+        "-- Reject deleting the last remaining file\n"
+        "assert(ark.platform.store_patch_file('mod.studio', 'song_alpha', 'base.jpg') ~= nil)\n"
+        "local last_del = ark.platform.store_patch_file('mod.studio', 'song_alpha', '2.aff')\n"
+        "assert(last_del == nil)\n";
+
+    ARK_CHECK(lua.execute_script("mod.studio", 10, script, &err));
+    if (!err.empty()) std::cerr << err << '\n';
+    ARK_CHECK(err.empty());
+
+    std::error_code rm_ec;
+    fs::remove_all(tmp, rm_ec);
+}
+
+void test_chart_studio_mod_end_to_end() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+
+    const fs::path repo_root = fs::path(__FILE__).parent_path().parent_path();
+    const fs::path mod_dir = repo_root / "examples" / "ark.chart_studio";
+    ARK_CHECK(fs::is_regular_file(mod_dir / "mod.json"));
+    ARK_CHECK(fs::is_regular_file(mod_dir / "main.lua"));
+
+    const fs::path tmp = make_temp_dir("chart_studio_e2e");
+    const fs::path store_root = tmp / "store";
+    const fs::path stage_root = tmp / "stage";
+    const fs::path storage_root = tmp / "mod_storage";
+    const fs::path bundle_root = stage_root / "pick_nested_bundle";
+    fs::create_directories(store_root);
+    fs::create_directories(storage_root);
+
+    // Minimal valid 1x1 PNG + valid OGG Vorbis header
+    static constexpr uint8_t kPng1x1[] = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+        0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54,
+        0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+        0x0D, 0x0A, 0x2D, 0xB4,
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
+    };
+    const std::string png_data(reinterpret_cast<const char*>(kPng1x1), sizeof(kPng1x1));
+    const std::string aff_sample =
+        "AudioOffset:12\n-\n"
+        "timing(0,185.00,4.00);\n"
+        "(1000,1);\n(1500,2);\nhold(2000,3000,3);\n"
+        "arc(3500,4500,0.00,1.00,s,1.00,1.00,0,none,false);\n"
+        "arc(5000,6000,0.50,0.50,s,1.00,1.00,0,none,true)[arctap(5200),arctap(5600)];\n"
+        "camera(6500,0,0,0,0,0,0,l,500);\n";
+
+    // Build a multi-level nested bundle with:
+    //  - __MACOSX junk (must be ignored)
+    //  - packlist with BOM, comment, trailing comma, invalid section "free", and official collision "base"
+    //  - shared songlist with broken trailing comma & missing BPM (inferred from .aff!)
+    //  - track_alpha (complete playable song in pack_nebula)
+    //  - track_broken (missing .aff & .ogg -> must go to incomplete_queue!)
+    const fs::path inner = bundle_root / "OuterWrapper" / "NebulaPack_v1";
+    write_text_file(inner / "__MACOSX" / "packlist", "junk");
+    write_text_file(inner / "packlist",
+        "\xEF\xBB\xBF// Fanmade packlist with invalid sections\n"
+        "{\"packs\":[\n"
+        "  {\"id\":\"pack_nebula\",\"section\":\"free\",\"name_localized\":{\"en\":\"Nebula Works\"},},\n"
+        "  {\"id\":\"base\",\"section\":\"story\",\"name_localized\":{\"en\":\"Colliding Base\"}},\n"
+        "]}\n");
+    write_text_file(inner / "select_pack_nebula.png", png_data);
+    write_text_file(inner / "songs" / "songlist",
+        "{\"songs\":[\n"
+        "  {\"id\":\"track_alpha\",\"set\":\"pack_nebula\",\"title_localized\":{\"en\":\"Starlight Prism\"},\"artist\":\"Astra\",},\n"
+        "  {\"id\":\"track_broken\",\"set\":\"pack_nebula\",\"title_localized\":{\"en\":\"Missing Chart\"}},\n"
+        "]}\n");
+    write_text_file(inner / "songs" / "track_alpha" / "2.aff", aff_sample);
+    write_text_file(inner / "songs" / "track_alpha" / "base.ogg", "OggS_mock_audio_payload");
+    write_text_file(inner / "songs" / "track_alpha" / "base.jpg", png_data);
+    write_text_file(stage_root / "replacement_jacket.png", png_data + "v2");
+    write_text_file(stage_root / "missing_chart.aff", aff_sample);
+    write_text_file(stage_root / "missing_audio.ogg", "OggS_mock_audio_payload_2");
+
+    VirtualFileSystem vfs;
+    CatalogService catalog;
+    catalog.set_asset_reader([&vfs](std::string_view p) -> std::optional<std::string> {
+        if (auto res = vfs.resolve(p); res && !res->host_path.empty()) {
+            std::ifstream ifs(res->host_path, std::ios::binary);
+            if (ifs.good()) {
+                return std::string(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+            }
+        }
+        if (p == "songs/packlist") {
+            return R"({"packs":[
+                {"id":"base","section":"arcaea","name_localized":{"en":"Arcaea"}},
+                {"id":"single","section":"arcaea","name_localized":{"en":"Memory Archive"}}
+            ]})";
+        }
+        if (p == "songs/songlist") {
+            return R"({"songs":[{"id":"sayonarahatsukoi","set":"base","title_localized":{"en":"Sayonara Hatsukoi"},"artist":"REDSHiFT","bpm":"178","bpm_base":178,"difficulties":[{"ratingClass":2,"rating":7}]}]})";
+        }
+        return std::nullopt;
+    });
+    catalog.set_original_asset_reader([](std::string_view p) -> std::optional<std::string> {
+        if (p == "songs/packlist") {
+            return R"({"packs":[
+                {"id":"base","section":"arcaea","name_localized":{"en":"Arcaea"}},
+                {"id":"single","section":"arcaea","name_localized":{"en":"Memory Archive"}}
+            ]})";
+        }
+        if (p == "songs/songlist") {
+            return R"({"songs":[{"id":"sayonarahatsukoi","set":"base","title_localized":{"en":"Sayonara Hatsukoi"},"artist":"REDSHiFT","bpm":"178","bpm_base":178,"difficulties":[{"ratingClass":2,"rating":7}]}]})";
+        }
+        return std::nullopt;
+    });
+    ARK_CHECK(catalog.reload());
+
+    OnlineSyncIsolator isolator;
+    MainThreadDispatcher dispatcher;
+    dispatcher.bind_current_thread_as_main();
+    LiveCatalogService live(&vfs, &catalog, nullptr, &isolator, nullptr, &dispatcher);
+    PlatformBridgeService bridge(store_root.generic_string(), stage_root.generic_string(), nullptr, &dispatcher);
+    ModStorageService storage(storage_root.generic_string());
+    auto ops = std::make_unique<MockNodeOps>();
+    MockNodeOps* ops_raw = ops.get();
+    ops_raw->visible_size = {1280.0f, 720.0f};
+    MockNode* main_menu_root = ops_raw->alloc_node("MainMenuScene");
+    main_menu_root->ignore_anchor = true;
+    main_menu_root->size = {1280.0f, 720.0f};
+    MockNode* story_btn = ops_raw->alloc_node("storyButton");
+    ops_raw->add_child(main_menu_root, story_btn, 1);
+    MockNode* ss_root = ops_raw->alloc_node("SongSelectScene");
+    ss_root->ignore_anchor = true;
+    ss_root->size = {1280.0f, 720.0f};
+    CocosBridge ui(std::move(ops));
+    const ArkNodeHandle mm_handle = ui.register_scene_root(main_menu_root, "MainMenuScene");
+    const ArkNodeHandle ss_handle = ui.register_scene_root(ss_root, "SongSelectScene");
+    DummyBinaryImage dummy_img;
+    RttiResolver dummy_rtti(dummy_img);
+    WritableVTableHookBackend dummy_hk;
+    NativeHookRegistry dummy_hooks(&dummy_img, &dummy_hk);
+    TouchRouterService touch(dummy_rtti, dummy_hooks, &ui);
+    SettingsRegistry settings;
+
+    TestLuaBindings sb;
+    sb.vfs = &vfs;
+    sb.catalog = &catalog;
+    sb.live_catalog = &live;
+    sb.isolator = &isolator;
+    sb.platform_bridge = &bridge;
+    sb.storage = &storage;
+    sb.ui = &ui;
+    sb.touch = &touch;
+    sb.settings = &settings;
+    TestLuaHost lua(std::move(sb));
+    lua.set_mod_script_root("ark.chart_studio", mod_dir.generic_string());
+    lua.set_mod_experimental_apis("ark.chart_studio", true);
+    lua.set_mod_memory_limit("ark.chart_studio", 32);
+    lua.set_mod_capabilities("ark.chart_studio",
+        ARK_CAP_CUSTOM_CHART | ARK_CAP_PLATFORM_UI | ARK_CAP_FILE_IMPORT |
+        ARK_CAP_VFS_OVERLAY | ARK_CAP_HUD_OVERLAY | ARK_CAP_SONG_SELECT | ARK_CAP_AUDIO_CONTROL);
+
+    std::string err;
+    // 1. Load main.lua directly from disk (compiles & wires ALL 16 modules!)
+    ARK_CHECK(lua.execute_file("ark.chart_studio", 0, (mod_dir / "main.lua").generic_string(), &err));
+    if (!err.empty()) std::cerr << "main.lua load err: " << err << '\n';
+    ARK_CHECK(err.empty());
+
+    // 2. Exercise repair, scanner, pipeline, store, query, hiding, asset patch, layout, UI & MainMenu
+    const std::string test_script =
+        "local bundle = [[" + bundle_root.generic_string() + "]]\n"
+        "local stage = [[" + stage_root.generic_string() + "]]\n"
+        "local mm_root = " + std::to_string(mm_handle) + "\n"
+        "local ss_root = " + std::to_string(ss_handle) + "\n"
+        "local utils = require('core.utils')\n"
+        "local state = require('core.state')\n"
+        "local store = require('catalog.store')\n"
+        "local query = require('catalog.query')\n"
+        "local repair = require('importer.songlist_repair')\n"
+        "local scanner = require('importer.scanner')\n"
+        "local pipeline = require('importer.pipeline')\n"
+        "local extensions = require('bridge.extensions')\n"
+        "local conflicts = require('bridge.conflicts')\n"
+        "local mod_dock = require('bridge.mod_dock')\n"
+        "local main_menu = require('bridge.main_menu')\n"
+        "local shell = require('ui.shell')\n"
+        "\n"
+        "-- Responsive layout tiers (desktop / tablet / phone)\n"
+        "assert(utils.compute_layout(1280, 720, {left=40, right=40}).tier == 'desktop')\n"
+        "assert(utils.compute_layout(900, 700, {}).tier == 'tablet')\n"
+        "assert(utils.compute_layout(640, 480, {}).tier == 'phone')\n"
+        "\n"
+        "-- Tolerant salvage of broken/truncated songlist JSON\n"
+        "local broken_json = '{\"id\":\"salvaged_song\", \"artist\":\"Glitch\", \"title_localized\":{\"en\":\"Broken Sky\" BROKEN_END'\n"
+        "local parsed_b, mode_b = repair.parse_tolerant(broken_json)\n"
+        "assert(parsed_b and mode_b == 'salvaged' and parsed_b.id == 'salvaged_song' and parsed_b.artist == 'Glitch')\n"
+        "\n"
+        "-- Nested multi-pack directory scan & plan\n"
+        "local done_summary = nil\n"
+        "assert(pipeline.import_directory(bundle, {}, function(sum) done_summary = sum end))\n"
+        "for _ = 1, 30 do state.runtime.frame_queue:step(4) end\n"
+        "assert(done_summary ~= nil, 'import_directory did not finish')\n"
+        "assert(done_summary.packs_imported == 2, 'expected 2 packs, got ' .. tostring(done_summary.packs_imported))\n"
+        "assert(done_summary.songs_imported == 1, 'expected 1 song, got ' .. tostring(done_summary.songs_imported))\n"
+        "assert(done_summary.songs_incomplete == 1, 'expected 1 incomplete, got ' .. tostring(done_summary.songs_incomplete))\n"
+        "\n"
+        "-- Verify packlist section fix & official pack collision isolation\n"
+        "local pn = ark.json.decode(ark.catalog.read_record_json('pack', 'pack_nebula'))\n"
+        "assert(pn and pn.section == 'arcaea' and pn.name_localized.en == 'Nebula Works')\n"
+        "local cb = ark.json.decode(ark.catalog.read_record_json('pack', 'custom_base'))\n"
+        "assert(cb and cb.section == 'mainstory')\n"
+        "\n"
+        "-- Verify song BPM inferred from AFF (185) and placed in pack_nebula\n"
+        "local sa = ark.json.decode(ark.catalog.read_record_json('song', 'track_alpha'))\n"
+        "assert(sa and sa.set == 'pack_nebula' and math.floor(sa.bpm_base + 0.5) == 185)\n"
+        "assert(ark.platform.verify_assets('song_track_alpha'))\n"
+        "\n"
+        "-- AFF telemetry analysis\n"
+        "local tele = query.get_aff_telemetry('track_alpha', 2)\n"
+        "assert(tele and tele.tap == 2 and tele.hold == 1 and tele.arc == 1 and tele.arctap == 2 and tele.camera_events == 1)\n"
+        "\n"
+        "-- Single-file hot asset patch via store_patch_file\n"
+        "local ok_p, patched = store.patch_song_asset('track_alpha', 'jacket', stage .. '/replacement_jacket.png')\n"
+        "assert(ok_p and patched and ark.platform.verify_assets('song_track_alpha'))\n"
+        "\n"
+        "-- Move song between custom packs\n"
+        "assert(store.move_song('track_alpha', 'custom_base'))\n"
+        "assert(ark.json.decode(ark.catalog.read_record_json('song', 'track_alpha')).set == 'custom_base')\n"
+        "\n"
+        "-- Official pack native hiding\n"
+        "assert(store.set_pack_hidden('single', true))\n"
+        "assert(ark.catalog.is_pack_hidden('single') == true)\n"
+        "assert(store.set_pack_hidden('single', false))\n"
+        "assert(ark.catalog.is_pack_hidden('single') == false)\n"
+        "\n"
+        "-- Complete the incomplete song draft with user-supplied .aff and .ogg\n"
+        "assert(#state.data.incomplete_queue == 1)\n"
+        "local ok_c, ce = pipeline.complete_incomplete(1, {\n"
+        "    title = 'Restored Track', artist = 'Studio', bpm = '190',\n"
+        "    aff_path = stage .. '/missing_chart.aff', audio_path = stage .. '/missing_audio.ogg',\n"
+        "})\n"
+        "assert(ok_c, tostring(ce))\n"
+        "assert(#state.data.incomplete_queue == 0 and ark.catalog.get_song('track_broken') ~= nil)\n"
+        "\n"
+        "-- Extensions probe, conflict scanner, Mod Dock registration, font API, standalone scene & modal touch\n"
+        "extensions.probe_all()\n"
+        "conflicts.scan()\n"
+        "assert(mod_dock.register_entry({ id = 'demo.ext', title = 'Demo', order = 40 }))\n"
+        "assert(#mod_dock.collect_items({}) >= 2)\n"
+        "state.settings.entry_mode = state.ENTRY_MODE.HIJACK_PLAY\n"
+        "main_menu.apply(mm_root)\n"
+        "main_menu.teardown()\n"
+        "local lbl_f = ark.ui.create_label(ss_root, 'Blossoms', 0.7, 5)\n"
+        "assert(lbl_f ~= 0)\n"
+        "-- set_font exists & safely handles host mock (no crash, rejects traversal)\n"
+        "assert(type(ark.ui.set_font) == 'function')\n"
+        "assert(ark.ui.set_font(lbl_f, '../escape.ttf') == false)\n"
+        "ark.ui.remove(lbl_f)\n"
+        "-- Verify monotonic clock (toast auto-fade + deferred SongSelect hijack!), audio_preview channel=0,\n"
+        "-- and interactive Mod Settings / Extension quick-config modals\n"
+        "local utils = require('core.utils')\n"
+        "local audio_preview = require('bridge.audio_preview')\n"
+        "assert(audio_preview.channel == 0, 'audio_preview channel must be 0, not -1')\n"
+        "local t0 = utils.now_ms()\n"
+        "utils.tick_clock(0.5)\n"
+        "assert(utils.now_ms() >= t0 + 490, 'utils.now_ms() must advance with tick_clock(dt)')\n"
+        "-- Without WebView, shell.mount returns false (CocosUI fallback removed) while passthrough pill works\n"
+        "assert(shell.mount(ss_root, 'custom_scene') == false)\n"
+        "state.notify('FadeCheck', 0.4)\n"
+        "shell.on_frame(0.016)\n"
+        "assert(state.runtime.toast_text == 'FadeCheck')\n"
+        "utils.tick_clock(0.45)\n"
+        "shell.on_frame(0.016)\n"
+        "assert(state.runtime.toast_text == '', 'toast must auto-clear after duration expires')\n"
+        "shell.mount_passthrough_pill(ss_root)\n"
+        "shell.clear_passthrough_pill()\n"
+        "shell.unmount(false)\n"
+        "\n"
+        "-- Cleanup delete\n"
+        "assert(store.delete_song('track_alpha', false))\n"
+        "assert(store.delete_pack('pack_nebula', 'cascade'))\n";
+
+    const bool e2e_ok = lua.execute_script("ark.chart_studio", 0, test_script, &err);
+    if (!err.empty()) std::cerr << "chart_studio e2e err: " << err << '\n';
+    ARK_CHECK(e2e_ok);
+    ARK_CHECK(err.empty());
+
+    // 3. Verify real TouchRouter click dispatch for passthrough pill / helper button & cleanup
+    const std::string touch_script =
+        "local ss_root = " + std::to_string(ss_handle) + "\n"
+        "local theme = require('core.theme')\n"
+        "_G.__studio_btn_clicks = 0\n"
+        "_G.__studio_test_btn = theme.make_button(ss_root, {\n"
+        "    x = 100, y = 100, w = 120, h = 44, z = 25, text = 'ClickMe',\n"
+        "    on_click = function() _G.__studio_btn_clicks = _G.__studio_btn_clicks + 1 end,\n"
+        "})\n";
+    ARK_CHECK(lua.execute_script("ark.chart_studio", 0, touch_script, &err));
+    ARK_CHECK(err.empty());
+    ARK_CHECK(!touch.has_active_modal());
+    // Dispatch a real touch tap onto the Studio button (must hit & fire!)
+    ARK_CHECK(touch.dispatch_design_touch(0, 160.0f, 122.0f));
+    ARK_CHECK(touch.dispatch_design_touch(2, 160.0f, 122.0f));
+    ARK_CHECK(lua.execute_script("ark.chart_studio", 0,
+        "assert(_G.__studio_btn_clicks == 1, 'studio button did not receive click!')\n"
+        "_G.__studio_test_btn:destroy()\n",
+        &err));
+    ARK_CHECK(err.empty());
+    ARK_CHECK(!touch.has_active_modal());
+
+    std::error_code rm_ec;
+    fs::remove_all(tmp, rm_ec);
+}
+
+void test_chart_studio_webview_frontend_end_to_end() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+
+    struct StudioVfsFacet final : public IVfsFacet {
+        VirtualFileSystem& ref;
+        explicit StudioVfsFacet(VirtualFileSystem& r) : ref(r) {}
+        VirtualFileSystem& vfs() noexcept override { return ref; }
+        const VirtualFileSystem& vfs() const noexcept override { return ref; }
+    };
+
+    struct StudioWebViewRecorder {
+        std::vector<WebViewBackendOpenRequest> opened;
+        std::vector<uint64_t> closed;
+        std::vector<std::pair<uint64_t, std::string>> evals;
+
+        WebViewBackend make_backend() {
+            WebViewBackend b;
+            b.open = [this](const WebViewBackendOpenRequest& req, std::string&) {
+                opened.push_back(req);
+                return true;
+            };
+            b.close = [this](uint64_t h) { closed.push_back(h); };
+            b.set_visible = [](uint64_t, bool) {};
+            b.set_paused = [](uint64_t, bool) {};
+            b.eval_js = [this](uint64_t h, const std::string& js) { evals.emplace_back(h, js); };
+            b.reload = [](uint64_t) {};
+            b.get_safe_area = []() { return WebViewSafeAreaInsets{0.0f, 0.0f, 0.0f, 0.0f}; };
+            return b;
+        }
+    };
+
+    const fs::path repo_root = fs::path(__FILE__).parent_path().parent_path();
+    const fs::path mod_dir = repo_root / "examples" / "ark.chart_studio";
+    ARK_CHECK(fs::is_regular_file(mod_dir / "web" / "index.html"));
+    ARK_CHECK(fs::is_regular_file(mod_dir / "web" / "styles.css"));
+    ARK_CHECK(fs::is_regular_file(mod_dir / "web" / "app.js"));
+    ARK_CHECK(fs::is_regular_file(mod_dir / "web" / "art" / "bg_light.jpg"));
+    ARK_CHECK(fs::is_regular_file(mod_dir / "web" / "art" / "bg_dark.jpg"));
+    ARK_CHECK(fs::is_regular_file(mod_dir / "web" / "art" / "cover_default.jpg"));
+
+    const fs::path tmp = make_temp_dir("chart_studio_webview_e2e");
+    const fs::path store_root = tmp / "store";
+    const fs::path stage_root = tmp / "stage";
+    const fs::path storage_root = tmp / "mod_storage";
+    const fs::path bundle_root = stage_root / "pack_bundle";
+    fs::create_directories(store_root);
+    fs::create_directories(storage_root);
+
+    static constexpr uint8_t kPng1x1[] = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+        0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54,
+        0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+        0x0D, 0x0A, 0x2D, 0xB4,
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
+    };
+    const std::string png_data(reinterpret_cast<const char*>(kPng1x1), sizeof(kPng1x1));
+    const std::string aff_sample =
+        "AudioOffset:12\n-\n"
+        "timing(0,185.00,4.00);\n"
+        "(1000,1);\n(1500,2);\nhold(2000,3000,3);\n"
+        "arc(3500,4500,0.00,1.00,s,1.00,1.00,0,none,false);\n"
+        "arc(5000,6000,0.50,0.50,s,1.00,1.00,0,none,true)[arctap(5200),arctap(5600)];\n";
+
+    write_text_file(bundle_root / "packlist",
+        R"({"packs":[{"id":"pack_nebula","section":"arcaea","name_localized":{"en":"Nebula Works"}}]})");
+    write_text_file(bundle_root / "select_pack_nebula.png", png_data);
+    write_text_file(bundle_root / "songs" / "songlist",
+        R"({"songs":[{"id":"track_alpha","set":"pack_nebula","title_localized":{"en":"Starlight Prism"},"artist":"Astra","bpm":"185","bpm_base":185,"difficulties":[{"ratingClass":2,"rating":10}]}]})");
+    write_text_file(bundle_root / "songs" / "track_alpha" / "2.aff", aff_sample);
+    write_text_file(bundle_root / "songs" / "track_alpha" / "base.ogg", "OggS_mock_audio_payload");
+    write_text_file(bundle_root / "songs" / "track_alpha" / "base.jpg", png_data);
+
+    VirtualFileSystem vfs;
+    CatalogService catalog;
+    catalog.set_asset_reader([&vfs](std::string_view p) -> std::optional<std::string> {
+        if (auto res = vfs.resolve(p); res && !res->host_path.empty()) {
+            std::ifstream ifs(res->host_path, std::ios::binary);
+            if (ifs.good()) {
+                return std::string(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+            }
+        }
+        if (p == "songs/packlist") {
+            return R"({"packs":[
+                {"id":"base","section":"arcaea","name_localized":{"en":"Arcaea"}},
+                {"id":"single","section":"arcaea","name_localized":{"en":"Memory Archive"}}
+            ]})";
+        }
+        if (p == "songs/songlist") {
+            return R"({"songs":[{"id":"sayonarahatsukoi","set":"base","title_localized":{"en":"Sayonara Hatsukoi"},"artist":"REDSHiFT","bpm":"178","bpm_base":178,"difficulties":[{"ratingClass":2,"rating":7}]}]})";
+        }
+        return std::nullopt;
+    });
+    catalog.set_original_asset_reader([](std::string_view p) -> std::optional<std::string> {
+        if (p == "songs/packlist") {
+            return R"({"packs":[
+                {"id":"base","section":"arcaea","name_localized":{"en":"Arcaea"}},
+                {"id":"single","section":"arcaea","name_localized":{"en":"Memory Archive"}}
+            ]})";
+        }
+        if (p == "songs/songlist") {
+            return R"({"songs":[{"id":"sayonarahatsukoi","set":"base","title_localized":{"en":"Sayonara Hatsukoi"},"artist":"REDSHiFT","bpm":"178","bpm_base":178,"difficulties":[{"ratingClass":2,"rating":7}]}]})";
+        }
+        return std::nullopt;
+    });
+    ARK_CHECK(catalog.reload());
+
+    OnlineSyncIsolator isolator;
+    MainThreadDispatcher dispatcher;
+    dispatcher.bind_current_thread_as_main();
+    LiveCatalogService live(&vfs, &catalog, nullptr, &isolator, nullptr, &dispatcher);
+    PlatformBridgeService bridge(store_root.generic_string(), stage_root.generic_string(), nullptr, &dispatcher);
+    ModStorageService storage(storage_root.generic_string());
+    auto ops = std::make_unique<MockNodeOps>();
+    MockNodeOps* ops_raw = ops.get();
+    ops_raw->visible_size = {1280.0f, 720.0f};
+    MockNode* ss_root = ops_raw->alloc_node("SongSelectScene");
+    ss_root->ignore_anchor = true;
+    ss_root->size = {1280.0f, 720.0f};
+    CocosBridge ui(std::move(ops));
+    const ArkNodeHandle ss_handle = ui.register_scene_root(ss_root, "SongSelectScene");
+    DummyBinaryImage dummy_img;
+    RttiResolver dummy_rtti(dummy_img);
+    WritableVTableHookBackend dummy_hk;
+    NativeHookRegistry dummy_hooks(&dummy_img, &dummy_hk);
+    TouchRouterService touch(dummy_rtti, dummy_hooks, &ui);
+    SettingsRegistry settings;
+
+    StudioVfsFacet vfs_facet(vfs);
+    WebViewService wv_svc((repo_root / "examples").generic_string(), false, nullptr, &dispatcher);
+    StudioWebViewRecorder rec;
+    wv_svc.bind_backend(rec.make_backend());
+    wv_svc.set_vfs_facet(&vfs_facet);
+
+    TestLuaBindings sb;
+    sb.vfs = &vfs;
+    sb.catalog = &catalog;
+    sb.live_catalog = &live;
+    sb.isolator = &isolator;
+    sb.platform_bridge = &bridge;
+    sb.storage = &storage;
+    sb.ui = &ui;
+    sb.touch = &touch;
+    sb.settings = &settings;
+    TestLuaHost lua(std::move(sb));
+    lua.provide_service<IWebViewPort>(&wv_svc);
+    lua.provide_service(&wv_svc);
+    lua.set_mod_script_root("ark.chart_studio", mod_dir.generic_string());
+    lua.set_mod_experimental_apis("ark.chart_studio", true);
+    lua.set_mod_memory_limit("ark.chart_studio", 32);
+    lua.set_mod_capabilities("ark.chart_studio",
+        ARK_CAP_CUSTOM_CHART | ARK_CAP_PLATFORM_UI | ARK_CAP_FILE_IMPORT |
+        ARK_CAP_VFS_OVERLAY | ARK_CAP_HUD_OVERLAY | ARK_CAP_SONG_SELECT | ARK_CAP_AUDIO_CONTROL);
+
+    std::string err;
+    ARK_CHECK(lua.execute_file("ark.chart_studio", 0, (mod_dir / "main.lua").generic_string(), &err));
+    if (!err.empty()) std::cerr << "chart_studio webview main.lua err: " << err << '\n';
+    ARK_CHECK(err.empty());
+
+    const std::string setup_script =
+        "local bundle = [[" + bundle_root.generic_string() + "]]\n"
+        "local ss_root = " + std::to_string(ss_handle) + "\n"
+        "local state = require('core.state')\n"
+        "local pipeline = require('importer.pipeline')\n"
+        "local shell = require('ui.shell')\n"
+        "local web_shell = require('ui.web_shell')\n"
+        "assert(ark.webview.is_available() == true)\n"
+        "assert(web_shell.should_use_webview() == true)\n"
+        "local done_sum = nil\n"
+        "assert(pipeline.import_directory(bundle, {}, function(sum) done_sum = sum end))\n"
+        "for _ = 1, 20 do state.runtime.frame_queue:step(4) end\n"
+        "assert(done_sum and done_sum.packs_imported == 1 and done_sum.songs_imported == 1)\n"
+        "assert(shell.mount(ss_root, 'custom_scene'))\n"
+        "assert(web_shell.is_open() == true)\n";
+    ARK_CHECK(lua.execute_script("ark.chart_studio", 0, setup_script, &err));
+    if (!err.empty()) std::cerr << "chart_studio webview setup err: " << err << '\n';
+    ARK_CHECK(err.empty());
+
+    // 1. Verify WebView opened cleanly without blocking initial_data, then async get_snapshot returns catalog
+    ARK_CHECK(rec.opened.size() == 1);
+    const uint64_t h = rec.opened[0].handle;
+    ARK_CHECK(rec.opened[0].entry_url == "ark-mod://ark.chart_studio/web/index.html");
+
+    auto step_studio_frames = [&](int count) {
+        std::string step_err;
+        ARK_CHECK(lua.execute_script("ark.chart_studio", 0,
+            "local web_shell = require('ui.web_shell')\n"
+            "for _ = 1, " + std::to_string(count) + " do web_shell.on_frame(0.016) end\n",
+            &step_err));
+        ARK_CHECK(step_err.empty());
+    };
+
+    rec.evals.clear();
+    wv_svc.post_js_message(h, R"({"type":"invoke","id":99,"method":"get_snapshot","payload":{}})");
+    wv_svc.drain_on_main_thread();
+    step_studio_frames(12);
+    bool saw_snapshot = false;
+    for (const auto& [eh, js] : rec.evals) {
+        if (eh == h && js.find("id:99,ok:true") != std::string::npos &&
+            js.find("track_alpha") != std::string::npos &&
+            js.find("pack_nebula") != std::string::npos) {
+            saw_snapshot = true;
+        }
+    }
+    ARK_CHECK(saw_snapshot);
+
+    // 2. Verify all frontend static assets, bespoke artwork, and /_ark/vfs/ jackets resolve 200 OK
+    const auto r_html = wv_svc.resolve_asset(h, "ark-mod://ark.chart_studio/web/index.html");
+    ARK_CHECK(r_html.status_code == 200);
+    ARK_CHECK(r_html.mime_type == "text/html; charset=utf-8");
+    ARK_CHECK(r_html.csp_header.find("connect-src 'none'") != std::string::npos);
+    ARK_CHECK(r_html.body.find("id=\"sceneCurtain\"") != std::string::npos);
+    ARK_CHECK(r_html.body.find("id=\"viewWipe\"") != std::string::npos);
+
+    const auto r_css = wv_svc.resolve_asset(h, "https://ark-mod.invalid/ark.chart_studio/web/styles.css");
+    ARK_CHECK(r_css.status_code == 200);
+    ARK_CHECK(r_css.mime_type == "text/css; charset=utf-8");
+    ARK_CHECK(r_css.body.find("art/bg_light.jpg") != std::string::npos);
+    ARK_CHECK(r_css.body.find("art/bg_dark.jpg") != std::string::npos);
+    ARK_CHECK(r_css.body.find("crystalRippleOut") != std::string::npos);
+
+    const auto r_js = wv_svc.resolve_asset(h, "ark-mod://ark.chart_studio/web/app.js");
+    ARK_CHECK(r_js.status_code == 200);
+    ARK_CHECK(r_js.mime_type == "application/javascript; charset=utf-8");
+    ARK_CHECK(r_js.body.find("playIntroCurtain") != std::string::npos);
+    ARK_CHECK(r_js.body.find("playCrystalSynth") != std::string::npos);
+
+    for (const char* art_name : {"bg_light.jpg", "bg_dark.jpg", "cover_default.jpg"}) {
+        const auto r_art = wv_svc.resolve_asset(
+            h, std::string("ark-mod://ark.chart_studio/web/art/") + art_name);
+        ARK_CHECK(r_art.status_code == 200);
+        ARK_CHECK(r_art.mime_type == "image/jpeg");
+        ARK_CHECK(r_art.body.size() > 100000);
+    }
+
+    const auto r_vfs_jacket = wv_svc.resolve_asset(
+        h, "ark-mod://ark.chart_studio/_ark/vfs/songs/track_alpha/base.jpg?r=1");
+    ARK_CHECK(r_vfs_jacket.status_code == 200);
+    ARK_CHECK(r_vfs_jacket.body == png_data);
+
+    // Lua source & chart .aff files MUST remain strictly blocked from WebView
+    ARK_CHECK(wv_svc.resolve_asset(h, "ark-mod://ark.chart_studio/main.lua").status_code == 403);
+    ARK_CHECK(wv_svc.resolve_asset(h, "ark-mod://ark.chart_studio/_ark/vfs/songs/track_alpha/2.aff").status_code == 403);
+
+    // 3. Exercise live JS -> Lua RPCs (detail telemetry, favorite, theme/lang/sfx prefs, pack hide, audio seek/fade, SFX)
+    rec.evals.clear();
+    wv_svc.post_js_message(h, R"({"type":"invoke","id":1,"method":"get_song_detail","payload":{"song_id":"track_alpha","diff":2,"auto_play":false}})");
+    wv_svc.post_js_message(h, R"({"type":"invoke","id":2,"method":"toggle_favorite","payload":{"song_id":"track_alpha"}})");
+    wv_svc.post_js_message(h, R"({"type":"invoke","id":3,"method":"update_ui_prefs","payload":{"web_theme":"dark","web_lang":"en","web_sfx":"crystal"}})");
+    wv_svc.post_js_message(h, R"({"type":"invoke","id":4,"method":"set_pack_hidden","payload":{"pack_id":"single","hidden":true}})");
+    wv_svc.post_js_message(h, R"({"type":"invoke","id":5,"method":"get_mod_settings_list","payload":{}})");
+    wv_svc.post_js_message(h, R"({"type":"invoke","id":7,"method":"audio_seek","payload":{"ratio":0.5}})");
+    wv_svc.post_js_message(h, R"({"type":"invoke","id":8,"method":"audio_fade_stop","payload":{"duration":0.2}})");
+    wv_svc.post_js_message(h, R"({"type":"event","event":"sfx","payload":{"kind":"pack_open","id":13}})");
+    wv_svc.drain_on_main_thread();
+    step_studio_frames(24);
+
+    bool saw_detail_telemetry = false;
+    bool saw_mod_settings = false;
+    for (const auto& [eh, js] : rec.evals) {
+        if (eh == h && js.find("id:1,ok:true") != std::string::npos && js.find("Starlight Prism") != std::string::npos &&
+            js.find("\"arctap\":2") != std::string::npos) {
+            saw_detail_telemetry = true;
+        }
+        if (eh == h && js.find("id:5,ok:true") != std::string::npos && js.find("ark.chart_studio") != std::string::npos) {
+            saw_mod_settings = true;
+        }
+    }
+    ARK_CHECK(saw_detail_telemetry);
+    ARK_CHECK(saw_mod_settings);
+
+    const std::string verify_mutations =
+        "local state = require('core.state')\n"
+        "local ap = require('bridge.audio_preview')\n"
+        "assert(state.data.favorites.track_alpha == true)\n"
+        "assert(state.data.ui.web_theme == 'dark')\n"
+        "assert(state.data.ui.web_lang == 'en')\n"
+        "assert(state.data.ui.web_sfx == 'crystal')\n"
+        "assert(ark.catalog.is_pack_hidden('single') == true)\n"
+        "local st = ap.get_status()\n"
+        "assert(type(st) == 'table' and st.progress == 0)\n";
+    ARK_CHECK(lua.execute_script("ark.chart_studio", 0, verify_mutations, &err));
+    ARK_CHECK(err.empty());
+
+    // 4. Verify legacy CocosUI switch is removed and prepare_exit + finish_exit close WebView cleanly
+    ARK_CHECK(r_js.body.find("switch_to_cocos") == std::string::npos);
+    wv_svc.post_js_message(h, R"({"type":"invoke","id":6,"method":"prepare_exit","payload":{"mode":"return_parent"}})");
+    wv_svc.post_js_message(h, R"({"type":"invoke","id":9,"method":"finish_exit","payload":{"mode":"return_parent"}})");
+    wv_svc.drain_on_main_thread();
+    step_studio_frames(6);
+
+    const std::string verify_exit =
+        "local web_shell = require('ui.web_shell')\n"
+        "local shell = require('ui.shell')\n"
+        "assert(web_shell.is_open() == false)\n"
+        "shell.unmount(false)\n";
+    ARK_CHECK(lua.execute_script("ark.chart_studio", 0, verify_exit, &err));
+    ARK_CHECK(err.empty());
+
+    wv_svc.shutdown();
+    std::error_code rm_ec;
+    fs::remove_all(tmp, rm_ec);
+}
+
+void test_security_audit_regressions() {
+    using namespace ark::core;
+    using namespace ark::runtime;
+
+    // 1. P1 #1: ModScanner confines entry_script, native_entry, asset_root inside mod_dir
+    {
+        std::string err;
+        ARK_CHECK(!ModScanner::parse_manifest_json(
+            R"({"id":"evil.esc1","entry_script":"../outside.lua"})", "/mods/evil", &err).has_value());
+        ARK_CHECK(!ModScanner::parse_manifest_json(
+            R"({"id":"evil.esc2","entry_script":"/etc/passwd"})", "/mods/evil", &err).has_value());
+        ARK_CHECK(!ModScanner::parse_manifest_json(
+            R"({"id":"evil.esc3","native_entry":"../../libevil.so"})", "/mods/evil", &err).has_value());
+        ARK_CHECK(!ModScanner::parse_manifest_json(
+            R"({"id":"evil.esc4","asset_root":"../other_mod/assets"})", "/mods/evil", &err).has_value());
+        ARK_CHECK(!ModScanner::parse_manifest_json(
+            R"({"id":"evil.esc5","asset_root":"/tmp/abs"})", "/mods/evil", &err).has_value());
+        auto ok_dot = ModScanner::parse_manifest_json(
+            R"({"id":"ok.dot","entry_script":"main.lua","asset_root":"."})", "/mods/ok", &err);
+        ARK_CHECK(ok_dot.has_value());
+        ARK_CHECK(ok_dot->manifest.entry_script == "/mods/ok/main.lua");
+        ARK_CHECK(ok_dot->manifest.asset_root == "/mods/ok");
+    }
+
+    // 2. P2 #5: HookArbitrationService epoch guard stops stale default_fallback from clobbering new claim
+    {
+        HookArbitrationService hooks;
+        int fallback_calls = 0;
+        HookPointDescriptor desc{};
+        desc.id = "test.epoch.point";
+        desc.allowed_modes = kHookModeReplace;
+        ARK_CHECK(hooks.register_point(desc, [&]() { ++fallback_calls; }));
+
+        ark::runtime::HookHandle h1 = kInvalidHookHandle;
+        ark::runtime::HookHandle h2 = kInvalidHookHandle;
+        auto r1 = hooks.claim_replace(
+            "test.epoch.point", "mod.a", ClaimOptions{},
+            [](HookPayload&) { return true; },
+            [&](std::string_view) {
+                // Re-entrantly install a new claim during mod.a's on_release!
+                auto r2 = hooks.claim_replace(
+                    "test.epoch.point", "mod.b", ClaimOptions{},
+                    [](HookPayload&) { return true; });
+                ARK_CHECK(r2.ok);
+                h2 = r2.handle;
+            });
+        ARK_CHECK(r1.ok);
+        h1 = r1.handle;
+        ARK_CHECK(hooks.release(h1, "mod.a"));
+        // mod.b claimed the slot during on_release, so default_fallback MUST NOT have fired!
+        ARK_CHECK(fallback_calls == 0);
+        ARK_CHECK(hooks.has_active_claim("test.epoch.point"));
+        // Now releasing mod.b with no superseding claim MUST fire default_fallback!
+        ARK_CHECK(hooks.release(h2, "mod.b"));
+        ARK_CHECK(fallback_calls == 1);
+    }
+
+    // 3. P2 #6: ModBus::publish_binary waits for in-flight callback before unregister_mod returns
+    {
+        ModBus bus;
+        std::atomic<bool> in_cb{false};
+        std::atomic<bool> release_cb{false};
+        std::atomic<bool> cb_finished{false};
+        std::atomic<bool> unreg_finished{false};
+
+        const uint64_t h = bus.subscribe_binary(
+            "mod.bin_sub", "test.topic",
+            [&](const ArkModBinaryEvent&) {
+                in_cb.store(true, std::memory_order_release);
+                while (!release_cb.load(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+                cb_finished.store(true, std::memory_order_release);
+            });
+        ARK_CHECK(h != 0);
+
+        uint32_t payload = 42;
+        std::thread pub_thread([&]() {
+            ARK_CHECK(bus.publish_binary("sender", "test.topic", 1u, &payload, sizeof(payload)) == 1u);
+        });
+        while (!in_cb.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        std::thread unreg_thread([&]() {
+            (void)bus.unregister_mod("mod.bin_sub");
+            ARK_CHECK(cb_finished.load(std::memory_order_acquire));
+            unreg_finished.store(true, std::memory_order_release);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        ARK_CHECK(!unreg_finished.load(std::memory_order_acquire));
+        release_cb.store(true, std::memory_order_release);
+        pub_thread.join();
+        unreg_thread.join();
+        ARK_CHECK(unreg_finished.load(std::memory_order_acquire));
+    }
+
+    // 4. P2 #7: VFS dynamic_host_dir must not serve stale positive cache after file deletion
+    {
+        const fs::path tmp = make_temp_dir("vfs_dyn_cache");
+        const fs::path f = tmp / "track.ogg";
+        write_text_file(f, "OggS");
+
+        class FsStorage final : public IStorageProvider {
+        public:
+            std::string mods_root_dir() const override { return {}; }
+            std::string cache_dir() const override { return {}; }
+            std::string logs_dir() const override { return {}; }
+            bool file_exists(std::string_view p) const override {
+                std::error_code ec;
+                return fs::is_regular_file(core::path_from_utf8(p), ec);
+            }
+        } storage;
+
+        VirtualFileSystem vfs(&storage);
+        VfsMountOptions dyn_opts{};
+        dyn_opts.dynamic_host_dir = true;
+        ARK_CHECK(vfs.mount_directory("mod.dyn", 10, "songs/dyn", core::path_to_generic_utf8(tmp), dyn_opts));
+        ARK_CHECK(vfs.resolve("songs/dyn/track.ogg").has_value());
+        std::error_code ec;
+        fs::remove(f, ec);
+        // Without a mount_generation change, the deleted file MUST NOT remain cached!
+        ARK_CHECK(!vfs.resolve("songs/dyn/track.ogg").has_value());
+        fs::remove_all(tmp, ec);
+    }
+
+    // 5. P2 #9: Custom JSON-RPC methods enforce client mod_scope against method owner
+    {
+        IpcJsonRpcRouter router;
+        router.set_session_token("tok-scope-check");
+        router.authorize_dev_mod_scope("mod.a");
+        router.authorize_dev_mod_scope("mod.b");
+        std::string err;
+        ARK_CHECK(router.register_custom_method(
+            "mod.b", "b.secret",
+            [](uint64_t, const json::JsonVal&) {
+                IpcJsonRpcRouter::RpcCallResult r;
+                r.ok = true;
+                r.result = json::JsonVal{1.0};
+                return r;
+            },
+            &err));
+        const std::string hs_a = router.process_request_json(
+            1, R"({"jsonrpc":"2.0","id":1,"method":"ark.handshake","params":{"protocol_version":"1.0","token":"tok-scope-check","mod_scope":["mod.a"]}})");
+        ARK_CHECK(hs_a.find("\"authenticated\":true") != std::string::npos);
+        const std::string denied = router.process_request_json(
+            1, R"({"jsonrpc":"2.0","id":2,"method":"b.secret","params":{}})");
+        ARK_CHECK(denied.find("-32005") != std::string::npos);
+        const std::string hs_b = router.process_request_json(
+            2, R"({"jsonrpc":"2.0","id":3,"method":"ark.handshake","params":{"protocol_version":"1.0","token":"tok-scope-check","mod_scope":["mod.b"]}})");
+        ARK_CHECK(hs_b.find("\"authenticated\":true") != std::string::npos);
+        const std::string allowed = router.process_request_json(
+            2, R"({"jsonrpc":"2.0","id":4,"method":"b.secret","params":{}})");
+        ARK_CHECK(allowed.find("\"result\":1") != std::string::npos);
+    }
+}
+
 ARK_REGISTER_TEST(api_extensions, test_e3_store_watch_asset_describe_invalidation_and_theme_6k_restore);
+ARK_REGISTER_TEST(api_extensions, test_live_catalog_official_pack_hiding_and_mod_unload_restore);
+ARK_REGISTER_TEST(api_extensions, test_platform_copy_import_file_store_patch_and_data_dir_helpers);
+ARK_REGISTER_TEST(api_extensions, test_chart_studio_mod_end_to_end);
+ARK_REGISTER_TEST(api_extensions, test_chart_studio_webview_frontend_end_to_end);
+ARK_REGISTER_TEST(api_extensions, test_security_audit_regressions);
 ARK_REGISTER_TEST(api_extensions, test_platform_late_results_after_rebind);
 ARK_REGISTER_TEST(api_extensions, test_platform_shutdown_joins_update_worker);
 ARK_REGISTER_TEST(api_extensions, test_platform_terminal_delivery_and_shutdown);

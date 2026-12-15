@@ -41,6 +41,15 @@ bool HotReloadManager::load_script_entries(const core::ModManifest& mod, std::st
     if (mod.id == kBuiltinModManagerId && b_.embedded_manager && b_.load_embedded_manager) {
         return b_.load_embedded_manager(mod.priority, error);
     }
+    if (!mod.mod_directory.empty()) {
+        std::error_code ec;
+        const fs::path root_canon = fs::weakly_canonical(core::path_from_utf8(mod.mod_directory), ec);
+        const fs::path script_canon = ec ? fs::path{} : fs::weakly_canonical(core::path_from_utf8(mod.entry_script), ec);
+        if (ec || !hot_reload_detail::is_strictly_inside_root(script_canon, root_canon)) {
+            error = "Refusing to execute entry_script outside mod directory";
+            return false;
+        }
+    }
     return b_.script_engine->execute_file(mod.id, mod.priority, mod.entry_script, &error);
 }
 
@@ -62,6 +71,14 @@ void HotReloadManager::teardown_mod_resources(std::string_view mod_id) {
 
 void HotReloadManager::mount_mod_assets(const core::ModManifest& mod) {
     if (mod.asset_root.empty()) return;
+    if (!mod.mod_directory.empty()) {
+        std::error_code ec;
+        const fs::path root_canon = fs::weakly_canonical(core::path_from_utf8(mod.mod_directory), ec);
+        const fs::path asset_canon = ec ? fs::path{} : fs::weakly_canonical(core::path_from_utf8(mod.asset_root), ec);
+        if (ec || (asset_canon != root_canon && !hot_reload_detail::is_strictly_inside_root(asset_canon, root_canon))) {
+            return;
+        }
+    }
     if (b_.vfs) {
         if (mod.id == kBuiltinModManagerId) {
             // Keep ark.mod_manager's bundled CJK font strictly scoped to ark.mod_manager/*

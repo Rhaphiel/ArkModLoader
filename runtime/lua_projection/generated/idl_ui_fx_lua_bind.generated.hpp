@@ -3,6 +3,9 @@
 
 int lua_ui_create_button(lua_State* L);
 int lua_ui_fields(lua_State* L);
+int lua_ui_tap_node(lua_State* L);
+int lua_ui_intercept_node_tap(lua_State* L);
+int lua_ui_remove_node_interceptor(lua_State* L);
 
 [[maybe_unused]] inline void encode_platform_key_event(lua_State* L, const PlatformKeyEvent& value) {
     lua_createtable(L, 0, 6);
@@ -422,6 +425,19 @@ static int lua_ui_set_text(lua_State* L) {
         return 1;
     }
     lua_pushboolean(L, static_cast<bool>(service->set_text(arg1, arg2)));
+    return 1;
+}
+
+static int lua_ui_set_font(lua_State* L) {
+    const auto arg1 = static_cast<ArkNodeHandle>(luaL_checkinteger(L, 1));
+    const auto arg2 = luaL_checkstring(L, 2);
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<IUiBridgePort>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    lua_pushboolean(L, static_cast<bool>(service->set_font(arg1, arg2)));
     return 1;
 }
 
@@ -1590,6 +1606,7 @@ static void idl_register_ui(ILuaBindingRegistrar& reg) {
         {"load_csb", lua_ui_load_csb, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
         {"create_label", lua_ui_create_label, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
         {"set_text", lua_ui_set_text, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
+        {"set_font", lua_ui_set_font, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(node: integer, font_path: string) -> boolean", "3.1", "Set TTF/OTF font asset path (game Fonts/* or VFS mod font) on a label node", false, LuaApiStability::Stable},
         {"set_sprite_texture", lua_ui_set_sprite_texture, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
         {"create_dialog_panel", lua_ui_create_dialog_panel, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
         {"create_button", lua_ui_create_button, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
@@ -1650,6 +1667,9 @@ static void idl_register_ui(ILuaBindingRegistrar& reg) {
         {"set_anchor_layout_child", lua_ui_set_anchor_layout_child, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(container: integer, child: integer, anchor: string, offset_x?: number, offset_y?: number) -> boolean", "1.5", "Set a per-child 9-point anchor and offset constraint within an AnchorLayout container", false, LuaApiStability::Stable},
         {"clear_layout", lua_ui_clear_layout, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(container: integer) -> boolean", "1.5", "Detach any AxisLayout or AnchorLayout managed on a container node", false, LuaApiStability::Stable},
         {"update_layout", lua_ui_update_layout, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(container: integer) -> boolean", "1.5", "Recompute child layout positions and scales for a layout-managed container", false, LuaApiStability::Stable},
+        {"tap_node", lua_ui_tap_node, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(node: integer) -> boolean", "3.2", "Synthesize a native touch tap at the center of a Cocos2d-x node", false, LuaApiStability::Stable},
+        {"intercept_node_tap", lua_ui_intercept_node_tap, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(node: integer, on_tap: fun()) -> integer", "3.2", "Intercept touches on a live Cocos2d-x node at GLView level before native widget dispatch", false, LuaApiStability::Stable},
+        {"remove_node_interceptor", lua_ui_remove_node_interceptor, ARK_CAP_HUD_OVERLAY, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(id: integer) -> boolean", "3.2", "Unregister a node tap interceptor created by ark.ui.intercept_node_tap", false, LuaApiStability::Stable},
     };
     reg.register_namespace({"ui", k_ui_functions, std::size(k_ui_functions), "0.1", "Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing", LuaApiStability::Stable});
 }

@@ -1,6 +1,6 @@
 # Lua SDK：音频、VFS 与存储设置
 
-> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，接口细节仍可能调整）。本页包含 **6 个命名空间 / 96 个 Lua 函数**。
+> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，接口细节仍可能调整）。本页包含 **6 个命名空间 / 100 个 Lua 函数**。
 
 涵盖 FMOD BGM/SFX 播放与音效路径解析器（`ark.audio`）、虚拟文件系统挂载与解析（`ark.vfs`）、每 Mod 沙箱键值与文件存储（`ark.storage`）、统一 Mod/原生配置系统（`ark.settings`，默认当前 Mod 作用域，支持可选 `mod_id` 及 `"@native"` 原生设置页）、离线成绩历史（`ark.history`）及离线玩家档案（`ark.profile`）。
 
@@ -8,11 +8,11 @@
 
 | 命名空间 | 函数数 | 引入版本 | 功能简介 |
 | :--- | :---: | :---: | :--- |
-| [`ark.audio`](#arkaudio) | 24 | `0.1` | FMOD BGM/SFX playback, rate control, and SFX resolvers |
+| [`ark.audio`](#arkaudio) | 27 | `0.1` | FMOD BGM/SFX playback, rate control, and SFX resolvers |
 | [`ark.vfs`](#arkvfs) | 15 | `0.1` | Virtual file system asset mounting and resolution |
 | [`ark.storage`](#arkstorage) | 15 | `0.1` | Per-mod sandboxed persistent key-value storage |
 | [`ark.settings`](#arksettings) | 30 | `0.1` | Unified per-mod declarative & imperative configuration API (replaces legacy dual settings/mod_settings) |
-| [`ark.history`](#arkhistory) | 8 | `0.2` | Offline play history, best scores, and clear lamps |
+| [`ark.history`](#arkhistory) | 9 | `0.2` | Offline play history, best scores, and clear lamps |
 | [`ark.profile`](#arkprofile) | 4 | `0.2` | Offline player profile display state |
 
 ## 常用代码示例
@@ -33,7 +33,7 @@ end, 50)
 
 ## `ark.audio`
 
-FMOD BGM/SFX playback, rate control, and SFX resolvers *（引入版本：`0.1`，所属契约域：`lua_services`，共 24 个函数）*
+FMOD BGM/SFX playback, rate control, and SFX resolvers *（引入版本：`0.1`，所属契约域：`lua_services`，共 27 个函数）*
 
 | 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
@@ -61,6 +61,9 @@ FMOD BGM/SFX playback, rate control, and SFX resolvers *（引入版本：`0.1`�
 | `ark.audio.get_rate_status` | `() -> table` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `audio_control` | `main_gl` | - | Return requested and applied timeline rates, source_override, source_rate (source ms per media ms), PitchShift stages and fallback diagnostics |
 | `ark.audio.extract_waveform` | `(source: table, opts?: table, callback: fun(res: table)) -> integer?, string?` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | `audio_control` | `main_gl` | - | Asynchronously extract normalized peak/RMS audio waveform envelope on a background worker with LRU caching |
 | `ark.audio.set_bgm_source_override` | `(song_id: string, difficulty: integer, rate: number, host_audio_path?: string) -> boolean` | <span class="ark-badge ark-badge-experimental">experimental</span> | <span class="ark-badge ark-badge-offline">offline</span> | `audio_control` | `main_gl` | `ArkRuntimeServicesAPI.audio_set_bgm_source_override` | Register or clear a pre-rendered local BGM asset on the original source timeline for a song, difficulty, and playback rate |
+| `ark.audio.acquire_bgm_control` | `() -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Acquire exclusive BGM control, suppressing native menu/song-select BGM overlaps until released |
+| `ark.audio.release_bgm_control` | `() -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Release exclusive BGM control held by the calling mod |
+| `ark.audio.stop_all_bgm` | `() -> boolean` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Pause and mute all native FMOD BGM slots cleanly without invalidating AudioManager handles |
 
 ---
 
@@ -153,7 +156,7 @@ Unified per-mod declarative & imperative configuration API (replaces legacy dual
 
 ## `ark.history`
 
-Offline play history, best scores, and clear lamps *（引入版本：`0.2`，所属契约域：`lua_services`，共 8 个函数）*
+Offline play history, best scores, and clear lamps *（引入版本：`0.2`，所属契约域：`lua_services`，共 9 个函数）*
 
 | 函数名 | 签名 | 稳定性 | 沙箱层级 | 所需权限 | 线程 | 对应 C-ABI | 说明 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
@@ -165,6 +168,7 @@ Offline play history, best scores, and clear lamps *（引入版本：`0.2`，�
 | `ark.history.clear_chart` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
 | `ark.history.compute_grade` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
 | `ark.history.compute_clear_lamp` | `(...)` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | - |
+| `ark.history.list_native_bests` | `() -> table[]` | <span class="ark-badge ark-badge-stable">stable</span> | `standard` | - | `main_gl` | - | Read native Arcaea local best scores and clear types from ScoreManager SQLite storage |
 
 ---
 

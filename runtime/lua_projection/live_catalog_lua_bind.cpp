@@ -712,6 +712,81 @@ bool read_cascade_flag(lua_State* L) {
     return false;
 }
 
+int lua_catalog_set_pack_order(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* live = host ? host->service<LiveCatalogService>() : nullptr;
+    if (!live) {
+        lua_pushboolean(L, 0);
+        lua_pushliteral(L, "LiveCatalogService unavailable");
+        return 2;
+    }
+    if (!lua_istable(L, 1)) {
+        lua_pushboolean(L, 0);
+        lua_pushliteral(L, "ordered pack_ids table expected");
+        return 2;
+    }
+    std::vector<std::string> ids;
+    const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, 1));
+    ids.reserve(static_cast<size_t>(std::max<lua_Integer>(0, n)));
+    for (lua_Integer i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 1, i);
+        if (lua_type(L, -1) == LUA_TSTRING) {
+            size_t len = 0;
+            const char* s = lua_tolstring(L, -1, &len);
+            if (s && len > 0) ids.emplace_back(s, len);
+        }
+        lua_pop(L, 1);
+    }
+    std::string err;
+    const bool ok = live->set_pack_order(lua_bind::caller_mod_id(L), std::move(ids), &err);
+    lua_pushboolean(L, ok ? 1 : 0);
+    if (!ok) {
+        lua_pushlstring(L, err.data(), err.size());
+        return 2;
+    }
+    return 1;
+}
+
+int lua_catalog_get_pack_order(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* live = host ? host->service<LiveCatalogService>() : nullptr;
+    lua_newtable(L);
+    if (!live) return 1;
+    const auto ids = live->get_pack_order();
+    lua_Integer idx = 1;
+    for (const auto& id : ids) {
+        lua_pushlstring(L, id.data(), id.size());
+        lua_rawseti(L, -2, idx++);
+    }
+    return 1;
+}
+
+int lua_catalog_get_difficulty_unlocks(lua_State* L) {
+    const std::string_view song_id = lua_bind::arg_sv(L, 1);
+    auto* host = lua_bind::get_host(L);
+    auto* live = host ? host->service<LiveCatalogService>() : nullptr;
+    lua_createtable(L, 5, 2);
+    if (!live || song_id.empty()) {
+        lua_pushboolean(L, 0);
+        lua_setfield(L, -2, "valid");
+        lua_pushboolean(L, 1);
+        lua_setfield(L, -2, "song_unlocked");
+        return 1;
+    }
+    const auto info = live->query_song_unlock_state(song_id);
+    lua_pushboolean(L, info.valid ? 1 : 0);
+    lua_setfield(L, -2, "valid");
+    lua_pushboolean(L, info.song_unlocked ? 1 : 0);
+    lua_setfield(L, -2, "song_unlocked");
+    for (int rc = 0; rc < 5; ++rc) {
+        if (info.diff_present[rc]) {
+            lua_pushboolean(L, info.diff_unlocked[rc] ? 1 : 0);
+            lua_rawseti(L, -2, rc);
+        }
+    }
+    return 1;
+}
+
 #include "generated/idl_live_catalog_lua_bind.generated.hpp"
 
 namespace lua_bind {

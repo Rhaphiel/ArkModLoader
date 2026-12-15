@@ -2,7 +2,7 @@
 
 ArkModLoader 在代码组织上划分为四层单向依赖，并通过 `tools/audit_sdk_static.py` 对常见越层引用进行静态检查，尽量减少游戏偏移、底层 Hook、运行时服务与脚本引擎之间的耦合。
 
-> 注：本项目处于 `3.1.0-beta` 测试阶段，以下文档描述的是当前仓库的实现结构；Android `arm64-v8a` 为主力测试平台，iOS `arm64` 已提供初步可用性（完成核心架构、静态 FMOD 音频引擎、AOT 静态虚表桥、免越狱 IPA 注入打包流程与 vPhone iOS 27.0.1 联调验证）。
+> 注：本项目处于 `3.2.0-beta` 测试阶段，以下文档描述的是当前仓库的实现结构；Android `arm64-v8a` 为主力测试平台，iOS `arm64` 已提供初步可用性（完成核心架构、原生离线 WebView 子系统、静态 FMOD 音频引擎、AOT 静态虚表桥、免越狱 IPA 注入打包流程与 vPhone iOS 27.0.1 联调验证）。
 
 ## 一、四层单向依赖结构
 
@@ -10,11 +10,11 @@ ArkModLoader 在代码组织上划分为四层单向依赖，并通过 `tools/au
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  生态层：用户 Lua/Wasm Mod · 内置 ark.mod_manager v1.2.1 · 8 个 C-ABI 扩展 │
 ├─────────────────────────────────────────────────────────────────────────┤
-│  双端 SDK 层：ark_lua_projection (48 NS / 818 API) │ C-ABI v2.2 + ark_sdk_cpp │
+│  双端 SDK 层：ark_lua_projection (49 NS / 846 API) │ C-ABI v2.2 + ark_sdk_cpp │
 │              LuaScriptHost + ark_stdlib + WAMR 解释器│ (仅依赖 sdk/c_api/)      │
 ├─────────────────────────────────────────────────────────────────────────┤
 │  运行时宿主层 (runtime/)：RuntimeHost · ModuleRegistry (DAG) · TypedEventBus │
-│  三层领域治理 (mechanism / game_adaptation / composition) · 30 个接口 Port   │
+│  三层领域治理 (mechanism / game_adaptation / composition) · 31 个接口 Port   │
 ├─────────────────────────────────────────────────────────────────────────┤
 │  版本适配层 (bindings/)：ark_arcaea_bindings                                  │
 │  ArkBind 生成布局与视图 · Schema v3.1 BindingProfile · ResolvedBindings      │
@@ -30,7 +30,7 @@ ArkModLoader 在代码组织上划分为四层单向依赖，并通过 `tools/au
 
 1. **`core/` 与游戏布局解耦**：`ark_fabric` 与 `ark_loader` 不存放具体 Arcaea 结构体偏移或内嵌 Profile。
 2. **`bindings/` 集中维护偏移与符号**：`runtime/` 与 `extensions/` 开启 `ARK_RUNTIME_FORBID_RAW_BINDING_OFFSETS`，避免业务代码中直接硬编码 `base + 0x...`。
-3. **内核服务模块不依赖 Lua**：27 个内核模块不直接 `#include <lua.h>`，Lua 绑定统一放在组合层 `ark_lua_projection`。
+3. **内核服务模块不依赖 Lua**：28 个内核模块不直接 `#include <lua.h>`，Lua 绑定统一放在组合层 `ark_lua_projection`。
 4. **独立第一方扩展不链接内核库**：`extensions/` 下的 8 个扩展仅引用 `sdk/c_api/` 与 `sdk/cpp/ark_sdk.hpp`，经 `ModBus` 调用宿主能力，仅导出 3 个 C 符号。
 
 ---
@@ -78,11 +78,11 @@ ArkModLoader 在代码组织上划分为四层单向依赖，并通过 `tools/au
 ## 四、模块化运行时宿主 (`runtime/`)
 
 ### 1. `module.yaml` 三层领域治理与接口端口
-`runtime/` 下共有 **36 个构建目标**（6 个基础设施库 [含 `wasm_host`]、27 个内核服务模块、3 个组合层），全部通过 `module.yaml` 显式声明 `domain_tier`（`mechanism` 通用机制层不得依赖 `ark_arcaea_bindings`、`game_adaptation` 游戏适配层可依赖 `ark_arcaea_bindings`、`composition` 组合层负责胶水与投影）以及依赖、端口（**30 个 `I*Port`**，含 `ILiveChartPort`、`IGameplaySandboxPort`、`IParserExtensionPort` 与 `IUiTreePort`）、绑定键和 Lua 注册入口。核心大服务按职责解耦并拆分为独立单元（`LiveCatalogService` 拆出 `CatalogTreeAdapter`、`live_catalog_hooks.cpp`、`live_catalog_transactions.cpp` 及 `live_catalog_{packs,songs,assets}.cpp`；`ParserExtensionService` 拆分为 `parser_extension_{service,pipeline,objects,consumers}.cpp`；`PlatformBridgeService` 拆出 `platform_store_watcher.cpp`；`HotReloadManager` 通过无锁持有的 `LifecycleGate` 串行化生命周期事务并拆出 `install_transaction_engine.cpp`、`full_backup.cpp`、`reload_plan.cpp`、`mod_trust_verifier.cpp` 与 `system_bundle_provisioner.cpp`；`ui_service`/`chart_pipeline`/`net_service` 及 `ios_platform_bridge` 均已拆分为 `< 1,000` 行职责单元；内置管理器字体与脚本拆分为独立编译单元并由 `runtime/host/builtin_mod_bundle.cpp` 负责缓存与分块解压）。运行 `python tools/gen_module_topology.py` 可生成 `cmake/runtime_modules.generated.cmake` 与依赖注入代码。
+`runtime/` 下共有 **37 个构建目标**（6 个基础设施库 [含 `wasm_host`]、28 个内核服务模块 [含 `webview_service`]、3 个组合层），全部通过 `module.yaml` 显式声明 `domain_tier`（`mechanism` 通用机制层不得依赖 `ark_arcaea_bindings`、`game_adaptation` 游戏适配层可依赖 `ark_arcaea_bindings`、`composition` 组合层负责胶水与投影）以及依赖、端口（**31 个 `I*Port`**，含 `IWebViewPort`、`ILiveChartPort`、`IGameplaySandboxPort`、`IParserExtensionPort` 与 `IUiTreePort`）、绑定键和 Lua 注册入口。核心大服务按职责解耦并拆分为独立单元（`LiveCatalogService` 拆出 `CatalogTreeAdapter`、`live_catalog_hooks.cpp`、`live_catalog_transactions.cpp` 及 `live_catalog_{packs,songs,assets}.cpp`；`ParserExtensionService` 拆分为 `parser_extension_{service,pipeline,objects,consumers}.cpp`；`PlatformBridgeService` 拆出 `platform_store_watcher.cpp`；`HotReloadManager` 通过无锁持有的 `LifecycleGate` 串行化生命周期事务并拆出 `install_transaction_engine.cpp`、`full_backup.cpp`、`reload_plan.cpp`、`mod_trust_verifier.cpp` 与 `system_bundle_provisioner.cpp`；`ui_service`/`chart_pipeline`/`net_service` 及 `ios_platform_bridge` 均已拆分为 `< 1,000` 行职责单元；内置管理器字体与脚本拆分为独立编译单元并由 `runtime/host/builtin_mod_bundle.cpp` 负责缓存与分块解压）。运行 `python tools/gen_module_topology.py` 可生成 `cmake/runtime_modules.generated.cmake` 与依赖注入代码。
 
 ### 2. Boot-0 / Boot-1 / Boot-2 启动流程
 - **Boot-0**：先恢复中断的整机备份事务（`recover_interrupted_restore`，早于目录创建与配置读取），再初始化日志与配置、读取崩溃记录决定是否进入安全模式、加载 `BindingProfile` 并恢复中断的安装事务（`recover_interrupted_installs`）。
-- **Boot-1**：按拓扑顺序初始化 27 个内核模块，并通过 `CapabilityGraph` 逐项评估绑定满足情况，缺失非关键绑定时对相关能力做局部降级。
+- **Boot-1**：按拓扑顺序初始化 28 个内核模块，并通过 `CapabilityGraph` 逐项评估绑定满足情况，缺失非关键绑定时对相关能力做局部降级。
 - **Boot-2**：在安全模式门控下加载 8 个第一方扩展与用户 Mod（原生扩展在进入 `ark_mod_init()` 前强制校验 `ark_mod_min_api_version` 与宿主 ABI；单 Mod 依赖不满足时仅跳过该 Mod 及其下游；声明 `safe_mode_required` 的扩展与 `ops` 扩展组在安全模式下保持存活，除非自身被隔离）；进入稳定帧循环后调用 `CrashGuard::mark_boot_stable()`。
 
 ### 3. 线程与生命周期约定
@@ -93,11 +93,11 @@ ArkModLoader 在代码组织上划分为四层单向依赖，并通过 `tools/au
 
 ## 五、双端 SDK 与 IDL (`sdk/`)
 
-公开接口集中在 `sdk/idl/*.yaml`（29 个领域文件），通过 `python tools/sdk_idl.py` 同步生成：
+公开接口集中在 `sdk/idl/*.yaml`（30 个领域文件），通过 `python tools/sdk_idl.py` 同步生成：
 
 | 生成文件 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| C11 ABI 头文件 | `sdk/c_api/*.h`（30 张接口表 / 517 C 函数 / 20 枚举） | C-ABI v2.2 声明（严格向后兼容 `abi_v2.0.lock.json` 与布局检查宏） |
+| C11 ABI 头文件 | `sdk/c_api/*.h`（31 张接口表 / 528 C 函数 / 21 枚举） | C-ABI v2.2 声明（严格向后兼容 `abi_v2.0.lock.json` 与布局检查宏） |
 | 胶水与绑定代码 | `runtime/**/generated/`、`extensions/**/generated/` | Lua 绑定注册表、封送代码、Wasm Host Imports 与 ModBus 适配器 |
 | Wasm Guest SDK | `sdk/wasm/c/ark_wasm.h`、`sdk/wasm/cpp/ark_wasm_sdk.hpp` | 供 Freestanding C/C++20 与 Rust Wasm Mod 调用的宿主导入声明与二进制交换封装 |
 | IDE 类型存根 | `sdk/lua_meta/ark.meta.lua` | 供 LuaLS (`sumneko.lua`) 提供补全与类型提示 |

@@ -2,6 +2,9 @@
 // Source: runtime/lua_projection/audio_lua_bind.cpp
 
 int lua_audio_extract_waveform(lua_State* L);
+int lua_audio_acquire_bgm_control(lua_State* L);
+int lua_audio_release_bgm_control(lua_State* L);
+int lua_audio_stop_all_bgm(lua_State* L);
 
 [[maybe_unused]] inline void encode_waveform_result(lua_State* L, const WaveformResult& value) {
     lua_createtable(L, 0, 7);
@@ -398,6 +401,9 @@ static void idl_register_audio(ILuaBindingRegistrar& reg) {
         {"get_rate_status", lua_audio_get_rate_status, ARK_CAP_AUDIO_CONTROL, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "() -> table", "2.3", "Return requested and applied timeline rates, source_override, source_rate (source ms per media ms), PitchShift stages and fallback diagnostics", false, LuaApiStability::Stable},
         {"extract_waveform", lua_audio_extract_waveform, ARK_CAP_AUDIO_CONTROL, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(source: table, opts?: table, callback: fun(res: table)) -> integer?, string?", "1.1", "Asynchronously extract normalized peak/RMS audio waveform envelope on a background worker with LRU caching", false, LuaApiStability::Stable},
         {"set_bgm_source_override", lua_audio_set_bgm_source_override, ARK_CAP_AUDIO_CONTROL, LuaAccessTier::OfflineOnly, LuaThreadAffinity::MainGl, "(song_id: string, difficulty: integer, rate: number, host_audio_path?: string) -> boolean", "1.1", "Register or clear a pre-rendered local BGM asset on the original source timeline for a song, difficulty, and playback rate", false, LuaApiStability::Experimental},
+        {"acquire_bgm_control", lua_audio_acquire_bgm_control, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "() -> boolean", "3.2", "Acquire exclusive BGM control, suppressing native menu/song-select BGM overlaps until released", false, LuaApiStability::Stable},
+        {"release_bgm_control", lua_audio_release_bgm_control, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "() -> boolean", "3.2", "Release exclusive BGM control held by the calling mod", false, LuaApiStability::Stable},
+        {"stop_all_bgm", lua_audio_stop_all_bgm, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "() -> boolean", "3.2", "Pause and mute all native FMOD BGM slots cleanly without invalidating AudioManager handles", false, LuaApiStability::Stable},
     };
     reg.register_namespace({"audio", k_audio_functions, std::size(k_audio_functions), "0.1", "FMOD BGM/SFX playback, rate control, and SFX resolvers", LuaApiStability::Stable});
 }

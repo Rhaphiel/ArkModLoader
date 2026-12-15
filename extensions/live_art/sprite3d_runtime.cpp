@@ -591,9 +591,12 @@ void StandaloneLiveArtExtension::process_pending_background_attachments() {
             return;
         }
         for (auto& sc : active_bg_scenes_) {
-            if (!sc.attached && pending_bg_rebind_) {
-                todo.push_back(sc);
-            } else if (sc.attached && sc.scene_name == "MainMenuScene") {
+            if (!sc.attached) {
+                if (pending_bg_rebind_ || ++sc.watch_ticks >= 6) {
+                    sc.watch_ticks = 0;
+                    todo.push_back(sc);
+                }
+            } else if (sc.scene_name == "MainMenuScene") {
                 if (++sc.watch_ticks >= 15) {
                     sc.watch_ticks = 0;
                     watch_main_menus.push_back(sc);
@@ -719,6 +722,11 @@ void StandaloneLiveArtExtension::on_scene_enter(std::string_view scene_name, uin
         for (auto& sc : active_bg_scenes_) {
             if (sc.raw_scene == raw_scene) sc.attached = true;
         }
+    } else {
+        // Scene partner sprites may be built after onEnter (e.g. returning to MainMenuScene);
+        // keep pending_bg_rebind_ active so process_pending_background_attachments() attaches cleanly.
+        std::lock_guard lock(mutex_);
+        pending_bg_rebind_ = true;
     }
 }
 

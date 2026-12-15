@@ -83,6 +83,34 @@ class ToolsSelfTestSuite(unittest.TestCase):
     def test_ipc_dap_adapter_self_test(self) -> None:
         self._assert_tool_ok("tools/ipc_client/ark_dap_adapter.py", "--self-test")
 
+    def test_webview_dev_preview_self_test(self) -> None:
+        self._assert_tool_ok("tools/webview_dev_preview.py", "--self-test")
+
+    def test_watch_files_includes_web_assets(self) -> None:
+        import sys as _sys
+
+        ipc_dir = str(TOOLS_DIR / "ipc_client")
+        if ipc_dir not in _sys.path:
+            _sys.path.insert(0, ipc_dir)
+        import ark_dev_cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "mod.json").write_text('{"id":"demo.web"}', encoding="utf-8")
+            (root / "main.lua").write_text("return true", encoding="utf-8")
+            (root / "ui").mkdir()
+            (root / "ui" / "index.html").write_text("<h1>Hi</h1>", encoding="utf-8")
+            (root / "ui" / "styles.css").write_text("body{}", encoding="utf-8")
+            (root / "ui" / "app.js").write_text("console.log(1);", encoding="utf-8")
+            (root / "ui" / "icon.svg").write_text("<svg/>", encoding="utf-8")
+            (root / "ui" / "ignore.bin").write_bytes(b"\x00\x01")
+            watched = ark_dev_cli.watch_files(root)
+            self.assertIn("ui/index.html", watched)
+            self.assertIn("ui/styles.css", watched)
+            self.assertIn("ui/app.js", watched)
+            self.assertIn("ui/icon.svg", watched)
+            self.assertNotIn("ui/ignore.bin", watched)
+
     def test_audit_runtime_ast_self_test_and_contracts(self) -> None:
         self._assert_tool_ok("tools/audit_runtime_ast.py", "--self-test")
 
@@ -160,6 +188,7 @@ class ToolsSelfTestSuite(unittest.TestCase):
                 "sprite_atlas.py",
                 "validate_schemas.py",
                 "wasm_project.py",
+                "webview_dev_preview.py",
             ):
                 shutil.copy2(REPO_ROOT / "tools" / mod_name, site_dir / mod_name)
             schema_pkg = site_dir / "ark_schemas"

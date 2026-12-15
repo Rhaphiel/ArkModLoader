@@ -118,6 +118,7 @@ std::optional<CatalogSong> parse_song_object(const JsonVal& v, bool is_custom) {
             if (!dv.is_obj()) continue;
             CatalogDifficulty d;
             if (const auto* f = dv.find("ratingClass")) d.rating_class = static_cast<int32_t>(f->as_num());
+            if (const auto* f = dv.find("ratingClassAlias")) d.rating_class_alias = static_cast<int32_t>(f->as_num());
             if (const auto* f = dv.find("chartDesigner")) d.chart_designer = f->as_str();
             if (const auto* f = dv.find("jacketDesigner")) d.jacket_designer = f->as_str();
             if (const auto* f = dv.find("rating")) d.rating = static_cast<int32_t>(f->as_num());

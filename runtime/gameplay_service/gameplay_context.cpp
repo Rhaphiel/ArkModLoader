@@ -145,7 +145,13 @@ void GameplayContext::detach_game_scene(void* game_scene) {
         const bool was_blank = blank_sandbox_.exchange(false, std::memory_order_acq_rel);
         resume_after_freeze_ = false;
         blank_hidden_render_notes_.clear();
-        if (was_blank) notify_blank_sandbox_state(false);
+        if (was_blank) {
+            if (audio_) {
+                audio_->set_native_bgm_suppressed(false);
+                (void)audio_->stop_all_bgm();
+            }
+            notify_blank_sandbox_state(false);
+        }
         if (note_pipeline_) note_pipeline_->forget_scene_notes(detached);
         if (telemetry_) telemetry_->set_finish_suppressed(detached, false);
         clear_gauge_override();

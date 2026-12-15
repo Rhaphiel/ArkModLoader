@@ -99,6 +99,6 @@ ARK_SDK_PLUGIN_EXPORT void ark_mod_shutdown() {
 ## 五、C-ABI 接口表参考
 
 - [宿主内核接口表（12 表）](/api/c-abi-host)：`ArkHostAPI`、`ArkShadowVTableAPI`、`ArkDispatchAPI`、`ArkEventV2API`、`ArkHostVfsAPI`、`ArkHostLifecycleAPI`、`ArkHostHookAPI`、`ArkHostBindingAPI`、`ArkHostBindingMetaAPI`、`ArkHostLuaBridgeAPI`、`ArkHostJsonAPI`、`ArkCapabilitiesAPI`
-- [运行时服务接口表（11 表）](/api/c-abi-runtime)：玩法、3D 几何、谱面管线、曲库、输入管线、UI 树、图形媒体、平台桥接、I18n/主题、运行时综合服务、沙箱网络
+- [运行时服务接口表（12 表）](/api/c-abi-runtime)：玩法、3D 几何、谱面管线、曲库、输入管线、UI 树、图形媒体、平台桥接、离线 WebView UI（`ArkWebViewAPI`）、I18n/主题、运行时综合服务、沙箱网络
 - [第一方扩展接口表（7 表）](/api/c-abi-extensions)：动态立绘、搭档技能、剧情/VN、段位/修饰符、回放/Ghost、崩溃诊断、社区自更新
 - [领域事件目录（23 事件）](/api/events-catalog)：所有 ModBus 二进制主题、结构标签与线程要求

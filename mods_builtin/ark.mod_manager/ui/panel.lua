@@ -5,10 +5,14 @@
 local common     = require("ui.common")
 local toolbox    = require("ui.toolbox")
 local mod_detail = require("ui.mod_detail")
+local web_panel  = require("ui.web_panel")
 
 local M = {}
 
 function M.close_panel()
+    if web_panel and web_panel.is_open and web_panel.is_open() then
+        web_panel.close()
+    end
     local state = common.state
     common.clear_modal_buttons()
     ark.ui.pop_modal(common.MOD_MODAL_ID)
@@ -69,13 +73,25 @@ function M.rebuild_panel(keep_scroll)
     state.saved_list_scroll  = saved_list_scroll
     state.pending_delete_id  = saved_del
     state.pending_consent_id = saved_consent
-    M.open_panel(true, saved_scroll, host_root)
+    M.open_panel(true, saved_scroll, host_root, true)
     state.rebuilding = false
 end
 
-function M.open_panel(skip_intro_anim, initial_scroll, host_root_override)
+function M.open_panel(skip_intro_anim, initial_scroll, host_root_override, force_cocos)
     local state = common.state
     local host_root = host_root_override or (state.panel_host_root ~= 0 and state.panel_host_root or state.scene_root)
+    if web_panel and web_panel.is_open and web_panel.is_open() then
+        web_panel.close()
+        return
+    end
+    if not force_cocos and not state.rebuilding and web_panel and web_panel.should_use_webview and web_panel.should_use_webview() then
+        local opened = web_panel.open(function()
+            M.open_panel(false, 0.0, host_root, true)
+        end)
+        if opened then
+            return
+        end
+    end
     if host_root == 0 or not ark.ui.is_valid(host_root) then return end
     if state.panel_open then
         M.close_panel()

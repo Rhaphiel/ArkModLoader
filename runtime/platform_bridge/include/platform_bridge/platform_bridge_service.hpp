@@ -303,6 +303,11 @@ public:
     [[nodiscard]] static ZipExtractResult extract_zip_secure(const std::string& zip_path,
                                                              const std::string& dest_dir);
 
+    /* Safe binary file copy for confined mod staging/data directories */
+    bool copy_import_file(const std::string& src_path,
+                          const std::string& dst_path,
+                          std::string* out_error = nullptr) const;
+
     /* Pure-C++ RFC 6234 SHA-256 */
     [[nodiscard]] static std::string sha256_bytes(const void* data, size_t len);
     [[nodiscard]] static std::optional<std::string> sha256_file(const std::string& path,
@@ -313,6 +318,11 @@ public:
                                                  std::string_view item_id,
                                                  const std::string& staged_dir,
                                                  std::string* out_error = nullptr);
+    std::optional<AssetStoreRecord> store_patch_file(std::string_view ns,
+                                                     std::string_view item_id,
+                                                     std::string_view rel_path,
+                                                     const std::string& src_path,
+                                                     std::string* out_error = nullptr);
     [[nodiscard]] std::optional<AssetStoreRecord> store_get(std::string_view ns,
                                                             std::string_view item_id) const;
     [[nodiscard]] std::vector<AssetStoreRecord> store_list(std::string_view ns) const;

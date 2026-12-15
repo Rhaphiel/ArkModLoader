@@ -220,6 +220,26 @@ public:
         return true;
     }
 
+    bool set_font(void* node, std::string_view font_path) override {
+        if (!node || !text_set_font_name_ || font_path.empty()) return false;
+        if (text_vt_ && canonical_vptr(node) != text_vt_) return false;
+        // Confine to clean relative VFS/game asset paths (reject absolute paths & traversal).
+        if (font_path.front() == '/' || font_path.front() == '\\' ||
+            font_path.find("..") != std::string_view::npos ||
+            font_path.find(':') != std::string_view::npos) {
+            return false;
+        }
+        std::string resolved(font_path);
+        if (vfs_) {
+            if (const auto hit = vfs_->resolve(font_path); hit && !hit->host_path.empty()) {
+                resolved = hit->host_path;
+            }
+        }
+        auto gs = make_borrowed_game_string(resolved);
+        text_set_font_name_(node, &gs);
+        return true;
+    }
+
     std::optional<std::string> get_text(void* node) override {
         if (!node || !text_get_string_ || !text_vt_ || canonical_vptr(node) != text_vt_) {
             return std::nullopt;
@@ -237,12 +257,38 @@ public:
              (deformable_sprite_vt_ && vtable == deformable_sprite_vt_));
         const bool is_image_view = image_view_vt_ && vtable == image_view_vt_ && image_view_load_texture_;
         if (!is_sprite && !is_image_view) return false;
-        // Load once through Cocos to validate the file before an in-place change.
-        if (!create_sprite(texture_path)) return false;
+        // Load once through Cocos to validate the file before an in-place change,
+        // and capture the standalone texture's natural dimensions for quad reset.
+        void* probe = create_sprite(texture_path);
+        if (!probe) return false;
+        const Vec2f tex_sz = get_content_size(probe);
         std::string owned(texture_path);
         auto gs = make_borrowed_game_string(owned);
         if (is_sprite) {
             sprite_set_texture_(node, &gs);
+            // If `node` previously had apply_sprite_atlas_frame() write custom sub-UVs
+            // directly into Sprite::_quad without updating Sprite::_rect, Cocos's
+            // setTexture(filename) may leave stale UVs/bounds when dimensions match.
+            // Explicitly restore full [0, 1] UVs and natural texture dimensions.
+            if (bindings_ && bindings_->gameplay.sprite_quad_offset != 0 &&
+                tex_sz.x > 0.5f && tex_sz.y > 0.5f) {
+                if (void* quad_ptr = bindings::CocosSpriteView(node, *bindings_).quad_ptr()) {
+                    struct SpriteQuadVertex {
+                        float x, y, z;
+                        uint8_t r, g, b, a;
+                        float u, v;
+                    };
+                    static_assert(sizeof(SpriteQuadVertex) == 24, "Cocos2d-x V3F_C4B_T2F must be 24 bytes");
+                    SpriteQuadVertex quad[4]{};
+                    std::memcpy(quad, quad_ptr, sizeof(quad));
+                    quad[0].x = 0.0f;     quad[0].y = tex_sz.y; quad[0].u = 0.0f; quad[0].v = 0.0f;
+                    quad[1].x = 0.0f;     quad[1].y = 0.0f;     quad[1].u = 0.0f; quad[1].v = 1.0f;
+                    quad[2].x = tex_sz.x; quad[2].y = tex_sz.y; quad[2].u = 1.0f; quad[2].v = 0.0f;
+                    quad[3].x = tex_sz.x; quad[3].y = 0.0f;     quad[3].u = 1.0f; quad[3].v = 1.0f;
+                    std::memcpy(quad_ptr, quad, sizeof(quad));
+                }
+                set_content_size(node, tex_sz.x, tex_sz.y);
+            }
         } else {
             image_view_load_texture_(node, &gs, 0);  // Widget::TextureResType::LOCAL
         }
@@ -431,6 +477,9 @@ public:
 
     void add_child(void* parent, void* child, int z_order) override {
         if (!parent || !child) return;
+        void* vptr = nullptr;
+        std::memcpy(&vptr, parent, sizeof(vptr));
+        if (!vptr) return;
         bindings::CocosNodeView(parent, *bindings_).add_child(child, z_order);
     }
 
@@ -644,9 +693,13 @@ private:
         if (!label || !text_set_font_name_ || !bindings_) return;
         const bindings::CocosWidgetView widget(label, *bindings_);
         if (vfs_) {
-            // Respect skin/theme mod VFS font overrides when updating existing game labels.
+            // Respect skin/theme mod VFS font overrides and explicit CJK fonts when updating existing labels.
             if (!force) {
                 if (const auto current = widget.text_font_name_view(); current && !current->empty()) {
+                    if (current->find("NotoSansCJK") != std::string_view::npos ||
+                        current->find("NanumBarunGothic") != std::string_view::npos) {
+                        return;
+                    }
                     if (const auto existing = vfs_->resolve(*current);
                         existing && existing->owner_mod_id != "ark.mod_manager") {
                         return;

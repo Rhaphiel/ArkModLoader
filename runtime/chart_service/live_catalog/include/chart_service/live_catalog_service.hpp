@@ -246,6 +246,23 @@ public:
                         std::string_view pack_id,
                         std::string_view host_image_path,
                         std::string* out_error = nullptr);
+    bool set_pack_hidden(std::string_view owner_mod_id,
+                         std::string_view pack_id,
+                         bool hidden,
+                         std::string* out_error = nullptr);
+    [[nodiscard]] bool is_pack_hidden(std::string_view pack_id) const;
+    [[nodiscard]] std::vector<std::string> list_hidden_pack_ids() const;
+    bool set_pack_order(std::string_view owner_mod_id,
+                        std::vector<std::string> ordered_pack_ids,
+                        std::string* out_error = nullptr);
+    [[nodiscard]] std::vector<std::string> get_pack_order() const;
+    struct SongDifficultyUnlockInfo {
+        bool valid = false;
+        bool song_unlocked = true;
+        bool diff_present[5]{false, false, false, false, false};
+        bool diff_unlocked[5]{true, true, true, true, true};
+    };
+    [[nodiscard]] SongDifficultyUnlockInfo query_song_unlock_state(std::string_view song_id) const;
     bool hot_register_song(const LiveSongSpec& spec, std::string* out_error = nullptr);
     bool hot_update_song(const LiveSongUpdateSpec& patch, std::string* out_error = nullptr);
     BatchCatalogResult hot_register_songs(const std::vector<LiveSongSpec>& specs);
@@ -394,6 +411,14 @@ private:
         std::map<std::string, std::optional<LiveSongSpec>> prior_songs;
     };
 
+    struct HiddenNativePackEntry {
+        void* pack_ptr = nullptr;
+        std::string pack_id;
+        size_t original_index = 0;
+        std::string prev_pack_id;
+        std::string next_pack_id;
+    };
+
     void log(ArkLogLevel level, std::string_view msg) const;
     bool run_on_gl_thread(std::function<bool(std::string*)> fn, std::string* out_error);
     static const std::string*& temp_songlist_override() noexcept;
@@ -407,6 +432,8 @@ private:
     bool unregister_mod_gl(std::string_view mod_id, std::string* out_error);
     bool hot_register_pack_gl(const LivePackSpec& spec, std::string* out_error);
     bool commit_pack_gl(const LivePackSpec& spec, const LivePackUpdateSpec* patch, std::string* out_error);
+    void* ensure_registered_pack_in_native_gl(std::string_view pack_id, void* list, std::string* out_error);
+    void materialize_registered_packs_gl(void* list);
     bool hot_unregister_pack_gl(std::string_view owner_mod_id,
                                 std::string_view pack_id,
                                 bool cascade_songs,
@@ -420,6 +447,16 @@ private:
                            std::string_view pack_id,
                            std::string_view host_image_path,
                            std::string* out_error);
+    bool set_pack_hidden_gl(std::string_view owner_mod_id,
+                            std::string_view pack_id,
+                            bool hidden,
+                            std::string* out_error);
+    bool sync_hidden_packs_to_native_gl(std::string* out_error = nullptr);
+    bool set_pack_order_gl(std::string_view owner_mod_id,
+                           std::vector<std::string> ordered_pack_ids,
+                           std::string* out_error);
+    bool sync_pack_order_to_native_gl(std::string* out_error = nullptr);
+    [[nodiscard]] bool is_pack_hidden_locked(std::string_view pack_id) const;
     bool hot_register_song_gl(const LiveSongSpec& spec, std::string* out_error);
     bool hot_update_song_gl(const LiveSongUpdateSpec& patch, std::string* out_error);
     BatchCatalogResult hot_register_songs_gl(const std::vector<LiveSongSpec>& specs);
@@ -480,6 +517,9 @@ private:
         uintptr_t favorite_add = 0;
         uintptr_t favorite_remove = 0;
         uintptr_t unlock_ctor = 0;
+        uintptr_t song_get_difficulty = 0;
+        uintptr_t diff_unlocked = 0;
+        uintptr_t song_unlocked = 0;
     } native_helpers_;
     void* (*host_operator_new_)(size_t) = nullptr;
     bool hooks_installed_ = false;
@@ -506,6 +546,16 @@ private:
     std::atomic<bool> has_custom_packs_{false};
     std::map<std::string, LivePackSpec> registered_packs_;
     std::set<std::string> custom_pack_ids_;
+    void* materialized_packs_catalogue_ = nullptr;
+    bool packs_sync_needed_ = false;
+    std::map<std::string, std::set<std::string>> hidden_packs_by_mod_;
+    void* hidden_packs_catalogue_ = nullptr;
+    std::map<std::string, HiddenNativePackEntry> detached_hidden_packs_;
+    bool hidden_packs_sync_needed_ = false;
+    std::string pack_order_owner_mod_;
+    std::vector<std::string> custom_pack_order_;
+    void* pack_order_catalogue_ = nullptr;
+    bool pack_order_sync_needed_ = false;
     std::unordered_set<const void*> created_custom_pack_ptrs_;
     std::unordered_set<const void*> retained_custom_pack_ptrs_;
     std::map<std::string, std::unordered_set<const void*>> custom_pack_ptrs_by_id_;

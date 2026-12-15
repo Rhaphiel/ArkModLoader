@@ -86,12 +86,57 @@ bool append_line_file(const fs::path& file, std::string_view line, std::string* 
 bool is_valid_https_origin(std::string_view url) {
     if (url.empty()) return true; // Clearing URL is allowed
     const bool is_https = url.starts_with("https://");
-    const bool is_loopback = url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
-    if (!is_https && !is_loopback) return false;
+    const bool is_http = url.starts_with("http://");
+    if (!is_https && !is_http) return false;
     const size_t scheme_end = url.find("://");
-    const std::string_view rest = url.substr(scheme_end + 3);
+    const std::string_view rest = url.substr(scheme_end + 3u);
     if (rest.empty()) return false;
-    return rest.find_first_of("?#@ \r\n\t") == std::string_view::npos;
+    if (rest.find_first_of("?#@\\ \r\n\t") != std::string_view::npos) return false;
+
+    const size_t slash = rest.find('/');
+    const std::string_view authority = (slash == std::string_view::npos) ? rest : rest.substr(0, slash);
+    if (authority.empty()) return false;
+
+    std::string_view host;
+    std::string_view port_str;
+    if (authority.front() == '[') {
+        const size_t close = authority.find(']');
+        if (close == std::string_view::npos || close <= 1u) return false;
+        host = authority.substr(1u, close - 1u);
+        if (close + 1u < authority.size()) {
+            if (authority[close + 1u] != ':') return false;
+            port_str = authority.substr(close + 2u);
+        }
+    } else {
+        const size_t colon = authority.rfind(':');
+        if (colon != std::string_view::npos) {
+            if (authority.find(':') != colon) return false; // Unbracketed IPv6 or extra colon
+            host = authority.substr(0, colon);
+            port_str = authority.substr(colon + 1u);
+        } else {
+            host = authority;
+        }
+    }
+    if (host.empty()) return false;
+    if (!port_str.empty()) {
+        if (port_str.size() > 5u) return false;
+        uint32_t port_num = 0;
+        for (char c : port_str) {
+            if (c < '0' || c > '9') return false;
+            port_num = port_num * 10u + static_cast<uint32_t>(c - '0');
+        }
+        if (port_num == 0u || port_num > 65535u) return false;
+    }
+
+    if (is_http) {
+        std::string lower_host(host);
+        std::transform(lower_host.begin(), lower_host.end(), lower_host.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lower_host != "127.0.0.1" && lower_host != "localhost" && lower_host != "::1") {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::string strip_trailing_slashes(std::string_view s) {

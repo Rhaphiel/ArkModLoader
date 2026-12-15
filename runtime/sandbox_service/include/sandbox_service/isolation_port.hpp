@@ -52,6 +52,18 @@ struct IsolationRuntimeStatus {
     bool community_mode_active = false;
 };
 
+struct NativeLocalScoreRecord {
+    std::string song_id;
+    int32_t difficulty = 2;
+    int32_t score = 0;
+    int32_t max_pure = 0;
+    int32_t pure = 0;
+    int32_t far = 0;
+    int32_t lost = 0;
+    int32_t clear_type = -1; // Native Arcaea clearType: 0=TL, 1=NC, 2=FR, 3=PM, 4=EC, 5=HC
+    int64_t date = 0;
+};
+
 /**
  * Narrow Pure-Virtual Service Port for Sandbox & Official-Server Isolation (`isolation`).
  */
@@ -126,6 +138,11 @@ public:
     virtual bool purge_custom_song_scores(const std::vector<std::string>& song_ids,
                                           std::string* out_error = nullptr) = 0;
     virtual size_t flush_pending_score_purges(std::string* out_error = nullptr) = 0;
+
+    /* Read-only snapshot of native local best scores & clear types from ScoreManager SQLite DB */
+    [[nodiscard]] virtual std::vector<NativeLocalScoreRecord> read_native_local_scores() const {
+        return {};
+    }
 
 private:
     std::atomic<bool> playfield_controlled_{false};

@@ -5,7 +5,7 @@
 #include <iterator>
 
 #ifndef ARK_LOADER_VERSION
-#define ARK_LOADER_VERSION "3.1.0-beta"
+#define ARK_LOADER_VERSION "3.1.1-beta"
 #endif
 
 namespace ark::runtime {

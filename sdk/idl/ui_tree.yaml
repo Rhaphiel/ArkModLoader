@@ -1108,6 +1108,25 @@ lua:
           auto_gate: false
           source_file: runtime/lua_projection/ui_fx_lua_bind.cpp
           c_equiv: ArkUiTreeAPI.set_handle_text
+        - name: set_font
+          bind:
+            service: IUiBridgePort
+            method: set_font
+            args:
+              - [handle, 1]
+              - [cstr, 2]
+            before_service: 2
+            result: bool
+          c_fn: lua_ui_set_font
+          capability: ARK_CAP_HUD_OVERLAY
+          tier: standard
+          thread: main_gl
+          since: "3.1"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/ui_fx_lua_bind.cpp
+          signature: "(node: integer, font_path: string) -> boolean"
+          doc: "Set TTF/OTF font asset path (game Fonts/* or VFS mod font) on a label node"
         - name: set_sprite_texture
           bind:
             service: IUiBridgePort
@@ -2260,6 +2279,39 @@ lua:
           c_equiv: ArkUiTreeAPI.update_layout
           signature: "(container: integer) -> boolean"
           doc: "Recompute child layout positions and scales for a layout-managed container"
+        - name: tap_node
+          c_fn: lua_ui_tap_node
+          capability: ARK_CAP_HUD_OVERLAY
+          tier: standard
+          thread: main_gl
+          since: "3.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/ui_fx_lua_bind.cpp
+          signature: "(node: integer) -> boolean"
+          doc: "Synthesize a native touch tap at the center of a Cocos2d-x node"
+        - name: intercept_node_tap
+          c_fn: lua_ui_intercept_node_tap
+          capability: ARK_CAP_HUD_OVERLAY
+          tier: standard
+          thread: main_gl
+          since: "3.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/ui_fx_lua_bind.cpp
+          signature: "(node: integer, on_tap: fun()) -> integer"
+          doc: "Intercept touches on a live Cocos2d-x node at GLView level before native widget dispatch"
+        - name: remove_node_interceptor
+          c_fn: lua_ui_remove_node_interceptor
+          capability: ARK_CAP_HUD_OVERLAY
+          tier: standard
+          thread: main_gl
+          since: "3.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/ui_fx_lua_bind.cpp
+          signature: "(id: integer) -> boolean"
+          doc: "Unregister a node tap interceptor created by ark.ui.intercept_node_tap"
     - path: ui.tree
       since: "0.6"
       doc: "Universal Cocos2d-x scene graph inspection and widget surgery"

@@ -39,6 +39,7 @@ sources:
   - runtime/lua_projection/ui_tree_lua_bind.cpp
   - runtime/lua_projection/vfs_lua_bind.cpp
   - runtime/lua_projection/wasm_lua_bind.cpp
+  - runtime/lua_projection/webview_lua_bind.cpp
 public_depends:
   - host_base
   - script_host

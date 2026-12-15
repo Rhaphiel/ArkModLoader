@@ -185,16 +185,20 @@ WasmImportContext* import_context(wasm_exec_env_t exec) {
 
 std::optional<std::span<uint8_t>> guest_bytes(wasm_exec_env_t exec, uint64_t raw_offset,
                                               uint64_t raw_size, uint32_t limit) {
+    if (raw_offset > std::numeric_limits<uint32_t>::max() ||
+        raw_size > std::numeric_limits<uint32_t>::max()) {
+        return std::nullopt;
+    }
     auto* instance = wasm_runtime_get_module_inst(exec);
     auto* context = import_context(exec);
     const auto offset = static_cast<uint32_t>(raw_offset);
     const auto size = static_cast<uint32_t>(raw_size);
     if (size > limit || !context || size > context->remaining_bytes) return std::nullopt;
-    context->remaining_bytes -= size;
     if (size == 0) return std::span<uint8_t>{};
     if (!wasm_runtime_validate_app_addr(instance, offset, size)) return std::nullopt;
     auto* ptr = static_cast<uint8_t*>(wasm_runtime_addr_app_to_native(instance, offset));
     if (!ptr) return std::nullopt;
+    context->remaining_bytes -= size;
     return std::span<uint8_t>(ptr, size);
 }
 

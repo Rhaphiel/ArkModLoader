@@ -151,6 +151,10 @@ public:
         return 0;
     }
     virtual void set_active_scene(std::string_view scene_name) { (void)scene_name; }
+    virtual bool simulate_native_tap_node(ArkNodeHandle node_handle) {
+        (void)node_handle;
+        return false;
+    }
 };
 
 } // namespace ark::runtime

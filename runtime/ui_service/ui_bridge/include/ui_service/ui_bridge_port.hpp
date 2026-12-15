@@ -251,6 +251,11 @@ public:
     [[nodiscard]] virtual std::optional<uint16_t> get_camera_mask(ArkNodeHandle h) const = 0;
     virtual bool set_shader_float(ArkNodeHandle h, std::string_view uniform_name, float value) = 0;
     virtual bool set_text(ArkNodeHandle h, std::string_view text) = 0;
+    virtual bool set_font(ArkNodeHandle h, std::string_view font_path) {
+        (void)h;
+        (void)font_path;
+        return false;
+    }
     [[nodiscard]] virtual std::optional<std::string> get_text(ArkNodeHandle h) const = 0;
     virtual bool set_sprite_texture(ArkNodeHandle h, std::string_view texture_path) = 0;
     virtual bool size_sprite(ArkNodeHandle h, float target_w, float target_h) = 0;

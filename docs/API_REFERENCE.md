@@ -4,8 +4,8 @@
 > Runtime reflection is also available directly inside Lua via `ark.registry.api_metadata([namespace], [stability])`.
 > For Lua ↔ C-ABI parity coverage, see [`docs/SDK_PARITY_REPORT.md`](SDK_PARITY_REPORT.md); for Lua stability guarantees, see [`ADR-003`](adr/ADR-003-lua-api-stability-policy.md).
 
-- **C-ABI Version**: `v2.2` (frozen) — `30` versioned tables, `517` C functions
-- **Lua SDK**: `48` namespaces (including root `ark`), `818` functions (`733` stable / `85` experimental / `0` deprecated), `17` root constants
+- **C-ABI Version**: `v2.2` (frozen) — `31` versioned tables, `528` C functions
+- **Lua SDK**: `49` namespaces (including root `ark`), `846` functions (`761` stable / `85` experimental / `0` deprecated), `17` root constants
 
 ## C-ABI Tables (`sdk/c_api/`)
 
@@ -31,6 +31,7 @@
 | `ArkUiTreeAPI` | [`ark_ui_tree_api.h`](../sdk/c_api/ark_ui_tree_api.h) | `ark:ui_tree` | `1.5` | 70 |
 | `ArkGraphicsMediaAPI` | [`ark_graphics_media_api.h`](../sdk/c_api/ark_graphics_media_api.h) | `ark:graphics_media` | `1.1` | 25 |
 | `ArkPlatformBridgeAPI` | [`ark_platform_bridge_api.h`](../sdk/c_api/ark_platform_bridge_api.h) | `ark:platform_bridge` | `1.5` | 26 |
+| `ArkWebViewAPI` | [`ark_webview_api.h`](../sdk/c_api/ark_webview_api.h) | `ark:webview` | `1.0` | 11 |
 | `ArkI18nThemeAPI` | [`ark_i18n_theme_api.h`](../sdk/c_api/ark_i18n_theme_api.h) | `ark:i18n_theme` | `1.0` | 11 |
 | `ArkRuntimeServicesAPI` | [`ark_runtime_services_api.h`](../sdk/c_api/ark_runtime_services_api.h) | `ark:runtime_services` | `1.8` | 60 |
 | `ArkLiveArtAPI` | [`ark_live_art_api.h`](../sdk/c_api/ark_live_art_api.h) | `ark:live_art` | `1.1` | 11 |
@@ -77,8 +78,8 @@
 | [`ark`](#ark) | 4 | `0.1` | Core ArkModLoader runtime info, logging, and constants |
 | [`ark.aff`](#arkaff) | 2 | `0.1` | AFF chart parsing, mutation, and serialization |
 | [`ark.anomaly`](#arkanomaly) | 5 | `0.1` | SpecialSceneModifier policies and timeline events |
-| [`ark.audio`](#arkaudio) | 24 | `0.1` | FMOD BGM/SFX playback, rate control, and SFX resolvers |
-| [`ark.catalog`](#arkcatalog) | 41 | `0.1` | Song/pack catalog lookup and hot registration |
+| [`ark.audio`](#arkaudio) | 27 | `0.1` | FMOD BGM/SFX playback, rate control, and SFX resolvers |
+| [`ark.catalog`](#arkcatalog) | 47 | `0.1` | Song/pack catalog lookup and hot registration |
 | [`ark.chart_pipeline`](#arkchart_pipeline) | 13 | `0.5` | 4-stage native chart compilation pipeline hooks |
 | [`ark.charts`](#arkcharts) | 1 | `0.1` | Custom chart registration and offline isolation |
 | [`ark.diagnostics`](#arkdiagnostics) | 9 | `1.2` | First-party launch diagnostics, crash log export & resumable HTTPS report uploader |
@@ -87,7 +88,7 @@
 | [`ark.fx`](#arkfx) | 11 | `0.1` | Frame-driven tween and visual effect presets |
 | [`ark.game`](#arkgame) | 77 | `0.1` | Live GameScene state, telemetry, timeline seek/rewind, and 3D tracks |
 | [`ark.gfx`](#arkgfx) | 21 | `0.5` | Dynamic GLSL shaders, screen FX, 3D quads, video, and presentation masks |
-| [`ark.history`](#arkhistory) | 8 | `0.2` | Offline play history, best scores, and clear lamps |
+| [`ark.history`](#arkhistory) | 9 | `0.2` | Offline play history, best scores, and clear lamps |
 | [`ark.hooks`](#arkhooks) | 10 | `0.2` | Observer, modifier, and exclusive replacement hook arbitration |
 | [`ark.i18n`](#arki18n) | 11 | `0.6` | Gettext .mo localization and string lookup overrides |
 | [`ark.input_pipeline`](#arkinput_pipeline) | 14 | `0.5` | Multi-touch gesture recognizers and dynamic hitboxes |
@@ -101,7 +102,7 @@
 | [`ark.object`](#arkobject) | 8 | `1.3` | Controlled managed/native object handle lifecycle (create, get/set field, construct, validate, atomic publish, release, inspect) |
 | [`ark.parser`](#arkparser) | 24 | `1.3` | Universal parser takeover (observe/transform/extend/replace), Unified IR, extension fields, validators & diagnostics |
 | [`ark.partners`](#arkpartners) | 19 | `0.6` | Custom partners, stat overrides, and polymorphic CharacterAbility hooks |
-| [`ark.platform`](#arkplatform) | 28 | `0.5` | Capability-gated native dialogs, SAF file pickers, ZIP, and asset store |
+| [`ark.platform`](#arkplatform) | 30 | `0.5` | Capability-gated native dialogs, SAF file pickers, ZIP, and asset store |
 | [`ark.play`](#arkplay) | 6 | `0.1` | Programmatic play launch, intro cutscene hooks, and result listeners |
 | [`ark.profile`](#arkprofile) | 4 | `0.2` | Offline player profile display state |
 | [`ark.reflect`](#arkreflect) | 5 | `2.2` | Whitelist-driven controlled engine reflection (ark.reflect). Read-only inspection requires engine_reflect; field writes, mutating calls, and virtual method hooks strictly require ARK_SANDBOX_OFFLINE + NOT SAVED + OnlineSyncIsolator isolation. |
@@ -114,13 +115,14 @@
 | [`ark.storage`](#arkstorage) | 15 | `0.1` | Per-mod sandboxed persistent key-value storage |
 | [`ark.story`](#arkstory) | 44 | `0.3` | Custom story routes, VN playback, and native VN asset hooks |
 | [`ark.theme`](#arktheme) | 10 | `0.6` | Multi-mod UI theme tokens and asset overrides |
-| [`ark.ui`](#arkui) | 88 | `0.1` | Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing |
+| [`ark.ui`](#arkui) | 92 | `0.1` | Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing |
 | [`ark.ui.csb`](#arkuicsb) | 4 | `0.6` | CSB load interception and declarative node patching |
 | [`ark.ui.tree`](#arkuitree) | 26 | `0.6` | Universal Cocos2d-x scene graph inspection and widget surgery |
 | [`ark.unlocks`](#arkunlocks) | 6 | `0.1` | Custom song unlock rules (never bypasses official DRM) |
 | [`ark.updater`](#arkupdater) | 7 | `1.2` | First-party Ed25519-verified community updater (L1 hot-updates + L2 Android APK / iOS IPA repacking) |
 | [`ark.vfs`](#arkvfs) | 15 | `0.1` | Virtual file system asset mounting and resolution |
 | [`ark.wasm`](#arkwasm) | 1 | `2.5` | Call a metered export in this Mod's WebAssembly instance with an optional binary payload |
+| [`ark.webview`](#arkwebview) | 12 | `1.2` | Sandboxed offline OS WebView surfaces for Mod popups, config UIs, and custom scenes |
 | [`ark.world`](#arkworld) | 18 | `0.3` | Offline custom World Mode chapters, maps, step formulas, and rewards |
 
 ## Root Constants
@@ -207,6 +209,9 @@ FMOD BGM/SFX playback, rate control, and SFX resolvers *(since `0.1`)*
 | `ark.audio.get_rate_status` | `stable` | `standard` | `ARK_CAP_AUDIO_CONTROL` | `main_gl` | `2.3` | - | `() -> table` — Return requested and applied timeline rates, source_override, source_rate (source ms per media ms), PitchShift stages and fallback diagnostics |
 | `ark.audio.extract_waveform` | `stable` | `standard` | `ARK_CAP_AUDIO_CONTROL` | `main_gl` | `1.1` | - | `(source: table, opts?: table, callback: fun(res: table)) -> integer?, string?` — Asynchronously extract normalized peak/RMS audio waveform envelope on a background worker with LRU caching |
 | `ark.audio.set_bgm_source_override` | `experimental` | `offline` | `ARK_CAP_AUDIO_CONTROL` | `main_gl` | `1.1` | `ArkRuntimeServicesAPI.audio_set_bgm_source_override` | `(song_id: string, difficulty: integer, rate: number, host_audio_path?: string) -> boolean` — Register or clear a pre-rendered local BGM asset on the original source timeline for a song, difficulty, and playback rate |
+| `ark.audio.acquire_bgm_control` | `stable` | `standard` | - | `main_gl` | `3.2` | - | `() -> boolean` — Acquire exclusive BGM control, suppressing native menu/song-select BGM overlaps until released |
+| `ark.audio.release_bgm_control` | `stable` | `standard` | - | `main_gl` | `3.2` | - | `() -> boolean` — Release exclusive BGM control held by the calling mod |
+| `ark.audio.stop_all_bgm` | `stable` | `standard` | - | `main_gl` | `3.2` | - | `() -> boolean` — Pause and mute all native FMOD BGM slots cleanly without invalidating AudioManager handles |
 
 ## `ark.catalog`
 
@@ -236,6 +241,9 @@ Song/pack catalog lookup and hot registration *(since `0.1`)*
 | `ark.catalog.hot_update_pack` | `stable` | `standard` | - | `main_gl` | `2.2` | `ArkLiveCatalogAPI.hot_update_pack` | `(pack_id: string, patch: table) -> boolean, string?` — Hot-update a mod-owned custom pack's JSON metadata, cover, custom category, or ordering |
 | `ark.catalog.move_custom_song` | `stable` | `standard` | - | `main_gl` | `2.2` | `ArkLiveCatalogAPI.move_custom_song` | `(song_id: string, target_pack_id: string) -> boolean, string?` — Move a mod-owned custom song between custom packs (refuses official songs and packs) |
 | `ark.catalog.set_pack_cover` | `stable` | `standard` | - | `main_gl` | `2.2` | `ArkLiveCatalogAPI.set_pack_cover` | `(pack_id: string, host_image_path: string) -> boolean, string?` — Attach or replace a custom pack's cover image via scoped VFS routing |
+| `ark.catalog.set_pack_hidden` | `stable` | `standard` | - | `main_gl` | `3.1` | - | `(pack_id: string, hidden: boolean) -> boolean, string?` — Hide or restore a pack in the live native pack list without mutating packs_by_id or official unlocks; automatically restored when the calling mod unloads |
+| `ark.catalog.is_pack_hidden` | `stable` | `standard` | - | `main_gl` | `3.1` | - | `(pack_id: string) -> boolean` — Return true if the given pack_id is currently hidden from the live native pack list by any active mod |
+| `ark.catalog.list_hidden_packs` | `stable` | `standard` | - | `main_gl` | `3.1` | - | `() -> string[]` — Return sorted pack IDs currently hidden from the live native pack list |
 | `ark.catalog.hot_register_song` | `stable` | `standard` | - | `main_gl` | `0.1` | `ArkLiveCatalogAPI.hot_register_song` |  |
 | `ark.catalog.hot_update_song` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `(song_id: string, patch: table) -> boolean, string?` — Atomically update a hot-registered custom song's JSON metadata, pack assignment, or mounted assets in place, preserving prior state on failure. |
 | `ark.catalog.get_revision` | `stable` | `standard` | - | `main_gl` | `1.3` | - | `() -> integer` — Return the current monotonic catalog revision for optimistic concurrency checks. |
@@ -255,6 +263,9 @@ Song/pack catalog lookup and hot registration *(since `0.1`)*
 | `ark.catalog.on_collision_notice` | `experimental` | `standard` | - | `main_gl` | `0.1` | `ArkLiveCatalogAPI.on_collision_notice` |  |
 | `ark.catalog.unregister_collision_notice` | `experimental` | `standard` | - | `main_gl` | `0.1` | `ArkLiveCatalogAPI.unregister_collision_notice` |  |
 | `ark.catalog.live_status` | `stable` | `standard` | - | `main_gl` | `0.1` | - |  |
+| `ark.catalog.set_pack_order` | `stable` | `standard` | - | `main_gl` | `3.2` | - | `(pack_ids: string[]) -> boolean, string?` — Reorder the live native Arcaea pack list to match a custom pack ID sequence |
+| `ark.catalog.get_pack_order` | `stable` | `standard` | - | `main_gl` | `3.2` | - | `() -> string[]` — Return the currently active custom pack ID order override |
+| `ark.catalog.get_difficulty_unlocks` | `stable` | `standard` | - | `main_gl` | `3.2` | - | `(song_id: string) -> table` — Query live native per-difficulty unlock state (0..4) for a song via SongDifficulty::isUnlocked |
 
 ## `ark.chart_pipeline`
 
@@ -466,6 +477,7 @@ Offline play history, best scores, and clear lamps *(since `0.2`)*
 | `ark.history.clear_chart` | `stable` | `standard` | - | `main_gl` | `0.2` | - |  |
 | `ark.history.compute_grade` | `stable` | `standard` | - | `main_gl` | `0.2` | - |  |
 | `ark.history.compute_clear_lamp` | `stable` | `standard` | - | `main_gl` | `0.2` | - |  |
+| `ark.history.list_native_bests` | `stable` | `standard` | - | `main_gl` | `3.2` | - | `() -> table[]` — Read native Arcaea local best scores and clear types from ScoreManager SQLite storage |
 
 ## `ark.hooks`
 
@@ -795,6 +807,8 @@ Capability-gated native dialogs, SAF file pickers, ZIP, and asset store *(since 
 | `ark.platform.extract_zip_secure` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `0.5` | `ArkPlatformBridgeAPI.extract_zip_secure` |  |
 | `ark.platform.sha256_file` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `0.5` | `ArkPlatformBridgeAPI.sha256_file` |  |
 | `ark.platform.store_commit` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `0.5` | `ArkPlatformBridgeAPI.store_commit` |  |
+| `ark.platform.copy_import_file` | `stable` | `privileged` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `3.1` | - | `(src_path: string, dst_path: string) -> boolean, string?` — Safely copy a non-executable binary file from staging, asset store, or mod private data into staging or mod private data (max 256 MiB, atomic write) |
+| `ark.platform.store_patch_file` | `stable` | `privileged` | `ARK_CAP_FILE_IMPORT` | `main_gl` | `3.1` | - | `(namespace: string, item_id: string, rel_path: string, src_path?: string) -> table?, string?` — Atomically add, replace, or remove (when src_path is nil/empty) a single file in an existing asset store item, creating a new SHA-256 verified revision |
 | `ark.platform.store_get` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `0.5` | `ArkPlatformBridgeAPI.store_get` |  |
 | `ark.platform.store_list` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `0.5` | - |  |
 | `ark.platform.store_delete` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `0.5` | `ArkPlatformBridgeAPI.store_delete` |  |
@@ -1117,6 +1131,7 @@ Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing *(since `
 | `ark.ui.load_csb` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `0.1` | - |  |
 | `ark.ui.create_label` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `0.1` | `ArkUiTreeAPI.create_label` |  |
 | `ark.ui.set_text` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `0.1` | `ArkUiTreeAPI.set_handle_text` |  |
+| `ark.ui.set_font` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `3.1` | - | `(node: integer, font_path: string) -> boolean` — Set TTF/OTF font asset path (game Fonts/* or VFS mod font) on a label node |
 | `ark.ui.set_sprite_texture` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `0.1` | - |  |
 | `ark.ui.create_dialog_panel` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `0.1` | - |  |
 | `ark.ui.create_button` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `0.1` | - |  |
@@ -1177,6 +1192,9 @@ Managed Cocos2d-x nodes, overlays, buttons, modals, and vector drawing *(since `
 | `ark.ui.set_anchor_layout_child` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `1.5` | `ArkUiTreeAPI.set_anchor_layout_child` | `(container: integer, child: integer, anchor: string, offset_x?: number, offset_y?: number) -> boolean` — Set a per-child 9-point anchor and offset constraint within an AnchorLayout container |
 | `ark.ui.clear_layout` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `1.5` | `ArkUiTreeAPI.clear_layout` | `(container: integer) -> boolean` — Detach any AxisLayout or AnchorLayout managed on a container node |
 | `ark.ui.update_layout` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `1.5` | `ArkUiTreeAPI.update_layout` | `(container: integer) -> boolean` — Recompute child layout positions and scales for a layout-managed container |
+| `ark.ui.tap_node` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `3.2` | - | `(node: integer) -> boolean` — Synthesize a native touch tap at the center of a Cocos2d-x node |
+| `ark.ui.intercept_node_tap` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `3.2` | - | `(node: integer, on_tap: fun()) -> integer` — Intercept touches on a live Cocos2d-x node at GLView level before native widget dispatch |
+| `ark.ui.remove_node_interceptor` | `stable` | `standard` | `ARK_CAP_HUD_OVERLAY` | `main_gl` | `3.2` | - | `(id: integer) -> boolean` — Unregister a node tap interceptor created by ark.ui.intercept_node_tap |
 
 ## `ark.ui.csb`
 
@@ -1278,6 +1296,25 @@ Call a metered export in this Mod's WebAssembly instance with an optional binary
 | Function | Stability | Tier | Capability | Thread | Since | C-ABI Equiv | Notes |
 |---|---|---|---|---|---|---|---|
 | `ark.wasm.call` | `stable` | `standard` | - | `main_gl` | `2.5` | - | `(export: string, payload?: string, ...: integer) -> integer?, string` |
+
+## `ark.webview`
+
+Sandboxed offline OS WebView surfaces for Mod popups, config UIs, and custom scenes *(since `1.2`)*
+
+| Function | Stability | Tier | Capability | Thread | Since | C-ABI Equiv | Notes |
+|---|---|---|---|---|---|---|---|
+| `ark.webview.is_available` | `stable` | `standard` | - | `any` | `1.2` | - | `() -> boolean` — Returns true when the OS WebView platform backend is available on this device. |
+| `ark.webview.status` | `stable` | `standard` | - | `any` | `1.2` | `ArkWebViewAPI.get_status` | `() -> table` — Returns current WebView subsystem status (backend_available, active_count, max_concurrent, in_gameplay, safe_mode). |
+| `ark.webview.open` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `1.2` | `ArkWebViewAPI.open` | `(opts: table) -> integer?, string?` — Opens a sandboxed offline WebView modal, panel, or fullscreen overlay owned by the calling Mod. |
+| `ark.webview.open_scene` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `1.2` | - | `(opts: table) -> integer?, integer\|string?` — Opens a WebView bound to a pushed/replaced custom Cocos host scene (pure or transparent hybrid_scene). Returns handle and Cocos scene root on success. |
+| `ark.webview.open_settings` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `1.2` | - | `(mod_id?: string, title?: string, opts?: table) -> integer?, string?` — Opens the built-in offline WebView settings renderer for a Mod's registered ark.settings / mod.json settings (or global native settings when mod_id is omitted). |
+| `ark.webview.close` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `1.2` | `ArkWebViewAPI.close` | `(handle: integer, reason?: string) -> boolean` — Closes an open WebView owned by the calling Mod. |
+| `ark.webview.post_message` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `1.2` | `ArkWebViewAPI.post_message` | `(handle: integer, event_name: string, payload?: any) -> boolean, string?` — Sends a JSON-encoded event message to a WebView owned by the calling Mod. |
+| `ark.webview.reply` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `1.2` | `ArkWebViewAPI.reply` | `(handle: integer, req_id: integer, ok: boolean, payload?: any) -> boolean, string?` — Resolves or rejects an in-flight window.arkWeb.invoke() Promise on a WebView owned by the calling Mod. |
+| `ark.webview.set_visible` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `1.2` | `ArkWebViewAPI.set_visible` | `(handle: integer, visible: boolean) -> boolean` — Shows or hides an open WebView owned by the calling Mod. |
+| `ark.webview.reload` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `1.2` | `ArkWebViewAPI.reload` | `(handle: integer) -> boolean` — Reloads an open WebView's local entry document (useful during ark dev --watch hot reload). |
+| `ark.webview.is_open` | `stable` | `standard` | - | `any` | `1.2` | `ArkWebViewAPI.is_open` | `(handle: integer) -> boolean` — Returns true if the given WebView handle is currently open. |
+| `ark.webview.close_all` | `stable` | `privileged` | `ARK_CAP_PLATFORM_UI` | `main_gl` | `1.2` | `ArkWebViewAPI.close_all_for_mod` | `(reason?: string) -> integer` — Closes all open WebViews owned by the calling Mod and returns the count closed. |
 
 ## `ark.world`
 

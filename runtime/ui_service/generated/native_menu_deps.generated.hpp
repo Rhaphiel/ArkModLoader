@@ -12,6 +12,7 @@
 #include "storage_service/settings_port.hpp"
 #include "ui_service/touch_port.hpp"
 #include "ui_service/ui_bridge_port.hpp"
+#include "webview_service/webview_port.hpp"
 
 namespace ark::runtime {
 
@@ -21,6 +22,7 @@ struct NativeMenuDeps {
     IGameplayPort* gameplay = nullptr;
     IRuntimeServicesRegistryPort* runtime_services_registry = nullptr;
     ITouchRouterPort* touch_router = nullptr;
+    IWebViewPort* web_view = nullptr;
     core::IHookFacet* hook_facet = nullptr;
     core::IVfsFacet* vfs_facet = nullptr;
 };
@@ -38,6 +40,7 @@ public:
         deps_.gameplay = services.get<IGameplayPort>();
         deps_.runtime_services_registry = services.get<IRuntimeServicesRegistryPort>();
         deps_.touch_router = services.get<ITouchRouterPort>();
+        deps_.web_view = services.get<IWebViewPort>();
         deps_.hook_facet = facets.hook;
         deps_.vfs_facet = facets.vfs;
     }

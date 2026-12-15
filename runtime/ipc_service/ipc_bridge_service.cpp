@@ -44,12 +44,14 @@ uint64_t next_ipc_instance_seq() noexcept {
 
 struct AtomicCounterGuard {
     std::shared_ptr<std::atomic<size_t>> counter;
-    explicit AtomicCounterGuard(std::shared_ptr<std::atomic<size_t>> c) : counter(std::move(c)) {}
+    size_t amount = 1u;
+    explicit AtomicCounterGuard(std::shared_ptr<std::atomic<size_t>> c, size_t n = 1u)
+        : counter(std::move(c)), amount(n) {}
     AtomicCounterGuard(const AtomicCounterGuard&) = delete;
     AtomicCounterGuard& operator=(const AtomicCounterGuard&) = delete;
     ~AtomicCounterGuard() {
-        if (counter) {
-            counter->fetch_sub(1, std::memory_order_acq_rel);
+        if (counter && amount > 0u) {
+            counter->fetch_sub(amount, std::memory_order_acq_rel);
         }
     }
 };
@@ -252,7 +254,9 @@ IpcBridgeService::IpcBridgeService(core::ILogger* logger, MainThreadDispatcher* 
     : logger_(logger),
       dispatcher_owner_("ark:ipc#" + std::to_string(next_ipc_instance_seq())),
       alive_(std::make_shared<std::atomic<bool>>(true)),
-      pending_inbound_(std::make_shared<std::atomic<size_t>>(0)) {
+      pending_inbound_(std::make_shared<std::atomic<size_t>>(0)),
+      pending_inbound_bytes_(std::make_shared<std::atomic<size_t>>(0)),
+      pending_unauth_inbound_(std::make_shared<std::atomic<size_t>>(0)) {
     if (main_thread) {
         dispatcher_.store(main_thread, std::memory_order_release);
     } else {
@@ -741,23 +745,94 @@ void IpcBridgeService::unregister_mod(std::string_view mod_id) {
     }
 }
 
-void IpcBridgeService::enqueue_inbound(IpcInboundMessage msg) {
-    auto* d = active_dispatcher();
-    if (!d) return;
-    const size_t prev = pending_inbound_->fetch_add(1, std::memory_order_acq_rel);
-    if (prev >= kMaxInboxMessages) {
-        pending_inbound_->fetch_sub(1, std::memory_order_acq_rel);
-        return;
+bool IpcBridgeService::is_allowed_ws_origin(std::string_view origin) noexcept {
+    if (origin.empty()) return true;
+    std::string lower = to_lower_ascii(trim_ascii(origin));
+    if (lower.empty() || lower == "null") return true;
+    if (lower.starts_with("vscode-webview://")) return true;
+    std::string_view rest;
+    if (lower.starts_with("http://")) {
+        rest = std::string_view(lower).substr(7u);
+    } else if (lower.starts_with("https://")) {
+        rest = std::string_view(lower).substr(8u);
+    } else {
+        return false;
     }
-    auto guard = std::make_shared<AtomicCounterGuard>(pending_inbound_);
+    if (rest.empty() || rest.find_first_of("/?#@\\ \r\n\t") != std::string_view::npos) {
+        return false;
+    }
+    std::string_view host;
+    std::string_view port;
+    if (rest.front() == '[') {
+        const size_t close = rest.find(']');
+        if (close == std::string_view::npos || close <= 1u) return false;
+        host = rest.substr(1u, close - 1u);
+        if (close + 1u < rest.size()) {
+            if (rest[close + 1u] != ':') return false;
+            port = rest.substr(close + 2u);
+        }
+    } else {
+        const size_t colon = rest.rfind(':');
+        if (colon != std::string_view::npos) {
+            if (rest.find(':') != colon) return false;
+            host = rest.substr(0, colon);
+            port = rest.substr(colon + 1u);
+        } else {
+            host = rest;
+        }
+    }
+    if (!port.empty()) {
+        if (port.size() > 5u) return false;
+        for (char c : port) {
+            if (c < '0' || c > '9') return false;
+        }
+    }
+    return host == "127.0.0.1" || host == "localhost" || host == "::1";
+}
+
+bool IpcBridgeService::enqueue_inbound(IpcInboundMessage msg, bool authenticated) {
+    auto* d = active_dispatcher();
+    if (!d) return false;
+    const size_t payload_bytes = msg.payload.size();
+    const size_t max_frame = authenticated ? kMaxFrameBytes : kMaxUnauthFrameBytes;
+    if (payload_bytes > max_frame) {
+        return false;
+    }
+    if (!authenticated) {
+        const size_t prev_unauth = pending_unauth_inbound_->fetch_add(1u, std::memory_order_acq_rel);
+        if (prev_unauth >= kMaxUnauthInboxMessages) {
+            pending_unauth_inbound_->fetch_sub(1u, std::memory_order_acq_rel);
+            return false;
+        }
+    }
+    const size_t prev = pending_inbound_->fetch_add(1u, std::memory_order_acq_rel);
+    if (prev >= kMaxInboxMessages) {
+        pending_inbound_->fetch_sub(1u, std::memory_order_acq_rel);
+        if (!authenticated) pending_unauth_inbound_->fetch_sub(1u, std::memory_order_acq_rel);
+        return false;
+    }
+    const size_t prev_bytes = pending_inbound_bytes_->fetch_add(payload_bytes, std::memory_order_acq_rel);
+    if (prev_bytes + payload_bytes > kMaxInboxBytes) {
+        pending_inbound_bytes_->fetch_sub(payload_bytes, std::memory_order_acq_rel);
+        pending_inbound_->fetch_sub(1u, std::memory_order_acq_rel);
+        if (!authenticated) pending_unauth_inbound_->fetch_sub(1u, std::memory_order_acq_rel);
+        return false;
+    }
+    auto guard = std::make_shared<AtomicCounterGuard>(pending_inbound_, 1u);
+    auto byte_guard = std::make_shared<AtomicCounterGuard>(pending_inbound_bytes_, payload_bytes);
+    auto unauth_guard = authenticated
+                            ? std::shared_ptr<AtomicCounterGuard>{}
+                            : std::make_shared<AtomicCounterGuard>(pending_unauth_inbound_, 1u);
     auto alive = alive_;
     const uint64_t tid = d->post(
-        [this, alive = std::move(alive), guard = std::move(guard), msg = std::move(msg)]() {
+        [this, alive = std::move(alive), guard = std::move(guard), byte_guard = std::move(byte_guard),
+         unauth_guard = std::move(unauth_guard), msg = std::move(msg)]() {
             if (!alive->load(std::memory_order_acquire)) return;
             deliver_inbound(msg);
         },
         dispatcher_owner_);
     (void)tid;
+    return true;
 }
 
 void IpcBridgeService::enqueue_client_event(IpcClientEvent ev) {
@@ -774,6 +849,13 @@ void IpcBridgeService::enqueue_client_event(IpcClientEvent ev) {
 
 void IpcBridgeService::deliver_inbound(const IpcInboundMessage& msg) {
     if (rpc_router_.try_handle_message(msg, *this)) {
+        return;
+    }
+    // Fail-closed: legacy non-JSON-RPC messages MUST also come from an authenticated session.
+    if (!rpc_router_.is_client_authenticated(msg.client_id)) {
+        (void)send_to_client(
+            msg.client_id,
+            R"({"ok":false,"error":"Unauthorized: call ark.handshake with the session pairing token first","code":-32004})");
         return;
     }
     std::vector<MessageSub> msubs;
@@ -902,11 +984,15 @@ void IpcBridgeService::io_thread_main() {
             auto& c = clients[i];
             bool dead = false;
 
+            const bool client_authed = rpc_router_.is_client_authenticated(c.id);
+            const size_t client_max_frame = client_authed ? kMaxFrameBytes : kMaxUnauthFrameBytes;
+
             if (FD_ISSET(c.fd, &readfds)) {
                 const int n = recv_raw(c.fd, buf.data(), buf.size());
                 if (n > 0) {
                     c.rx_buf.append(buf.data(), static_cast<size_t>(n));
-                    if (c.rx_buf.size() > kMaxFrameBytes + 65536u) {
+                    const size_t max_rx = client_max_frame + (client_authed ? 65536u : 4096u);
+                    if (c.rx_buf.size() > max_rx) {
                         dead = true;
                     }
                 } else if (n == 0 || !is_would_block()) {
@@ -921,6 +1007,11 @@ void IpcBridgeService::io_thread_main() {
                     if (hdr_end != std::string::npos) {
                         const std::string_view hdr(c.rx_buf.data(), hdr_end);
                         std::string ws_key;
+                        std::string ws_upgrade;
+                        std::string ws_connection;
+                        std::string ws_version;
+                        std::string ws_origin;
+                        bool has_origin = false;
                         size_t pos = 0;
                         while (pos < hdr.size()) {
                             const size_t eol = hdr.find("\r\n", pos);
@@ -929,14 +1020,31 @@ void IpcBridgeService::io_thread_main() {
                                                               : hdr.substr(pos, eol - pos);
                             const size_t colon = line.find(':');
                             if (colon != std::string_view::npos) {
-                                if (to_lower_ascii(line.substr(0, colon)) == "sec-websocket-key") {
-                                    ws_key = trim_ascii(line.substr(colon + 1));
+                                const std::string hname = to_lower_ascii(trim_ascii(line.substr(0, colon)));
+                                const std::string hval = trim_ascii(line.substr(colon + 1));
+                                if (hname == "sec-websocket-key") {
+                                    ws_key = hval;
+                                } else if (hname == "upgrade") {
+                                    ws_upgrade = to_lower_ascii(hval);
+                                } else if (hname == "connection") {
+                                    ws_connection = to_lower_ascii(hval);
+                                } else if (hname == "sec-websocket-version") {
+                                    ws_version = hval;
+                                } else if (hname == "origin") {
+                                    ws_origin = hval;
+                                    has_origin = true;
                                 }
                             }
                             if (eol == std::string_view::npos) break;
                             pos = eol + 2;
                         }
-                        if (!ws_key.empty()) {
+                        const bool valid_ws_headers =
+                            !ws_key.empty() &&
+                            ws_upgrade == "websocket" &&
+                            ws_connection.find("upgrade") != std::string::npos &&
+                            ws_version == "13";
+                        const bool valid_origin = !has_origin || is_allowed_ws_origin(ws_origin);
+                        if (valid_ws_headers && valid_origin) {
                             const std::string accept = build_ws_accept_key(ws_key);
                             c.tx_buf.append("HTTP/1.1 101 Switching Protocols\r\n"
                                             "Upgrade: websocket\r\n"
@@ -951,7 +1059,11 @@ void IpcBridgeService::io_thread_main() {
                                 active_clients_[c.id] = true;
                             }
                         } else {
-                            dead = true;
+                            c.tx_buf.append(valid_origin
+                                                ? "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"
+                                                : "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+                            c.close_after_flush = true;
+                            c.rx_buf.clear();
                         }
                     } else if (c.rx_buf.size() > 8192u) {
                         dead = true;
@@ -962,7 +1074,7 @@ void IpcBridgeService::io_thread_main() {
             }
 
             // Parse complete frames
-            if (!dead && c.mode == ClientState::Mode::RawLine) {
+            if (!dead && !c.close_after_flush && c.mode == ClientState::Mode::RawLine) {
                 while (true) {
                     const size_t nl = c.rx_buf.find('\n');
                     if (nl == std::string::npos) break;
@@ -970,10 +1082,14 @@ void IpcBridgeService::io_thread_main() {
                     c.rx_buf.erase(0, nl + 1u);
                     if (!line.empty() && line.back() == '\r') line.pop_back();
                     if (!line.empty()) {
-                        enqueue_inbound({c.id, std::move(line), false});
+                        if (line.size() > client_max_frame) {
+                            dead = true;
+                            break;
+                        }
+                        (void)enqueue_inbound({c.id, std::move(line), false}, client_authed);
                     }
                 }
-            } else if (!dead && c.mode == ClientState::Mode::WebSocket) {
+            } else if (!dead && !c.close_after_flush && c.mode == ClientState::Mode::WebSocket) {
                 while (c.rx_buf.size() >= 2u) {
                     const auto b0 = static_cast<uint8_t>(c.rx_buf[0]);
                     const auto b1 = static_cast<uint8_t>(c.rx_buf[1]);
@@ -994,7 +1110,7 @@ void IpcBridgeService::io_thread_main() {
                         }
                         hdr_len = 10u;
                     }
-                    if (plen > kMaxFrameBytes) {
+                    if (plen > client_max_frame) {
                         dead = true;
                         break;
                     }
@@ -1027,7 +1143,7 @@ void IpcBridgeService::io_thread_main() {
                     } else if (opcode == 0x9u) { // Ping -> Pong
                         c.tx_buf.append(encode_ws_frame(0xAu, payload));
                     } else if (opcode == 0x1u || opcode == 0x2u) { // Text / Binary
-                        enqueue_inbound({c.id, std::move(payload), true});
+                        (void)enqueue_inbound({c.id, std::move(payload), true}, client_authed);
                     }
                 }
             }

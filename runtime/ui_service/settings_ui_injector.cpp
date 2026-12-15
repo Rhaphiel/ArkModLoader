@@ -1,4 +1,5 @@
 #include "ui_service/settings_ui_injector.hpp"
+#include "ui_service/web_settings_renderer.hpp"
 
 #include <algorithm>
 #include <array>
@@ -496,6 +497,10 @@ void SettingsUiInjector::set_active_category(std::string_view category_id) {
 }
 
 void SettingsUiInjector::refresh() {
+    if (web_modal_handle_ != 0 && webview_ && webview_->is_open(web_modal_handle_)) {
+        (void)webview_->post_message(web_modal_handle_, "settings:refresh", "{}");
+        return;
+    }
     if (!modal_open_) return;
     rebuild_tabs();
     rebuild_rows();
@@ -540,7 +545,32 @@ std::string SettingsUiInjector::localize_text(std::string_view text) const {
     return std::string(text);
 }
 
+bool SettingsUiInjector::is_modal_open() const noexcept {
+    if (modal_open_) return true;
+    return web_modal_handle_ != 0 && webview_ && webview_->is_open(web_modal_handle_);
+}
+
 bool SettingsUiInjector::open_modal() {
+    if (prefer_webview_ && webview_ && webview_->is_backend_available()) {
+        if (is_modal_open()) close_modal(false);
+        WebSettingsOpenOptions opts;
+        opts.target = SettingTarget::NativeSettings;
+        opts.title = "ArkModLoader · Mod 设定";
+        opts.file_picker = file_pick_handler_;
+        opts.localize_text = [this](std::string_view s) { return localize_text(s); };
+        opts.on_close = [this]() {
+            web_modal_handle_ = 0;
+            modal_mod_id_.clear();
+            modal_target_ = SettingTarget::NativeSettings;
+        };
+        const auto res = open_web_settings_view(*webview_, registry_, std::move(opts));
+        if (res.handle != 0) {
+            web_modal_handle_ = res.handle;
+            modal_target_ = SettingTarget::NativeSettings;
+            modal_mod_id_.clear();
+            return true;
+        }
+    }
     return open_modal_internal(settings_root_, SettingTarget::NativeSettings, {},
                                "ArkModLoader · Mod 设定", nullptr);
 }
@@ -550,9 +580,35 @@ bool SettingsUiInjector::open_mod_config(std::string_view mod_id,
                                          std::string_view display_name,
                                          std::function<void()> on_close) {
     if (mod_id.empty() || !registry_.has_mod_config(mod_id)) return false;
-    if (modal_open_) close_modal(false);
+    if (is_modal_open()) close_modal(false);
     const std::string title =
         (display_name.empty() ? std::string(mod_id) : std::string(display_name)) + " · 配置";
+
+    if (prefer_webview_ && webview_ && webview_->is_backend_available()) {
+        auto close_cb = on_close;
+        WebSettingsOpenOptions opts;
+        opts.target = SettingTarget::ModConfig;
+        opts.mod_id = std::string(mod_id);
+        opts.title = title;
+        opts.file_picker = file_pick_handler_;
+        opts.localize_text = [this](std::string_view s) { return localize_text(s); };
+        opts.on_close = [this, cb = std::move(close_cb)]() mutable {
+            web_modal_handle_ = 0;
+            modal_mod_id_.clear();
+            modal_target_ = SettingTarget::NativeSettings;
+            if (cb) {
+                auto fn = std::move(cb);
+                fn();
+            }
+        };
+        const auto res = open_web_settings_view(*webview_, registry_, std::move(opts));
+        if (res.handle != 0) {
+            web_modal_handle_ = res.handle;
+            modal_target_ = SettingTarget::ModConfig;
+            modal_mod_id_ = std::string(mod_id);
+            return true;
+        }
+    }
     return open_modal_internal(parent_root, SettingTarget::ModConfig, mod_id, title, std::move(on_close));
 }
 
@@ -1595,6 +1651,21 @@ void SettingsUiInjector::clear_modal_nodes() {
 }
 
 void SettingsUiInjector::close_modal(bool invoke_on_close) {
+    const std::string_view close_reason = invoke_on_close ? "closed" : "closed_silent";
+    if (webview_) {
+        if (web_modal_handle_ != 0) {
+            const uint64_t wh = web_modal_handle_;
+            web_modal_handle_ = 0;
+            modal_mod_id_.clear();
+            modal_target_ = SettingTarget::NativeSettings;
+            (void)webview_->close(wh, close_reason);
+        }
+        // Also dismiss any standalone settings WebView opened via `ark.webview.open_settings(...)`.
+        (void)webview_->close_all_for_mod("__ark.settings_web", close_reason);
+    } else {
+        web_modal_handle_ = 0;
+    }
+
     auto on_close = std::move(modal_on_close_);
     modal_on_close_ = nullptr;
     modal_host_root_ = kInvalidNodeHandle;

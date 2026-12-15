@@ -6,6 +6,9 @@ int lua_catalog_invalidate(lua_State* L);
 int lua_catalog_validate_changes(lua_State* L);
 int lua_catalog_apply_changes(lua_State* L);
 int lua_catalog_undo_changes(lua_State* L);
+int lua_catalog_set_pack_order(lua_State* L);
+int lua_catalog_get_pack_order(lua_State* L);
+int lua_catalog_get_difficulty_unlocks(lua_State* L);
 
 [[maybe_unused]] inline void encode_collision_report(lua_State* L, const CollisionReport& value) {
     lua_createtable(L, 0, 2);
@@ -602,6 +605,55 @@ static int lua_catalog_set_pack_cover(lua_State* L) {
     return 1;
 }
 
+static int lua_catalog_set_pack_hidden(lua_State* L) {
+    const auto arg2 = luaL_checkstring(L, 1);
+    const auto arg3 = lua_toboolean(L, 2) != 0;
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<LiveCatalogService>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "live_catalog unavailable");
+        return 2;
+    }
+    const auto arg1 = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
+    std::string error;
+    const bool ok = service->set_pack_hidden(arg1, arg2, arg3, &error);
+    lua_pushboolean(L, ok);
+    if (!ok) {
+        lua_pushstring(L, error.c_str());
+        return 2;
+    }
+    return 1;
+}
+
+static int lua_catalog_is_pack_hidden(lua_State* L) {
+    const auto arg1 = luaL_checkstring(L, 1);
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<LiveCatalogService>() : nullptr;
+    if (!service) {
+        lua_pushboolean(L, static_cast<bool>(false));
+        return 1;
+    }
+    lua_pushboolean(L, static_cast<bool>(service->is_pack_hidden(arg1)));
+    return 1;
+}
+
+static int lua_catalog_list_hidden_packs(lua_State* L) {
+    auto* host = lua_bind::get_host(L);
+    auto* service = host ? host->service<LiveCatalogService>() : nullptr;
+    if (!service) {
+        lua_newtable(L);
+        return 1;
+    }
+    const auto value = service->list_hidden_pack_ids();
+    lua_createtable(L, static_cast<int>(value.size()), 0);
+    for (size_t i = 0; i < value.size(); ++i) {
+        lua_pushlstring(L, value[i].data(), value[i].size());
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
 static int lua_catalog_hot_register_song(lua_State* L) {
     const auto arg1_e0 = lua_bind::caller_mod_id(L).empty() ? "unknown" : lua_bind::caller_mod_id(L);
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -897,6 +949,15 @@ static int lua_catalog_live_status(lua_State* L) {
         }
         lua_setfield(L, -2, "custom_packs");
     }
+    {
+        const auto arr_ = service ? service->list_hidden_pack_ids() : decltype(service->list_hidden_pack_ids()){};
+        lua_createtable(L, static_cast<int>(arr_.size()), 0);
+        for (size_t ssa_0 = 0; ssa_0 < arr_.size(); ++ssa_0) {
+            lua_pushlstring(L, arr_[ssa_0].data(), arr_[ssa_0].size());
+            lua_rawseti(L, -2, static_cast<lua_Integer>(ssa_0 + 1));
+        }
+        lua_setfield(L, -2, "hidden_packs");
+    }
     return 1;
 }
 
@@ -924,6 +985,9 @@ static void idl_register_catalog(ILuaBindingRegistrar& reg) {
         {"hot_update_pack", lua_catalog_hot_update_pack, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(pack_id: string, patch: table) -> boolean, string?", "2.2", "Hot-update a mod-owned custom pack's JSON metadata, cover, custom category, or ordering", false, LuaApiStability::Stable},
         {"move_custom_song", lua_catalog_move_custom_song, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(song_id: string, target_pack_id: string) -> boolean, string?", "2.2", "Move a mod-owned custom song between custom packs (refuses official songs and packs)", false, LuaApiStability::Stable},
         {"set_pack_cover", lua_catalog_set_pack_cover, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(pack_id: string, host_image_path: string) -> boolean, string?", "2.2", "Attach or replace a custom pack's cover image via scoped VFS routing", false, LuaApiStability::Stable},
+        {"set_pack_hidden", lua_catalog_set_pack_hidden, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(pack_id: string, hidden: boolean) -> boolean, string?", "3.1", "Hide or restore a pack in the live native pack list without mutating packs_by_id or official unlocks; automatically restored when the calling mod unloads", false, LuaApiStability::Stable},
+        {"is_pack_hidden", lua_catalog_is_pack_hidden, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(pack_id: string) -> boolean", "3.1", "Return true if the given pack_id is currently hidden from the live native pack list by any active mod", false, LuaApiStability::Stable},
+        {"list_hidden_packs", lua_catalog_list_hidden_packs, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "() -> string[]", "3.1", "Return sorted pack IDs currently hidden from the live native pack list", false, LuaApiStability::Stable},
         {"hot_register_song", lua_catalog_hot_register_song, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
         {"hot_update_song", lua_catalog_hot_update_song, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(song_id: string, patch: table) -> boolean, string?", "1.3", "Atomically update a hot-registered custom song's JSON metadata, pack assignment, or mounted assets in place, preserving prior state on failure.", false, LuaApiStability::Stable},
         {"get_revision", lua_catalog_get_revision, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "() -> integer", "1.3", "Return the current monotonic catalog revision for optimistic concurrency checks.", false, LuaApiStability::Stable},
@@ -943,6 +1007,9 @@ static void idl_register_catalog(ILuaBindingRegistrar& reg) {
         {"on_collision_notice", lua_catalog_on_collision_notice, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Experimental},
         {"unregister_collision_notice", lua_catalog_unregister_collision_notice, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Experimental},
         {"live_status", lua_catalog_live_status, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, nullptr, "0.1", nullptr, false, LuaApiStability::Stable},
+        {"set_pack_order", lua_catalog_set_pack_order, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(pack_ids: string[]) -> boolean, string?", "3.2", "Reorder the live native Arcaea pack list to match a custom pack ID sequence", false, LuaApiStability::Stable},
+        {"get_pack_order", lua_catalog_get_pack_order, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "() -> string[]", "3.2", "Return the currently active custom pack ID order override", false, LuaApiStability::Stable},
+        {"get_difficulty_unlocks", lua_catalog_get_difficulty_unlocks, ARK_CAP_NONE, LuaAccessTier::Standard, LuaThreadAffinity::MainGl, "(song_id: string) -> table", "3.2", "Query live native per-difficulty unlock state (0..4) for a song via SongDifficulty::isUnlocked", false, LuaApiStability::Stable},
     };
     reg.register_namespace({"catalog", k_catalog_functions, std::size(k_catalog_functions), "0.1", "Song/pack catalog lookup and hot registration", LuaApiStability::Stable});
 }

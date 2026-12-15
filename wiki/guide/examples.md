@@ -1,8 +1,8 @@
 # 示例 Mod 说明
 
-仓库 `examples/` 目录保留了 **6 个 Lua 示例 Mod** 与 **1 个 WebAssembly 示例 Mod（`ark.wasm_visualizer`）**，可用于测试加载器基础能力或作为编写 Lua / Wasm Mod 的代码参考。
+仓库 `examples/` 目录保留了 **9 个示例 Mod**（含 2 个离线 WebView 示例、6 个 v2.0.0 Lua 示例与 1 个 WebAssembly 示例 `ark.wasm_visualizer`），可用于测试加载器基础能力或作为编写 Lua / WebView / Wasm Mod 的代码参考。
 
-> 提示：这些示例 Mod 与加载器当前对应 `3.1.0-beta`，6 个 Lua 示例已全部升级至 `2.0.0` v2.x 示范范式（声明式 `mod.json` `settings`、统一 `ark.settings`、内嵌只读 `ark_stdlib`、`ark.node-ids`、`Safe Area`、`ark.ui.fields`、`Event v2`、`ark.dispatch` RPC 与 `.plist` 精灵图集）；其中 `ark.practice` 已适配全屏暗化遮罩与 iOS 音频控制，`judgement_bar_mod` 已适配宽屏完整拖拽区域，`ark.theme.gemini_hakimi` 已包含独立「音符按键皮肤」开关。
+> 提示：这些示例 Mod 与加载器当前对应 `3.2.0-beta`。其中 `examples/ark.chart_studio/`（**星曜曲库 v1.3.0**）已使用原生离线 WebView 重写为现代双层音游前端，`examples/ark.webview_demo/` 演示全部 WebView 模式；原 6 个 Lua 示例已全部升级至 `2.0.0` v2.x 示范范式（声明式 `mod.json` `settings`、统一 `ark.settings`、内嵌只读 `ark_stdlib`、`ark.node-ids`、`Safe Area`、`ark.ui.fields`、`Event v2`、`ark.dispatch` RPC 与 `.plist` 精灵图集）。
 
 | 序号 | 目录名 | Mod ID | 类型 | 所需权限 | 沙箱模式 |
 | :-: | :--- | :--- | :-: | :--- | :---: |
@@ -13,6 +13,8 @@
 | 5 | `ark.custom_importer` | `ark.custom_importer` | `FUN` | `custom_chart`, `platform_ui`, `file_import`, `vfs_overlay`, `hud_overlay` | 离线模式 |
 | 6 | `ark.theme.gemini_hakimi` | `ark.theme.gemini_hakimi` | `VIS` | `vfs_overlay`, `hud_overlay`, `audio_control`, `song_select` | 标准模式 |
 | 7 | `ark.wasm_visualizer` | `ark.wasm_visualizer` | `VIS` | `platform_ui` | 标准模式（Wasm） |
+| 8 | `ark.chart_studio` | `ark.chart_studio` | `FUN` | `custom_chart`, `platform_ui`, `file_import`, `vfs_overlay`, `hud_overlay`, `song_select`, `audio_control` | 离线模式（WebView） |
+| 9 | `ark.webview_demo` | `ark.webview_demo` | `VIS` | `platform_ui` | 标准模式（WebView） |
 
 ---
 
@@ -93,3 +95,24 @@
 **主要参考点**：
 - **零逐元素表解包批量绘制**：通过 `ark_wasm_draw_replace_triangles()` 直接从 Wasm 线性内存提交顶点缓冲，较 Lua 逐多边形表提交提速 30× 以上。
 - **跨端免重签工作流**：通过 `ark build --mod-dir examples/ark.wasm_visualizer`、`ark pack` 与 `ark dev --watch` 完成编译、签名打包与无线热替换。
+
+---
+
+## 8. 星曜曲库 (`ark.chart_studio` v1.3.0)
+
+**功能简介**：基于 ArkModLoader 离线 **WebView 子系统** 构建的纯 WebView 现代音游风格自制谱与曲包管理器，完整覆盖双层选包/选曲、自定义分区标签管理、长按悬浮操作与 FLIP 拖放排序同步原版、高兼容单曲/多包智能导入预览、残缺 `songlist` 抢救、全属性实时编辑、单文件热替换与官方曲包原生隐藏。
+
+**主要参考点**：
+- **现代双层音游 WebView 架构**：`ui/web_shell.lua` + `web/{index.html,styles.css,app.js,art/*.jpg}` 实现 Level 1 曲包画廊（3:4 切角艺术铭牌、长按悬浮栏与拖放排序）→ Level 2 曲目舞台（悬浮钻石曲绘展台、旋转棱镜光环、5 枚斜切难度棱镜支持 Arcaea 7.3 `INS` 与缺失难度跨曲跳转、全 Side 边条与锁定置底、AFF 遥测与 `START` 启动台、可自定义别名的快捷拓展坞与顶栏显隐开关），支持浅色珠光/暮光暗色双主题、中英切换及小屏横屏/灵动岛安全区响应式布局。
+- **游戏级转场、音效与音频预览**：内建主菜单 ↔ 曲库对角晶体幕帘（封窗渲染 + 150ms 栅格化保持）、曲包 ↔ 曲目对角棱镜扫光与交错滑入动效、点击晶体涟漪与 8 类可调音量晶莹合成/原生音效；`bridge/audio_preview.lua` 结合 `ark.audio.acquire_bgm_control` 实现平滑淡入循环试听与界面进度条点击跳转（`audio_seek`）。
+- **桌面端一键预览**：附带 `preview.mocks.json`，运行 `python tools/ark_cli.py preview-web examples/ark.chart_studio --entry web/index.html --open` 即可在浏览器预览完整双层交互与转场动效。
+
+---
+
+## 9. WebView UI 演示 (`ark.webview_demo`)
+
+**功能简介**：面向标准模式（`type: VIS`, `permissions: ["platform_ui"]`）的最小完整离线 WebView 参考 Mod，逐一演示 `ark.webview` 的全部核心能力。
+
+**主要参考点**：
+- **模态弹窗与异步 JSON-RPC**：通过 `ark.webview.open({ entry = "ui/index.html", mode = "modal" })` 打开离线弹窗并演示 `window.arkWeb.invoke` / `emit` / `on` 双向通信。
+- **内置设置渲染器与透明混合场景**：演示 `ark.webview.open_settings()` 与 `ark.webview.open_scene({ mode = "hybrid_scene", transparent = true })`，详见 [离线 WebView UI 前端开发](/guide/webview-ui)。

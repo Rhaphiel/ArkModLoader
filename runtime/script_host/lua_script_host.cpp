@@ -706,9 +706,21 @@ void LuaScriptHost::dispatch_scene_enter(std::string_view scene_name, ArkNodeHan
 
 void LuaScriptHost::dispatch_scene_exit(std::string_view scene_name, ArkNodeHandle root_handle,
                                         std::string_view node_id) {
+    bool retire_custom = false;
     {
         std::lock_guard lock(vm_mutex());
-        scenes_.record_scene_exit(scene_name, root_handle);
+        if (root_handle != kInvalidNodeHandle && scenes_.is_active_custom(root_handle)) {
+            retire_custom = true;
+        } else {
+            scenes_.record_scene_exit(scene_name, root_handle);
+        }
+    }
+    if (retire_custom) {
+        // Externally replaced custom scene (e.g. Director::replaceScene(GameLoadingScene)):
+        // invoke its registered on_exit callback and let close_custom_scene emit SceneExit once.
+        std::lock_guard lock(vm_mutex());
+        (void)scenes_.close_custom_scene(this, root_handle);
+        return;
     }
     SceneEventArguments args{scene_name, root_handle};
     (void)events_.dispatch_slot(*this, idl::LuaEventSlot::SceneExit, &push_scene_event_arguments,

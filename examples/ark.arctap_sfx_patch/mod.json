@@ -1,24 +1,98 @@
 {
   "manifest_version": 2,
   "id": "ark.arctap_sfx_patch",
-  "name": "特殊天键音频读取补丁",
+  "name": "通用谱面修复",
   "version": "2.0.0",
   "author": "ArkModLoader",
-  "description": "将 FMOD 仅限 APK 包体的天键与曲目音效路径重定向至 VFS、自制曲目录与热更新资源（cb/active），未命中时自动回退原包资源。",
+  "description": "通用谱面特性与特殊天键修复 Mod：修复自制谱/热更新特殊天键音效与缺失音效防崩兜底，并开启绿蛇、designant/tracecol/anglex/angley 参数、camera 镜头、大小天键与全部 scenecontrol/扩展音弧规则。",
   "loader_api": "^1.2.0",
   "type": "FIX",
   "sandbox": false,
+  "experimental_apis": true,
+  "asset_root": "assets",
   "entry_script": "main.lua",
-  "permissions": ["audio_control", "vfs_overlay"],
+  "permissions": ["audio_control", "vfs_overlay", "custom_chart"],
   "settings": {
     "enabled": {
       "type": "enum",
       "title": "特殊天键音频补丁",
-      "description": "支持热更新与自制曲特殊音效（未命中时自动回退 APK 原包资源）",
-      "category": "general",
+      "description": "将天键与曲目音效重定向至 VFS、自制曲目录与热更新资源（支持 Android/iOS 与扩展名兼容）",
+      "category": "sfx",
       "options": ["关闭", "打开"],
       "default": 1,
       "order": 10
+    },
+    "missing_sfx_fallback": {
+      "type": "enum",
+      "title": "缺失音效防崩兜底",
+      "description": "自制谱引用了未打包的音效（如 empty_wav）时自动回退静音/默认音效，防止 FMOD 找不到文件崩溃",
+      "category": "sfx",
+      "options": ["关闭", "打开"],
+      "default": 1,
+      "order": 20
+    },
+    "green_arc_fix": {
+      "type": "enum",
+      "title": "绿蛇与扩展音弧色修复",
+      "description": "保留谱面中的颜色 2（绿蛇）与颜色 3 音弧，避免被原版逻辑折叠为粉蛇",
+      "category": "chart",
+      "options": ["关闭", "打开"],
+      "default": 1,
+      "order": 30
+    },
+    "extended_ast_params": {
+      "type": "enum",
+      "title": "扩展语法与参数支持",
+      "description": "允许 designant 黑线/天键、tracecol 颜色、anglex/angley 倾斜角等扩展 AST 与 TimingGroup 参数",
+      "category": "chart",
+      "options": ["关闭", "打开"],
+      "default": 1,
+      "order": 40
+    },
+    "allow_camera": {
+      "type": "enum",
+      "title": "允许 Camera 镜头",
+      "description": "为所有谱面（含导入自制谱）开放原版 camera(...) 镜头控制事件",
+      "category": "chart",
+      "options": ["关闭", "打开"],
+      "default": 1,
+      "order": 50
+    },
+    "allow_authored_arctap": {
+      "type": "enum",
+      "title": "允许大小天键",
+      "description": "开放原版大小/宽窄天键门禁（颜色 3 零长音弧跨度），同步生效判定宽度与 3D 模型缩放",
+      "category": "chart",
+      "options": ["关闭", "打开"],
+      "default": 1,
+      "order": 60
+    },
+    "allow_all_scenecontrol": {
+      "type": "enum",
+      "title": "允许全部 SceneControl",
+      "description": "为所有谱面开放原版 scenecontrol（如 enwidenlanes、enwidencamera、hidegroup、trackdisplay 等）",
+      "category": "chart",
+      "options": ["关闭", "打开"],
+      "default": 1,
+      "order": 70
+    },
+    "extended_arc_rules": {
+      "type": "enum",
+      "title": "扩展音弧与天空规则",
+      "description": "开启扩展音弧/天空输入规则，并兼容 maya 隐藏天键组与 allowmemes 指令",
+      "category": "chart",
+      "options": ["关闭", "打开"],
+      "default": 1,
+      "order": 80
+    },
+    "aff_compat_preprocess": {
+      "type": "enum",
+      "title": "AFF 兼容预处理",
+      "description": "自动规范化常见自制谱写法（如 traceol 拼写、8 位 tracecolRRGGBBAA 与 anglexy 简写）",
+      "category": "chart",
+      "options": ["关闭", "打开"],
+      "default": 1,
+      "order": 90
     }
   }
 }

@@ -28,7 +28,7 @@ Usage examples:
       --ios-monolithic-dir build/lua31-ios \\
       --source-apk build/comdev-no-assets/source-7.3.1c.apk \\
       --source-ipa Others/game_binaries/OtherGameLibVersion/iOS/7.3.1/Arcaea-7.3.1-Original.ipa \\
-      --out-dir Others/3.1.0-beta
+      --out-dir Others/3.2.0-beta
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ def detect_loader_version(cmake_path: Path = REPO_ROOT / "CMakeLists.txt") -> st
     text = cmake_path.read_text(encoding="utf-8", errors="ignore")
     m_proj = re.search(r"project\s*\(\s*ArkModLoader\s+VERSION\s+(\d+\.\d+\.\d+)", text)
     if not m_proj:
-        return "3.1.0-beta"
+        return "3.2.0-beta"
     base = m_proj.group(1)
     m_str = re.search(r'set\s*\(\s*ARK_LOADER_VERSION_STRING\s+"([^"]+)"', text)
     if m_str:

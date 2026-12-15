@@ -406,7 +406,7 @@ void UiTreeService::inject_scene_node_ids(std::string_view scene_name, ArkNodeHa
                 }
             }
         }
-        (void)tag_if_found(tb, {"left_actions", "leftActions", "left", "back"}, "ark:top-bar/left-actions");
+        (void)tag_if_found(tb, {"leftButton", "left_button", "backButton", "back_button", "left_actions", "leftActions", "left", "back"}, "ark:top-bar/left-actions");
     };
 
     if (icontains(scene_name, "MainMenu")) {

@@ -882,7 +882,7 @@ std::string PlatformBridgeService::sha256_bytes(const void* data, size_t len) {
 }
 
 std::optional<std::string> PlatformBridgeService::sha256_file(const std::string& path, std::string* out_error) {
-    std::ifstream ifs(path, std::ios::binary);
+    std::ifstream ifs(core::path_from_utf8(path), std::ios::binary);
     if (!ifs.is_open()) {
         if (out_error) *out_error = "Failed to open file for SHA-256: " + path;
         return std::nullopt;
@@ -905,6 +905,114 @@ ZipExtractResult PlatformBridgeService::extract_zip_secure(const std::string& zi
                                                            const std::string& dest_dir) {
     const auto r = SecureZipExtractor::extract(zip_path, dest_dir);
     return ZipExtractResult{r.ok, r.file_count, r.total_bytes, r.error};
+}
+
+bool PlatformBridgeService::copy_import_file(const std::string& src_path,
+                                             const std::string& dst_path,
+                                             std::string* out_error) const {
+    constexpr uint64_t kMaxImportCopyBytes = 256ull * 1024ull * 1024ull;
+    auto fail = [&](std::string_view msg) {
+        if (out_error) *out_error = msg;
+        return false;
+    };
+    if (src_path.empty() || dst_path.empty() ||
+        src_path.find('\0') != std::string::npos || dst_path.find('\0') != std::string::npos) {
+        return fail("Invalid source or destination path");
+    }
+    const fs::path src_fs = core::path_from_utf8(src_path);
+    const fs::path dst_fs = core::path_from_utf8(dst_path);
+    const std::string src_name = core::path_to_generic_utf8(src_fs.filename());
+    const std::string dst_name = core::path_to_generic_utf8(dst_fs.filename());
+    if (src_name.empty() || dst_name.empty() ||
+        is_blocked_executable_filename(src_name) || is_blocked_executable_filename(dst_name)) {
+        return fail("Blocked executable filename in import copy");
+    }
+
+    std::error_code ec;
+    const auto src_st = fs::symlink_status(src_fs, ec);
+    if (ec || fs::is_symlink(src_st) || !fs::is_regular_file(src_st)) {
+        return fail("Source file unavailable or symlink");
+    }
+    const uint64_t src_size = fs::file_size(src_fs, ec);
+    if (ec || src_size > kMaxImportCopyBytes) {
+        return fail("Source file exceeds 256 MiB import copy limit");
+    }
+
+    const auto dst_st = fs::symlink_status(dst_fs, ec);
+    if (!ec && fs::exists(dst_st)) {
+        if (fs::is_symlink(dst_st) || fs::is_directory(dst_st)) {
+            return fail("Destination path must not be a symlink or directory");
+        }
+        std::error_code eq_ec;
+        if (fs::equivalent(src_fs, dst_fs, eq_ec) && !eq_ec) {
+            return true;
+        }
+    }
+
+    std::ifstream ifs(src_fs, std::ios::binary);
+    if (!ifs.is_open()) {
+        return fail("Failed to open source file");
+    }
+    uint8_t head[4]{};
+    ifs.read(reinterpret_cast<char*>(head), 4);
+    const auto head_got = static_cast<size_t>(ifs.gcount());
+    if (has_blocked_binary_magic(head, head_got)) {
+        return fail("Blocked executable binary magic");
+    }
+    ifs.clear();
+    ifs.seekg(0, std::ios::beg);
+
+    ec.clear();
+    if (dst_fs.has_parent_path()) {
+        fs::create_directories(dst_fs.parent_path(), ec);
+        if (ec) return fail("Failed to create destination parent directories");
+    }
+
+    const fs::path tmp_fs = core::path_from_utf8(
+        dst_path + ".ark_copy_" + std::to_string(next_platform_bridge_seq()) + ".tmp");
+    {
+        std::ofstream ofs(tmp_fs, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            return fail("Failed to create temporary destination file");
+        }
+        std::vector<char> buf(65536);
+        while (ifs) {
+            ifs.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+            const auto got = ifs.gcount();
+            if (got > 0) {
+                ofs.write(buf.data(), got);
+                if (!ofs) {
+                    ofs.close();
+                    fs::remove(tmp_fs, ec);
+                    return fail("Write error during import file copy");
+                }
+            }
+        }
+        if (ifs.bad()) {
+            ofs.close();
+            fs::remove(tmp_fs, ec);
+            return fail("Read error during import file copy");
+        }
+        ofs.flush();
+        if (!ofs) {
+            ofs.close();
+            fs::remove(tmp_fs, ec);
+            return fail("Flush error during import file copy");
+        }
+    }
+
+    ec.clear();
+    fs::rename(tmp_fs, dst_fs, ec);
+    if (ec) {
+        std::error_code cp_ec;
+        fs::copy_file(tmp_fs, dst_fs, fs::copy_options::overwrite_existing, cp_ec);
+        std::error_code rm_ec;
+        fs::remove(tmp_fs, rm_ec);
+        if (cp_ec) {
+            return fail("Failed to finalize copied file: " + cp_ec.message());
+        }
+    }
+    return true;
 }
 
 std::optional<AssetStoreRecord> PlatformBridgeService::store_commit(std::string_view ns,
@@ -1025,6 +1133,195 @@ std::optional<AssetStoreRecord> PlatformBridgeService::store_commit(std::string_
         std::ofstream mfs(rev_dir / ".ark_manifest.sha256", std::ios::binary | std::ios::trunc);
         mfs << manifest_str;
     }
+    {
+        const fs::path cur_tmp = item_root / "current.rev.tmp";
+        const fs::path cur_dst = item_root / "current.rev";
+        std::ofstream cfs(cur_tmp, std::ios::binary | std::ios::trunc);
+        cfs << rev << '\n' << bundle_sha << '\n' << files.size() << '\n' << total_bytes << '\n';
+        cfs.close();
+        fs::rename(cur_tmp, cur_dst, ec);
+        if (ec) {
+            fs::copy_file(cur_tmp, cur_dst, fs::copy_options::overwrite_existing, ec);
+            fs::remove(cur_tmp, ec);
+        }
+    }
+
+    AssetStoreRecord rec;
+    rec.ns = std::string(ns);
+    rec.item_id = std::string(item_id);
+    rec.revision = rev;
+    rec.sha256 = bundle_sha;
+    rec.root_dir = core::path_to_utf8(rev_dir);
+    rec.file_count = static_cast<uint32_t>(files.size());
+    rec.total_bytes = total_bytes;
+    return rec;
+}
+
+std::optional<AssetStoreRecord> PlatformBridgeService::store_patch_file(std::string_view ns,
+                                                                        std::string_view item_id,
+                                                                        std::string_view rel_path,
+                                                                        const std::string& src_path,
+                                                                        std::string* out_error) {
+    constexpr uint64_t kMaxPatchFileBytes = 256ull * 1024ull * 1024ull;
+    auto fail = [&](std::string_view msg) -> std::optional<AssetStoreRecord> {
+        if (out_error) *out_error = msg;
+        return std::nullopt;
+    };
+    if (!is_valid_store_token(ns) || !is_valid_store_token(item_id) || store_root_.empty()) {
+        return fail("Invalid asset store namespace, item_id, or store root");
+    }
+    if (rel_path.empty() || rel_path == ".ark_manifest.sha256" ||
+        !is_safe_relative_entry_path(rel_path) || is_blocked_executable_filename(rel_path)) {
+        return fail("Blocked or unsafe relative target path");
+    }
+    const auto cur = store_get(ns, item_id);
+    if (!cur) {
+        return fail("Asset store item not found");
+    }
+
+    std::error_code ec;
+    const fs::path store_root_fs = core::path_from_utf8(store_root_);
+    const fs::path canon_store = fs::canonical(store_root_fs, ec);
+    if (ec) return fail("Cannot canonicalize store root");
+    const fs::path cur_root_fs = fs::canonical(core::path_from_utf8(cur->root_dir), ec);
+    if (ec || !fs::is_directory(cur_root_fs, ec) || !path_is_inside_root(cur_root_fs, canon_store)) {
+        return fail("Current asset revision root is invalid");
+    }
+
+    const std::string target_rel = core::path_to_generic_utf8(core::path_from_utf8(rel_path).lexically_normal());
+    if (target_rel.empty() || target_rel == ".ark_manifest.sha256" ||
+        !is_safe_relative_entry_path(target_rel) || is_blocked_executable_filename(target_rel)) {
+        return fail("Normalized target path is unsafe");
+    }
+
+    struct PatchedFile {
+        std::string rel;
+        fs::path src;
+        std::string sha256;
+        uint64_t size = 0;
+    };
+    std::vector<PatchedFile> files;
+
+    // 1. Validate optional replacement/new source file first.
+    std::optional<PatchedFile> replacement;
+    if (!src_path.empty()) {
+        if (src_path.find('\0') != std::string::npos) return fail("Invalid source path");
+        const fs::path src_fs = core::path_from_utf8(src_path);
+        const std::string src_name = core::path_to_generic_utf8(src_fs.filename());
+        if (src_name.empty() || is_blocked_executable_filename(src_name)) {
+            return fail("Blocked executable source filename");
+        }
+        const auto st = fs::symlink_status(src_fs, ec);
+        if (ec || fs::is_symlink(st) || !fs::is_regular_file(st)) {
+            return fail("Replacement source file unavailable or symlink");
+        }
+        const uint64_t fsz = fs::file_size(src_fs, ec);
+        if (ec || fsz > kMaxPatchFileBytes) {
+            return fail("Replacement file exceeds 256 MiB limit");
+        }
+        uint8_t head[4]{};
+        {
+            std::ifstream hfs(src_fs, std::ios::binary);
+            hfs.read(reinterpret_cast<char*>(head), 4);
+            if (has_blocked_binary_magic(head, static_cast<size_t>(hfs.gcount()))) {
+                return fail("Blocked executable binary payload");
+            }
+        }
+        std::string herr;
+        auto digest = sha256_file(core::path_to_utf8(src_fs), &herr);
+        if (!digest) return fail(herr);
+        replacement = PatchedFile{target_rel, src_fs, std::move(*digest), fsz};
+    }
+
+    // 2. Collect existing revision files except target_rel and manifest.
+    for (auto it = fs::recursive_directory_iterator(cur_root_fs, fs::directory_options::none, ec);
+         !ec && it != fs::recursive_directory_iterator(); ++it) {
+        if (it.depth() > 10) return fail("Asset revision exceeds max depth");
+        const auto st = it->symlink_status(ec);
+        if (ec || fs::is_symlink(st)) return fail("Symlinks are forbidden in asset store");
+        if (!fs::is_regular_file(st)) continue;
+        const std::string rel = core::path_to_generic_utf8(fs::relative(it->path(), cur_root_fs, ec));
+        if (ec) return fail("Failed computing relative path");
+        if (rel == ".ark_manifest.sha256" || rel == target_rel) continue;
+        if (!is_safe_relative_entry_path(rel) || is_blocked_executable_filename(rel)) {
+            return fail("Unsafe file in existing asset revision: " + rel);
+        }
+        if (files.size() >= 4096) return fail("Asset exceeds 4096 file limit");
+        std::string herr;
+        auto digest = sha256_file(core::path_to_utf8(it->path()), &herr);
+        if (!digest) return fail(herr);
+        const uint64_t fsz = fs::file_size(it->path(), ec);
+        if (ec) return fail("Failed reading existing asset size");
+        files.push_back(PatchedFile{rel, it->path(), std::move(*digest), fsz});
+    }
+    if (ec) return fail("Failed scanning current asset revision");
+
+    if (replacement) {
+        if (files.size() >= 4096) return fail("Asset exceeds 4096 file limit");
+        files.push_back(std::move(*replacement));
+    }
+    if (files.empty()) {
+        return fail("Cannot remove the last file from an asset store item");
+    }
+
+    std::sort(files.begin(), files.end(),
+              [](const PatchedFile& a, const PatchedFile& b) { return a.rel < b.rel; });
+
+    std::ostringstream manifest;
+    uint64_t total_bytes = 0;
+    for (const auto& f : files) {
+        manifest << f.sha256 << "  " << f.size << "  " << f.rel << '\n';
+        total_bytes += f.size;
+    }
+    const std::string manifest_str = manifest.str();
+    const std::string bundle_sha = sha256_bytes(manifest_str.data(), manifest_str.size());
+    const std::string rev = bundle_sha.substr(0, 16);
+
+    const fs::path item_root = store_root_fs / core::path_from_utf8(ns) / core::path_from_utf8(item_id);
+    const fs::path rev_dir = item_root / ("rev_" + rev);
+    if (rev == cur->revision && fs::is_directory(rev_dir, ec)) {
+        return *cur;
+    }
+
+    // 3. Stage into a temp sibling directory, then publish atomically.
+    const fs::path tmp_rev = item_root / ("rev_" + rev + ".tmp_" + std::to_string(next_platform_bridge_seq()));
+    fs::create_directories(tmp_rev, ec);
+    if (ec) return fail("Failed to create temporary revision directory");
+
+    for (const auto& f : files) {
+        const fs::path dst = tmp_rev / core::path_from_utf8(f.rel);
+        fs::create_directories(dst.parent_path(), ec);
+        if (ec) {
+            fs::remove_all(tmp_rev, ec);
+            return fail("Failed to create subdirectories for patched asset");
+        }
+        fs::copy_file(f.src, dst, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            fs::remove_all(tmp_rev, ec);
+            return fail("Failed to copy patched file: " + f.rel);
+        }
+    }
+    {
+        std::ofstream mfs(tmp_rev / ".ark_manifest.sha256", std::ios::binary | std::ios::trunc);
+        mfs << manifest_str;
+        if (!mfs) {
+            mfs.close();
+            fs::remove_all(tmp_rev, ec);
+            return fail("Failed to write revision manifest");
+        }
+    }
+
+    if (fs::exists(rev_dir, ec)) {
+        // Identical target revision already existed (e.g. reverted to prior content): refresh in place.
+        fs::remove_all(rev_dir, ec);
+        ec.clear();
+    }
+    fs::rename(tmp_rev, rev_dir, ec);
+    if (ec) {
+        fs::remove_all(tmp_rev, ec);
+        return fail("Failed to publish patched revision directory");
+    }
+
     {
         const fs::path cur_tmp = item_root / "current.rev.tmp";
         const fs::path cur_dst = item_root / "current.rev";

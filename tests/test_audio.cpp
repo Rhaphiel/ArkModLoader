@@ -242,6 +242,53 @@ void test_audio_provider_and_lua_audio_sdk() {
         ARK_CHECK(guarded_audio.unload_bgm(1));
         ARK_CHECK(g_mock_ap.unload_bgm_calls == 1); // Slot 1 was already null -> suppressed!
     }
+
+    // 5. Exception safety: native AudioProviderFMOD throws std::exception on FMOD_ERR_INVALID_HANDLE (30).
+    //    FmodAudioService must catch all provider exceptions instead of terminating with SIGABRT.
+    {
+        AudioProviderApiTable throwing_pt{};
+        throwing_pt.load_bgm = [](void*, const char*, int) { throw std::runtime_error("FMOD error 30"); };
+        throwing_pt.play_bgm = [](void*, bool, int, int) { throw std::runtime_error("FMOD error 30"); };
+        throwing_pt.unload_bgm = [](void*, int) { throw std::runtime_error("FMOD error 30"); };
+        throwing_pt.set_bgm_paused = [](void*, bool, int) { throw std::runtime_error("FMOD error 30"); };
+        throwing_pt.set_bgm_volume = [](void*, float, int) { throw std::runtime_error("FMOD error 30"); };
+        throwing_pt.get_bgm_position = [](void*, int) -> int { throw std::runtime_error("FMOD error 30"); };
+        throwing_pt.set_bgm_position = [](void*, int, int) { throw std::runtime_error("FMOD error 30"); };
+
+        FmodAudioService safe_audio;
+        safe_audio.bind_provider_table(throwing_pt, /*gameplay_bgm_layout_verified=*/false);
+        int dummy_prov = 1;
+        safe_audio.set_provider_override(&dummy_prov);
+        ARK_CHECK(!safe_audio.load_bgm("file:///android_asset/songs/x/preview.ogg", 0));
+        ARK_CHECK(!safe_audio.play_bgm(true, 0, 0));
+        ARK_CHECK(!safe_audio.unload_bgm(0));
+        ARK_CHECK(!safe_audio.set_bgm_paused(true, 1));
+        ARK_CHECK(!safe_audio.set_bgm_volume(0.0f, 1));
+        ARK_CHECK(safe_audio.get_bgm_position(0) == 0);
+        ARK_CHECK(!safe_audio.set_bgm_position(1000, 0));
+    }
+
+    // 6. Exclusive BGM control & native BGM suppression lifecycle
+    {
+        FmodAudioService ctrl_audio;
+        int dummy_prov = 1;
+        ctrl_audio.bind_provider_table(pt, /*gameplay_bgm_layout_verified=*/false);
+        ctrl_audio.set_provider_override(&dummy_prov);
+
+        ARK_CHECK(!ctrl_audio.is_native_bgm_blocked());
+        ARK_CHECK(ctrl_audio.acquire_bgm_control("ark.chart_studio"));
+        ARK_CHECK(ctrl_audio.is_native_bgm_blocked());
+        ARK_CHECK(ctrl_audio.bgm_control_owner() == "ark.chart_studio");
+        ARK_CHECK(!ctrl_audio.release_bgm_control("other.mod"));
+        ARK_CHECK(ctrl_audio.is_native_bgm_blocked());
+        ARK_CHECK(ctrl_audio.unregister_mod("ark.chart_studio") >= 1u);
+        ARK_CHECK(!ctrl_audio.is_native_bgm_blocked());
+
+        ctrl_audio.set_native_bgm_suppressed(true);
+        ARK_CHECK(ctrl_audio.is_native_bgm_blocked());
+        ctrl_audio.set_native_bgm_suppressed(false);
+        ARK_CHECK(!ctrl_audio.is_native_bgm_blocked());
+    }
 }
 
 static void* mock_ap_preload_sfx_internal(void*, const char* p) {

@@ -5,10 +5,11 @@
 local common       = require("ui.common")
 local inspector    = require("ui.inspector")
 local perf_monitor = require("ui.perf_monitor")
+local web_panel    = require("ui.web_panel")
 
 local M = {}
 
-local function try_share_zip(zip_path, title, ctx_rebuild)
+local function try_share_zip(zip_path, title, ctx_rebuild, is_open)
     if type(zip_path) ~= "string" or zip_path == "" then return end
     local state = common.state
     local pst = (ark.platform and ark.platform.status) and ark.platform.status() or nil
@@ -22,7 +23,7 @@ local function try_share_zip(zip_path, title, ctx_rebuild)
                 elseif err and err ~= "" and err ~= "Cancelled" then
                     state.status_text = "自选目录导出失败，已保留默认路径: " .. common.basename_of(zip_path)
                 end
-                if state.panel_open and ctx_rebuild then ctx_rebuild(true) end
+                if ctx_rebuild and ((is_open and is_open()) or state.panel_open) then ctx_rebuild(true) end
             end)
         if req_id then return end
     end
@@ -31,46 +32,11 @@ local function try_share_zip(zip_path, title, ctx_rebuild)
     end
 end
 
-function M.render(ctx)
-    local state         = common.state
-    local base          = ctx.base
-    local bw            = ctx.bw
-    local bh            = ctx.bh
-    local vp_h          = ctx.vp_h
-    local vp_cy         = ctx.vp_cy
-    local footer_y      = ctx.footer_y
-    local footer_h      = ctx.footer_h
-    local initial_scroll = ctx.initial_scroll
-
-    local header_title = "ArkModLoader 工具箱  ·  备份 / 恢复 / 调试"
-    local title_lbl = common.create_label(base, header_title, 0.78, 15)
-    if title_lbl ~= 0 then
-        ark.ui.set_anchor(title_lbl, 0.5, 0.5)
-        ark.ui.set_pos(title_lbl, bw * 0.5, bh + 35.0)
-        common.set_rgb(title_lbl, common.COL_WHITE)
-        common.fit_label_text(title_lbl, header_title, 0.78, bw - 80.0, 36)
+function M.actions(ctx)
+    local state = common.state
+    local function is_open()
+        return (ctx.is_open and ctx.is_open()) or state.panel_open
     end
-
-    local summary_text = "整机备份覆盖全部用户 Mod、启用状态、配置与数据目录"
-    local summary_lbl = common.create_label(base, summary_text, 0.58, 12)
-    if summary_lbl ~= 0 then
-        ark.ui.set_anchor(summary_lbl, 0.5, 0.5)
-        ark.ui.set_pos(summary_lbl, bw * 0.5, bh - 34.0)
-        common.set_rgb(summary_lbl, common.COL_INK_PRIMARY)
-        common.fit_label_text(summary_lbl, summary_text, 0.58, bw - 64.0, 50)
-    end
-
-    local tb_hint = (state.status_text ~= "" and state.status_text)
-        or "提示：启动前 3 秒内三指长按 1.2s 或左上角连点 5 次可唤起底层逃生舱"
-    local status_lbl = common.create_label(base, tb_hint, 0.52, 12)
-    if status_lbl ~= 0 then
-        ark.ui.set_anchor(status_lbl, 0.5, 0.5)
-        ark.ui.set_pos(status_lbl, bw * 0.5, bh - 64.0)
-        common.set_rgb(status_lbl, common.COL_INK_MUTED)
-        common.fit_label_text(status_lbl, tb_hint, 0.52, bw - 64.0, 58)
-        state.status_label = status_lbl
-    end
-
     local insp_active = inspector.is_active()
     local perf_active = perf_monitor.is_active()
     local sec_status  = (ark.manager and ark.manager.platform_security_status)
@@ -102,7 +68,7 @@ function M.render(ctx)
                 if res and res.ok then
                     state.status_text = string.format("备份成功：%s（%d 个文件，%d 个 Mod）",
                         common.basename_of(res.archive_path), res.file_count or 0, #(res.included_mods or {}))
-                    try_share_zip(res.archive_path, "ArkModLoader 全量备份", ctx.rebuild_panel)
+                    try_share_zip(res.archive_path, "ArkModLoader 全量备份", ctx.rebuild_panel, ctx.is_open)
                 else
                     state.status_text = "备份失败: " .. common.truncate_str((res and res.error) or "未知错误", 42)
                 end
@@ -146,7 +112,7 @@ function M.render(ctx)
                         state.status_text = (err and err ~= "")
                             and ("已取消或读取失败: " .. common.truncate_str(err, 40))
                             or "已取消选择备份文件"
-                        if state.panel_open then ctx.rebuild_panel(true) end
+                        if is_open() then ctx.rebuild_panel(true) end
                         return
                     end
                     local function do_restore()
@@ -168,7 +134,7 @@ function M.render(ctx)
                             state.status_text = "恢复失败: " .. common.truncate_str((r and r.error) or "清单无效", 44)
                         end
                         common.update_entry_badge()
-                        if state.panel_open then ctx.rebuild_panel(false) end
+                        if is_open() then ctx.rebuild_panel(false) end
                     end
                     if ark.platform.show_confirm then
                         ark.platform.show_confirm(
@@ -181,7 +147,7 @@ function M.render(ctx)
                                 else
                                     release_stage()
                                     state.status_text = "已取消恢复备份"
-                                    if state.panel_open then ctx.rebuild_panel(true) end
+                                    if is_open() then ctx.rebuild_panel(true) end
                                 end
                             end)
                     else
@@ -206,7 +172,7 @@ function M.render(ctx)
                 if res and res.ok then
                     state.status_text = string.format("日志已导出：%s（%d 个文件）",
                         common.basename_of(res.archive_path), res.file_count or 0)
-                    try_share_zip(res.archive_path, "ArkModLoader 诊断日志", ctx.rebuild_panel)
+                    try_share_zip(res.archive_path, "ArkModLoader 诊断日志", ctx.rebuild_panel, ctx.is_open)
                 else
                     state.status_text = "导出日志失败: " .. common.truncate_str((res and res.error) or "未知错误", 42)
                 end
@@ -313,7 +279,7 @@ function M.render(ctx)
                                 apply_toggle(true)
                             else
                                 state.status_text = "已取消开启未内置签名原生扩展授权"
-                                if state.panel_open then ctx.rebuild_panel(true) end
+                                if is_open() then ctx.rebuild_panel(true) end
                             end
                         end)
                 else
@@ -362,6 +328,69 @@ function M.render(ctx)
             end,
         },
     }
+
+    return tools
+end
+
+function M.render(ctx)
+    local state         = common.state
+    local base          = ctx.base
+    local bw            = ctx.bw
+    local bh            = ctx.bh
+    local vp_h          = ctx.vp_h
+    local vp_cy         = ctx.vp_cy
+    local footer_y      = ctx.footer_y
+    local footer_h      = ctx.footer_h
+    local initial_scroll = ctx.initial_scroll
+
+    local header_title = "ArkModLoader 工具箱  ·  备份 / 恢复 / 调试"
+    local title_lbl = common.create_label(base, header_title, 0.78, 15)
+    if title_lbl ~= 0 then
+        ark.ui.set_anchor(title_lbl, 0.5, 0.5)
+        ark.ui.set_pos(title_lbl, bw * 0.5, bh + 35.0)
+        common.set_rgb(title_lbl, common.COL_WHITE)
+        common.fit_label_text(title_lbl, header_title, 0.78, bw - 80.0, 36)
+    end
+
+    local summary_text = "整机备份覆盖全部用户 Mod、启用状态、配置与数据目录"
+    local summary_lbl = common.create_label(base, summary_text, 0.58, 12)
+    if summary_lbl ~= 0 then
+        ark.ui.set_anchor(summary_lbl, 0.5, 0.5)
+        ark.ui.set_pos(summary_lbl, bw * 0.5, bh - 34.0)
+        common.set_rgb(summary_lbl, common.COL_INK_PRIMARY)
+        common.fit_label_text(summary_lbl, summary_text, 0.58, bw - 64.0, 50)
+    end
+
+    local tb_hint = (state.status_text ~= "" and state.status_text)
+        or "提示：启动前 3 秒内三指长按 1.2s 或左上角连点 5 次可唤起底层逃生舱"
+    local status_lbl = common.create_label(base, tb_hint, 0.52, 12)
+    if status_lbl ~= 0 then
+        ark.ui.set_anchor(status_lbl, 0.5, 0.5)
+        ark.ui.set_pos(status_lbl, bw * 0.5, bh - 64.0)
+        common.set_rgb(status_lbl, common.COL_INK_MUTED)
+        common.fit_label_text(status_lbl, tb_hint, 0.52, bw - 64.0, 58)
+        state.status_label = status_lbl
+    end
+
+    local tools = M.actions(ctx)
+
+    if ark.webview and ark.webview.is_available and ark.webview.is_available() then
+        table.insert(tools, 1, {
+            title = "切换为 WebView 现代管理界面",
+            sub   = "启用基于系统原生 WebView 的现代管理面板与设置页（随时可切回经典 CocosUI）",
+            col   = common.COL_BADGE_ENABLED,
+            btn   = "立即切换",
+            style = "primary",
+            run   = function()
+                web_panel.set_ui_mode("webview")
+                local host_root_cur = state.panel_host_root ~= 0 and state.panel_host_root or state.scene_root
+                ctx.close_panel()
+                web_panel.open(function()
+                    ctx.open_panel(false, 0.0, host_root_cur, true)
+                end)
+            end,
+        })
+    end
 
     state.row_widgets = {}
     state.detail_scroll_items = {}

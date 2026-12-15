@@ -377,15 +377,32 @@ std::string IpcJsonRpcRouter::process_request_json(uint64_t client_id,
         call_res = dispatch_builtin(client_id, method, params, bridge);
     } else {
         CustomRpcHandler handler;
+        std::string owner_mod_id;
+        bool scope_allowed = true;
         {
             std::lock_guard lock(mutex_);
             auto it = custom_methods_.find(method);
             if (it != custom_methods_.end()) {
+                owner_mod_id = it->second.owner_mod_id;
                 handler = it->second.handler;
+                if (!owner_mod_id.empty()) {
+                    const auto sit = authenticated_clients_.find(client_id);
+                    if (sit == authenticated_clients_.end() ||
+                        sit->second.mod_scopes.count(owner_mod_id) == 0u) {
+                        scope_allowed = false;
+                    }
+                }
             }
         }
         if (handler) {
-            call_res = handler(client_id, params);
+            if (!scope_allowed) {
+                call_res.ok = false;
+                call_res.error_code = kErrForbidden;
+                call_res.error_message =
+                    "Forbidden: client mod_scope does not authorize custom RPC owned by '" + owner_mod_id + "'";
+            } else {
+                call_res = handler(client_id, params);
+            }
         } else {
             call_res.ok = false;
             call_res.error_code = kErrMethodNotFound;

@@ -20,6 +20,7 @@
 #include "android_http.hpp"
 #include "android_native_plugins.hpp"
 #include "android_platform_bridge_jni.hpp"
+#include "android_webview_jni.hpp"
 #include "ark/core/crash_breadcrumb.hpp"
 #include "data/zip_archive.hpp"
 #include "extensions/first_party_extensions.hpp"
@@ -27,6 +28,7 @@
 #include "ark/core/vfs.hpp"
 #include "host/platform_adapters.hpp"
 #include "platform_bridge/platform_bridge_service.hpp"
+#include "webview_service/webview_service.hpp"
 
 namespace ark::android {
 namespace {
@@ -259,6 +261,11 @@ runtime::RuntimeHostConfig make_android_runtime_config(
              const std::string& staging_root,
              core::ILogger* logger) {
             try_bind_platform_bridge_jni(vm, bridge, staging_root, logger);
+        });
+    cfg.platform_adapters.set<runtime::WebViewBinder>(
+        runtime::kWebViewBinderKey,
+        [vm](runtime::WebViewService& webview, core::ILogger* logger) {
+            try_bind_webview_jni(vm, webview, logger);
         });
     cfg.platform_adapters.set<core::VfsApkAssetLister>(
         runtime::kApkAssetListerAdapterKey,

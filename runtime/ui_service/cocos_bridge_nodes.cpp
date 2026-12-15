@@ -585,6 +585,18 @@ bool CocosBridge::set_text(ArkNodeHandle h, std::string_view text) {
     return ops_->set_text(ptr, text);
 }
 
+bool CocosBridge::set_font(ArkNodeHandle h, std::string_view font_path) {
+    if (!ops_ || font_path.empty()) return false;
+    void* ptr = nullptr;
+    {
+        std::lock_guard lock(mutex_);
+        auto* s = resolve_slot_locked(h);
+        if (!s) return false;
+        ptr = s->native_ptr;
+    }
+    return ops_->set_font(ptr, font_path);
+}
+
 std::optional<std::string> CocosBridge::get_text(ArkNodeHandle h) const {
     void* node = raw_node_of(h);
     return ops_ && node ? ops_->get_text(node) : std::nullopt;

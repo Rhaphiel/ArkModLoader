@@ -73,21 +73,31 @@ constexpr BuiltinUiItem kItems[] = {
 
 void StandaloneModesExtension::restore_builtin_modifiers() {
     if (!services_ || sandbox_mode() != ARK_SANDBOX_OFFLINE) return;
-    for (const auto& item : kItems) {
-        // Stored flags include conflict resolution and "disable all". Older
-        // installations may only have the toggle restored from settings.cfg.
-        bool enabled = false;
-        const bool stored = services_->storage_get_bool &&
-            services_->storage_get_bool(kCallbackOwnerId, item.item_id, &enabled);
-        if (!stored && ARK_API_HAS_FIELD(services_, ArkRuntimeServicesAPI, settings_mod_get_option) &&
-            services_->settings_mod_get_option) {
-            int32_t option = 0;
-            enabled = services_->settings_mod_get_option(kCallbackOwnerId, item.item_id, &option) && option != 0;
-        }
-        if (enabled && !is_modifier_enabled(item.mod_id)) {
-            (void)set_modifier_enabled(item.mod_id, true, true);
+    {
+        // Prevent partial restore of earlier items from overwriting storage/settings for later items.
+        const bool was_syncing = syncing_mod_settings_.exchange(true, std::memory_order_acq_rel);
+        struct Guard {
+            std::atomic<bool>& flag;
+            bool prev;
+            ~Guard() { flag.store(prev, std::memory_order_release); }
+        } guard{syncing_mod_settings_, was_syncing};
+        for (const auto& item : kItems) {
+            // Stored flags include conflict resolution and "disable all". Older
+            // installations may only have the toggle restored from settings.cfg.
+            bool enabled = false;
+            const bool stored = services_->storage_get_bool &&
+                services_->storage_get_bool(kCallbackOwnerId, item.item_id, &enabled);
+            if (!stored && ARK_API_HAS_FIELD(services_, ArkRuntimeServicesAPI, settings_mod_get_option) &&
+                services_->settings_mod_get_option) {
+                int32_t option = 0;
+                enabled = services_->settings_mod_get_option(kCallbackOwnerId, item.item_id, &option) && option != 0;
+            }
+            if (enabled && !is_modifier_enabled(item.mod_id)) {
+                (void)set_modifier_enabled(item.mod_id, true, true);
+            }
         }
     }
+    sync_builtin_toggle_settings();
 }
 
 void StandaloneModesExtension::sync_builtin_toggle_settings() {
@@ -538,6 +548,26 @@ ModifierToggleResult StandaloneModesExtension::set_modifier_enabled(std::string_
     if (need_reapply_gameplay) {
         clear_builtin_gameplay_modifiers();
         apply_builtin_gameplay_modifiers(active_states);
+    }
+    if (services_ && !syncing_mod_settings_.load(std::memory_order_acquire)) {
+        bool is_builtin_item = false;
+        for (const auto& item : kItems) {
+            if (modifier_id == item.mod_id) {
+                is_builtin_item = true;
+                break;
+            }
+        }
+        if (is_builtin_item) {
+            if (services_->storage_set_bool) {
+                for (const auto& item : kItems) {
+                    (void)services_->storage_set_bool(kCallbackOwnerId, item.item_id, is_modifier_enabled(item.mod_id));
+                }
+                if (services_->storage_save) {
+                    (void)services_->storage_save(kCallbackOwnerId);
+                }
+            }
+            sync_builtin_toggle_settings();
+        }
     }
     notify_modifiers_changed(active_after);
     return res;

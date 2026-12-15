@@ -40,6 +40,7 @@
 #include "ark_story_vn_api.h"
 #include "ark_ui_tree_api.h"
 #include "ark_updater_api.h"
+#include "ark_webview_api.h"
 
 #ifdef __cplusplus
 #define ARK_STATIC_ASSERT(cond, msg) static_assert((cond), msg)
@@ -93,6 +94,7 @@ ARK_STATIC_ASSERT(sizeof(ArkPartnerGaugeKind) == 4, "ArkPartnerGaugeKind size lo
 ARK_STATIC_ASSERT(sizeof(ArkModifierCategory) == 4, "ArkModifierCategory size lock");
 ARK_STATIC_ASSERT(sizeof(ArkCourseGaugeMode) == 4, "ArkCourseGaugeMode size lock");
 ARK_STATIC_ASSERT(sizeof(ArkJsonKind) == 4, "ArkJsonKind size lock");
+ARK_STATIC_ASSERT(sizeof(ArkWebViewMode) == 4, "ArkWebViewMode size lock");
 
 /* --- 3. Fixed-width architecture-independent POD struct locks --- */
 ARK_STATIC_ASSERT(sizeof(ArkGameplaySnapshot) == 36, "ArkGameplaySnapshot size lock");
@@ -446,6 +448,12 @@ ARK_STATIC_ASSERT(offsetof(ArkDiagnosticsAPI, get_export_dir) == 72, "ArkDiagnos
 
 ARK_STATIC_ASSERT(sizeof(ArkUpdaterAPI) == 64, "ArkUpdaterAPI v1.0 size lock");
 ARK_STATIC_ASSERT(offsetof(ArkUpdaterAPI, cleanup_temp_packages) == 56, "ArkUpdaterAPI v1.0 tail offset lock");
+
+ARK_STATIC_ASSERT(sizeof(ArkWebViewStatus) == 16, "ArkWebViewStatus size lock");
+ARK_STATIC_ASSERT(sizeof(ArkWebViewOpenSpec) == 72, "ArkWebViewOpenSpec 64-bit size lock");
+ARK_STATIC_ASSERT(sizeof(ArkWebViewCallbacks) == 48, "ArkWebViewCallbacks 64-bit size lock");
+ARK_STATIC_ASSERT(sizeof(ArkWebViewAPI) == 96, "ArkWebViewAPI v1.0 size lock");
+ARK_STATIC_ASSERT(offsetof(ArkWebViewAPI, unregister_mod) == 88, "ArkWebViewAPI v1.0 tail offset lock");
 #endif /* UINTPTR_MAX == UINT64_MAX */
 
 #undef ARK_ASSERT_API_TABLE_HEADER

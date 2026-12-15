@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "ark/core/signature_resolver.hpp"
 #include "game/targets.hpp"
 #include "game/views.hpp"
 
@@ -182,6 +183,10 @@ TouchRouterService::~TouchRouterService() {
 
 bool TouchRouterService::install() {
     if (installed_) return true;
+    core::SignatureResolver sig(resolver_.image());
+    if (auto dir_inst = sig.verify_entry(bindings::GameplayRewindSignatures::kDirectorGetInstance)) {
+        native_director_get_instance_ = reinterpret_cast<void* (*)()>(*dir_inst);
+    }
     const auto* cls = resolver_.find_class(bindings::CoreTargetNames::kCocosGLViewImpl);
     if (!cls) {
         if (logger_) logger_->log(ARK_LOG_WARN, "TouchRouter", "GLViewImpl RTTI not found");
@@ -701,6 +706,64 @@ void TouchRouterService::set_active_scene(std::string_view scene_name) {
     active_scene_name_ = std::string(scene_name);
 }
 
+bool TouchRouterService::simulate_native_tap_node(ArkNodeHandle node_handle) {
+    if (!bridge_ || node_handle == kInvalidNodeHandle || !bridge_->is_valid(node_handle)) {
+        return false;
+    }
+    const auto bounds = bridge_->get_design_bounds(node_handle);
+    if (!bounds || !(bounds->width > 1.0f) || !(bounds->height > 1.0f)) {
+        return false;
+    }
+    auto orig_begin = core::load_chained_next<TouchesFn>(touch_state().next_begin);
+    auto orig_end = core::load_chained_next<TouchesFn>(touch_state().next_end);
+    if (!orig_begin || !orig_end || !native_director_get_instance_) {
+        return false;
+    }
+    void* director = native_director_get_instance_();
+    if (!director) return false;
+    void* glview = bindings::DirectorView(director, bindings_.get()).open_gl_view().raw();
+    if (!glview) return false;
+
+    const bindings::GLViewView gv(glview, bindings_.get());
+    const float design_w = gv.design_width();
+    const float design_h = gv.design_height();
+    const float vp_x = gv.viewport_x();
+    const float vp_y = gv.viewport_y();
+    const float vp_w = gv.viewport_width();
+    const float vp_h = gv.viewport_height();
+    float scale_x = gv.scale_x();
+    float scale_y = gv.scale_y();
+    if (!(design_h > 1.0f)) return false;
+
+    if (!(scale_x > 0.01f && scale_x < 64.0f)) {
+        if (vp_w > 1.0f && design_w > 1.0f) {
+            scale_x = vp_w / design_w;
+        } else {
+            const float surface_w = gv.surface_width();
+            scale_x = (surface_w > 1.0f && design_w > 1.0f) ? (surface_w / design_w) : 0.0f;
+        }
+    }
+    if (!(scale_y > 0.01f && scale_y < 64.0f)) {
+        if (vp_h > 1.0f) {
+            scale_y = vp_h / design_h;
+        } else {
+            const float surface_h = gv.surface_height();
+            scale_y = (surface_h > 1.0f) ? (surface_h / design_h) : 0.0f;
+        }
+    }
+    if (!(scale_y > 0.01f)) return false;
+    if (!(scale_x > 0.01f)) scale_x = scale_y;
+
+    const float safe_vx = (std::fabs(vp_x) < 16384.0f) ? vp_x : 0.0f;
+    const float safe_vy = (std::fabs(vp_y) < 16384.0f) ? vp_y : 0.0f;
+    float sx = safe_vx + bounds->cx * scale_x;
+    float sy = safe_vy + (design_h - bounds->cy) * scale_y;
+    int64_t tid = 0x5A70;
+    orig_begin(glview, 1, &tid, &sx, &sy, nullptr, nullptr, nullptr);
+    orig_end(glview, 1, &tid, &sx, &sy, nullptr, nullptr, nullptr);
+    return true;
+}
+
 bool TouchRouterService::dispatch_key_event(const PlatformKeyEvent& ev) {
     // Hard safety guard: hardware volume / power / camera / headset keys ALWAYS pass through untouched.
     if (IPlatformInputPort::is_protected_system_key(ev.key_code)) {
@@ -852,6 +915,13 @@ bool TouchRouterService::is_handle_interactive(ArkNodeHandle h) const {
     return bridge_->is_visible_in_hierarchy(h);
 }
 
+void* TouchRouterService::running_scene_raw() const noexcept {
+    if (!native_director_get_instance_) return nullptr;
+    void* director = native_director_get_instance_();
+    if (!director) return nullptr;
+    return bindings::DirectorView(director, bindings_.get()).running_scene();
+}
+
 bool TouchRouterService::dispatch_design_touch(int phase, float design_x, float design_y) {
     ButtonPressCallback press_cb;
     bool press_arg = false;
@@ -885,6 +955,11 @@ bool TouchRouterService::dispatch_design_touch(int phase, float design_x, float 
         modal_was_active = modal_active || touch_blocked;
         consumed = modal_was_active;
 
+        void* const running_scene = running_scene_raw();
+        auto is_owner_scene_active = [running_scene](void* owner_scene) noexcept -> bool {
+            return !running_scene || !owner_scene || owner_scene == running_scene;
+        };
+
         if (phase == 0) {
             // Touch begin: capture top-most matching button AND optional scroll/drag region
             pressed_btn_id_ = 0;
@@ -898,6 +973,7 @@ bool TouchRouterService::dispatch_design_touch(int phase, float design_x, float 
             touch_last_y_ = design_y;
 
             for (auto it = scroll_areas_.rbegin(); it != scroll_areas_.rend(); ++it) {
+                if (!is_owner_scene_active(it->owner_scene)) continue;
                 if (modal_active && !it->modal_only && !is_node_allowed_by_top_modal_locked(it->bounds_handle)) continue;
                 if (!modal_active && it->modal_only) continue;
                 if (!is_handle_interactive(it->bounds_handle)) continue;
@@ -915,6 +991,7 @@ bool TouchRouterService::dispatch_design_touch(int phase, float design_x, float 
             }
 
             for (auto it = buttons_.rbegin(); it != buttons_.rend(); ++it) {
+                if (!is_owner_scene_active(it->owner_scene)) continue;
                 if (modal_active && !it->modal_only && !is_node_allowed_by_top_modal_locked(it->handle)) continue;
                 if (!modal_active && it->modal_only) continue;
                 if (!is_handle_interactive(it->handle)) continue;
@@ -1021,7 +1098,9 @@ bool TouchRouterService::dispatch_design_touch(int phase, float design_x, float 
 
                 for (const auto& b : buttons_) {
                     if (b.id == bid) {
-                        const bool inside = phase == 2 && !was_dragging && is_handle_interactive(b.handle) &&
+                        const bool inside = phase == 2 && !was_dragging &&
+                                            is_owner_scene_active(b.owner_scene) &&
+                                            is_handle_interactive(b.handle) &&
                                             resolve_rect(b.handle, b.fallback_rect).contains(design_x, design_y);
                         if (was_inside) {
                             press_cb = b.on_press;

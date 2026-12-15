@@ -14,6 +14,7 @@ enum class CatalogRecordKind { Song, Pack };
 
 struct CatalogDifficulty {
     int32_t rating_class = 0; /* 0=PST, 1=PRS, 2=FTR, 3=BYD, 4=ETR */
+    int32_t rating_class_alias = 0; /* 1=INS (Inscribed) when rating_class==3 */
     std::string chart_designer;
     std::string jacket_designer;
     int32_t rating = 0;
@@ -39,7 +40,7 @@ struct CatalogSong {
     std::string bpm;
     double bpm_base = 0.0;
     std::string pack_id;      /* JSON field "set" */
-    int32_t side = 0;         /* 0=Light, 1=Conflict, 2=Colorless, 3=Lephon */
+    int32_t side = 0;         /* 0=Light, 1=Conflict, 2=Colorless, 3=Lephon, 4=Konzetsu */
     std::string bg;
     std::string bg_inverse;
     std::string bg_day;

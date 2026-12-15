@@ -10,6 +10,7 @@
 #include "storage_service/settings_port.hpp"
 #include "ui_service/touch_port.hpp"
 #include "ui_service/ui_bridge_port.hpp"
+#include "webview_service/webview_port.hpp"
 
 namespace ark::runtime {
 
@@ -56,10 +57,13 @@ public:
                          std::string_view display_name = {},
                          std::function<void()> on_close = nullptr);
     void close_modal(bool invoke_on_close = false);
-    [[nodiscard]] bool is_modal_open() const noexcept { return modal_open_; }
+    [[nodiscard]] bool is_modal_open() const noexcept;
     [[nodiscard]] bool is_mod_config_open() const noexcept {
-        return modal_open_ && modal_target_ == SettingTarget::ModConfig;
+        return is_modal_open() && modal_target_ == SettingTarget::ModConfig;
     }
+    void set_webview_port(IWebViewPort* webview) noexcept { webview_ = webview; }
+    void set_prefer_webview(bool prefer) noexcept { prefer_webview_ = prefer; }
+    [[nodiscard]] bool prefer_webview() const noexcept { return prefer_webview_; }
     [[nodiscard]] const std::string& active_mod_config_id() const noexcept { return modal_mod_id_; }
     [[nodiscard]] ArkNodeHandle entry_button_handle() const noexcept { return entry_btn_; }
     [[nodiscard]] size_t rendered_row_count() const noexcept { return rendered_rows_; }
@@ -133,6 +137,9 @@ private:
     IUiBridgePort& bridge_;
     ITouchRouterPort* touch_ = nullptr;
     core::ILogger* logger_ = nullptr;
+    IWebViewPort* webview_ = nullptr;
+    bool prefer_webview_ = false;
+    uint64_t web_modal_handle_ = 0;
 
     bool native_settings_button_enabled_ = true;
     ArkNodeHandle settings_root_ = kInvalidNodeHandle;

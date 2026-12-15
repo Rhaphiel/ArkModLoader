@@ -62,6 +62,7 @@ void register_song_assets(ILuaBindingRegistrar& reg);
 void register_ui_extensions(ILuaBindingRegistrar& reg);
 void register_pause_ui(ILuaBindingRegistrar& reg);
 void register_reflect(ILuaBindingRegistrar& reg);
+void register_webview(ILuaBindingRegistrar& reg);
 
 // Convenience helper for standalone unit tests that omit RuntimeHost startup.
 void register_kernel_bindings(ILuaBindingRegistrar& reg);

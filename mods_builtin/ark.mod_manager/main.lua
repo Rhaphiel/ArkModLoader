@@ -10,8 +10,9 @@
 --  * ui/perf_monitor.lua — Live 120Hz frame budget & texture VRAM persistent HUD
 -- =============================================================================
 
-local common = require("ui.common")
-local panel  = require("ui.panel")
+local common    = require("ui.common")
+local panel     = require("ui.panel")
+local web_panel = require("ui.web_panel")
 
 local state = common.state
 
@@ -332,7 +333,8 @@ end
 
 ark.events.on_scene_init(function(scene_name, root)
     if scene_name == "MainMenuScene" then
-        if state.panel_open and state.panel_host_root == state.scene_root then
+        if (state.panel_open and state.panel_host_root == state.scene_root)
+            or (web_panel and web_panel.is_open and web_panel.is_open()) then
             panel.close_panel()
         end
         state.scene_root = root
@@ -351,12 +353,16 @@ ark.events.on_scene_enter(function(scene_name, root)
         create_main_menu_entry(root, false)
     elseif scene_name == "SettingsLayerV2" then
         create_settings_entry(root)
+    elseif web_panel and web_panel.is_open and web_panel.is_open() then
+        -- Close WebView Mod Manager when entering any non-menu scene (e.g., Chart Studio, SongSelect).
+        web_panel.close()
     end
 end)
 
 ark.events.on_scene_exit(function(scene_name, root)
     if scene_name == "MainMenuScene" then
-        if state.panel_open and (root == 0 or state.panel_host_root == root) then
+        if (state.panel_open and (root == 0 or state.panel_host_root == root))
+            or (web_panel and web_panel.is_open and web_panel.is_open()) then
             panel.close_panel()
         end
         -- Scene exit clears TouchRouter registrations even when the Director retains the scene.
@@ -369,7 +375,8 @@ ark.events.on_scene_exit(function(scene_name, root)
             state.entry_normal, state.entry_pressed = 0, 0
         end
     elseif scene_name == "SettingsLayerV2" then
-        if state.panel_open and (root == 0 or state.panel_host_root == state.settings_root or state.panel_host_root == root) then
+        if (state.panel_open and (root == 0 or state.panel_host_root == state.settings_root or state.panel_host_root == root))
+            or (web_panel and web_panel.is_open and web_panel.is_open()) then
             panel.close_panel()
         end
         clear_settings_entry()

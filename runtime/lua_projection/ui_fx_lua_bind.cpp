@@ -352,6 +352,55 @@ int lua_ui_fields(lua_State* L) {
     return 1;
 }
 
+int lua_ui_tap_node(lua_State* L) {
+    const auto handle = check_handle(L, 1);
+    auto* host = get_host(L);
+    auto* tr = host ? host->service<ITouchRouterPort>() : nullptr;
+    const bool ok = (tr != nullptr) && tr->simulate_native_tap_node(handle);
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int lua_ui_intercept_node_tap(lua_State* L) {
+    const auto handle = check_handle(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    auto* host = get_host(L);
+    auto* tr = host ? host->service<ITouchRouterPort>() : nullptr;
+    auto* ui = host ? host->service<IUiBridgePort>() : nullptr;
+    if (!tr || !ui || handle == kInvalidNodeHandle || !ui->is_valid(handle)) {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+    void* scene = ui->owner_scene_of(handle);
+    const std::string mod_id = caller_mod_id(L);
+    auto guard = retain_lua_ref(L, host, 2);
+    DesignRect fallback{};
+    if (auto b = ui->get_design_bounds(handle)) {
+        fallback = {b->cx, b->cy, b->width, b->height};
+    }
+    const uint64_t id = tr->register_button(
+        mod_id,
+        scene,
+        handle,
+        fallback,
+        /*modal_only=*/false,
+        [host, guard, mod_id]() {
+            invoke_lua_callback(host, guard, mod_id, "Node tap interceptor error", 0, [](lua_State*) {});
+        },
+        nullptr);
+    lua_pushinteger(L, static_cast<lua_Integer>(id));
+    return 1;
+}
+
+int lua_ui_remove_node_interceptor(lua_State* L) {
+    const uint64_t id = static_cast<uint64_t>(luaL_checkinteger(L, 1));
+    auto* host = get_host(L);
+    auto* tr = host ? host->service<ITouchRouterPort>() : nullptr;
+    const bool ok = (tr != nullptr && id != 0) && tr->unregister_button(id);
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
 #include "generated/idl_ui_fx_lua_bind.generated.hpp"
 
 namespace lua_bind {

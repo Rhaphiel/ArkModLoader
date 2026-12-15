@@ -275,6 +275,16 @@ public:
     bool set_bgm_position(int32_t pos_ms, int channel = 0) override;
     bool seek_gameplay_bgm(int32_t pos_ms) override;
     void clear_gameplay_hit_sfx_history() override;
+    bool acquire_bgm_control(std::string_view owner_mod_id) override;
+    bool release_bgm_control(std::string_view owner_mod_id) override;
+    void release_all_bgm_control() override;
+    void set_native_bgm_suppressed(bool suppressed) override;
+    bool stop_all_bgm() override;
+    [[nodiscard]] bool is_native_bgm_blocked() const noexcept {
+        return bgm_control_active_.load(std::memory_order_acquire) ||
+               native_bgm_suppressed_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] std::string bgm_control_owner() const;
     bool play_sfx_file(std::string_view path, bool loop = false, float volume = 1.0f) override;
     bool stop_sfx_file(std::string_view path) override;
     bool preload_sfx_file(std::string_view path) override;
@@ -380,6 +390,10 @@ private:
     };
     mutable std::mutex sfx_resolver_mutex_;
     std::atomic<bool> has_sfx_resolvers_{false};
+    mutable std::mutex bgm_control_mutex_;
+    std::string bgm_control_owner_;
+    std::atomic<bool> bgm_control_active_{false};
+    std::atomic<bool> native_bgm_suppressed_{false};
     std::vector<SfxResolverEntry> sfx_resolvers_;
     std::vector<BgmSourceOverride> bgm_overrides_;
     struct ScheduledSfx {

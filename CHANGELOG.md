@@ -6,6 +6,26 @@
 
 ---
 
+## [3.2.0-beta] — 2026-12-15
+
+### 内核原生离线 WebView UI 子系统（Android / iOS）
+- **零联网安全沙箱与内核服务（`runtime/webview_service/`）**：新增纯 C++ 无 Lua 依赖的 `WebViewService`（`IWebViewPort`，运行时端口增至 **31** 个；内核模块增至 **28** 个；SDK 契约域增至 **30** 个）。双端原生复用系统 WebView（Android `android.webkit.WebView` + `ArkWebViewBridge.java`，iOS `WKWebView` + `WKURLSchemeHandler` + `WKContentRuleList`），零第三方引擎体积膨胀；采用虚拟协议拦截（`ark-mod://<mod_id>/...` / `https://ark-mod.invalid/<mod_id>/...`）与强离线 CSP（`connect-src 'none'`），彻底阻断外网与官方服务器访问、跨 Mod 目录穿越及 `.lua`/`.so`/`.dylib`/`.dex` 等可执行脚本扩展名；支持受控 `/_data/` 只读数据访问与受控 `/_ark/vfs/` 媒体白名单路由（需 `ARK_CAP_VFS_OVERLAY` 能力，双端优先探测 `cb/active/` 热更包内容目录再回落原生包资产，修复 iOS 7.x 曲包封面与曲绘读取）。
+- **双端时序、音频共存与安全区适配**：放宽 WebView 单次消息载荷上限至 `4 MiB` 与并发槽位上限，并在回包超限或失败时向前端显式回传错误避免静默悬挂；Android 侧通过 `postVisualStateCallback` + `postOnAnimation` 对齐合成帧提交后派发 `ark:revealed` 消除闪屏与二次进入掉转场；iOS 侧以零额外 dylib 依赖的动态 Objective-C 运行时配置 `AVAudioSession`（`Playback` + `MixWithOthers`）及中断恢复监听（解决 WKWebView WebAudio 与 FMOD 互斥静音），修复 GL 线程 `get_safe_area()` 缓存并直接向 WebView 注入 `--ark-safe-*` px CSS 变量以适配灵动岛与异形屏。
+- **C-ABI v2.2 & Lua 5.4 SDK 扩展（49 命名空间 / 846 函数）**：
+  - 新增 `ArkWebViewAPI`（`ark:webview` v1.0，11 个 C 函数；C-ABI v2.2 保持严格向后兼容 `v2.0`，增至 **28** 头文件 / **31** 张接口表 / **528** 个 C 函数 / **21** 枚举）与 `ark.webview.*`（12 个 Lua 函数），内建 `window.arkWeb.{invoke,emit,on,ready,close,safeArea,initialData}` 异步 JSON-RPC 桥、游戏开局自动隐藏/防挡打歌、Safe Mode 熔断及渲染进程崩溃自动回调。
+  - **官方曲包隐藏、原版排序同步与持久化恢复**：新增 `ark.catalog.{set_pack_hidden,is_pack_hidden,list_hidden_packs,set_pack_order,get_pack_order,get_difficulty_unlocks}` 并在 `live_status()` 中暴露 `hidden_packs`；隐藏仅从原生 `packs_order` 安全摘除而完整保留 `packs_by_id`（支持多 Mod 引用计数、最后可见包保护与卸载还原）；修复真机启动期 `SongDatabase` 未就绪时延迟恢复队列化挂载，解决导入自制曲重启后丢失。
+  - **BGM 独占接管与 iOS 音频修复**：新增 `ark.audio.{acquire_bgm_control,release_bgm_control,stop_all_bgm}` 彻底消除多音轨叠加与回退残留；修复 iOS 静态链接 FMOD 在 `play_bgm()` / `resolve_bgm_provider()` 阶段通道尚未建立时误拦截导致试听与菜单 BGM 静音的问题。
+  - **UI 节点触控拦截、字体定制、原生最佳成绩与资产修补**：新增 `ark.ui.{set_font,tap_node,intercept_node_tap,remove_node_interceptor}`、`ark.history.list_native_bests` 与 `ark.platform.{copy_import_file,store_patch_file}`，并将导入白名单安全扩展至调用 Mod 自身的 `ark.storage.data_dir()`（强制 256 MiB 上限、符号链接/可执行魔数拦截与 SHA-256 清单重算）。
+- **内置 Mod 管理器（v1.2.1）与声明式设置页**：默认保持稳定经典的原生 **CocosUI** 入口（`SettingsUiInjector` 默认优先原生 CocosUI），并在工具箱提供一键切换至**与原生 `Dialog.csb` 色系对齐的离线 WebView 现代管理界面**及 `WebSettingsRenderer` 声明式设置页（完整支持 8 类控件、导入 Mod、已隔离重试、详细诊断信息与无闪烁二级菜单叠加）。
+- **自定义 / 混合场景与开发者工具链**：支持 `mode = "scene" | "hybrid_scene"` 与 `ark.scenes` 生命周期对称联动；新增桌面离线预览服务器 `tools/webview_dev_preview.py`（`ark preview-web`，内置与真机一致的离线 CSP、`preview.mocks.json` 与调试检查器）、`ark dev --watch` Web 静态资源热同步、`examples/ark.webview_demo/` 及 [`docs/WEBVIEW_UI_GUIDE.md`](docs/WEBVIEW_UI_GUIDE.md)。
+
+### 星曜曲库 (`examples/ark.chart_studio/` v1.3.0) 现代音游 WebView 曲库工坊
+- **纯 WebView 双层音游视觉与交互架构**：移除不稳定的旧 CocosUI 渲染路径，全量采用离线 WebView 双层音游舞台（清透珠光浅色默认主题 + 暮光静谧暗色切换、中英双语一键切换），并针对手机小屏横屏（`max-height: 520px`）与灵动岛安全区完成全分辨率响应式适配：
+  - **Level 1 曲包画廊**：3:4 切角艺术铭牌、可编辑/新增/改名/隐藏/排序的顶部分类标签（不影响原版 `packlist`）、快捷合集卡片（`全部曲目` / `自制谱` / `星标收藏`）、长按悬浮操作栏（编辑/隐藏/二次确认删除）与手机桌面式 FLIP 拖动排序（防抖无回弹并实时同步原版选包顺序），以及官方包原生隐藏加灰提示与左下角返回主菜单。
+  - **Level 2 曲目舞台**：左侧悬浮钻石曲绘展台（兼容全 Side 边条与 Arcaea 7.3 `INS` 深蓝紫特殊难度标签、本地最佳成绩读取、未解锁/未下载曲目锁定标识置底、无对应难度时点击难度栏位自动跨曲跳转至当前排序首曲且空难度自动禁用）、AFF 遥测分布条与交互式 FMOD 试听进度条、可自定义别名的快捷拓展坞及顶栏栏位显隐开关；右侧高对比度曲目轨条。
+- **对称场景转场、音效与高兼容智能导入**：完善主菜单 ↔ 曲库对角晶体幕帘（封窗渲染 + 150ms 栅格化保持，修复 Android 二次进入掉动效）、音量可调的 8 类晶莹合成/原生音效及平滑循环 FMOD 试听；支持 ZIP / ARCPKG、单曲确认弹窗（可选非隐藏目标曲包并自动处理 `base` 冲突）与多曲/聚合 `songlist`/`packlist` 兼容修复、残缺曲目待补全队列、单文件热替换与序列化归一化（彻底修复稀疏整数键导致重启后导入曲目无法持久化保存的问题）。
+- **质量门禁与验证**：新增 `test_webview`（7 项）与 `test_chart_studio_webview_frontend_end_to_end` 等集成用例，宿主机 CTest 增至 **276/276**（262 独立用例 + 14 同进程套件）全部通过，5 大域静态/ABI 审计与 11/11 生成物漂移门禁 0 错误。
+
 ## [3.1.0-beta] — 2026-12-14
 
 ### 曲库数据编辑、原子事务与 `ark_stdlib.data`（E1）

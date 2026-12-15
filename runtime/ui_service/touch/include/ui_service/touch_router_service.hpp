@@ -102,6 +102,7 @@ public:
                          bool modal_only,
                          SliderChangeCallback on_change) override;
     void set_active_scene(std::string_view scene_name) override;
+    bool simulate_native_tap_node(ArkNodeHandle node_handle) override;
 
     bool dispatch_design_touch(int phase /*0=begin,1=move,2=end,3=cancel*/, float design_x, float design_y);
 
@@ -162,6 +163,7 @@ private:
 
     [[nodiscard]] DesignRect resolve_rect(ArkNodeHandle h, const DesignRect& fallback) const;
     [[nodiscard]] bool is_handle_interactive(ArkNodeHandle h) const;
+    [[nodiscard]] void* running_scene_raw() const noexcept;
     [[nodiscard]] bool is_node_allowed_by_top_modal_locked(ArkNodeHandle h) const;
     void compute_window_block_state_locked(bool& block_touch, bool& block_back, bool& block_kbd) const noexcept;
     void push_window_block_state(IPlatformInputPort* target, bool block_touch, bool block_back, bool block_kbd) const;
@@ -209,6 +211,7 @@ private:
     float touch_last_x_ = 0.0f;
     float touch_last_y_ = 0.0f;
     Vec2f last_design_size_{1280.0f, 720.0f};
+    void* (*native_director_get_instance_)() = nullptr;
     bindings::BindingsHolder bindings_{};
 };
 

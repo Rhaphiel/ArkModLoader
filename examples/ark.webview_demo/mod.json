@@ -1,0 +1,33 @@
+{
+  "manifest_version": 2,
+  "id": "ark.webview_demo",
+  "name": "WebView UI 演示",
+  "version": "1.0.0",
+  "author": "ArkModLoader",
+  "description": "演示基于离线原生 WebView 的现代弹窗、双向 JSON-RPC、内置 WebView 设置页与透明混合场景 (Hybrid Scene)。",
+  "loader_api": "^1.2.0",
+  "type": "VIS",
+  "sandbox": false,
+  "priority": 50,
+  "entry_script": "main.lua",
+  "permissions": ["platform_ui", "hud_overlay"],
+  "settings": {
+    "accent_theme": {
+      "type": "enum",
+      "title": "演示主题色",
+      "description": "选择 WebView 演示弹窗的配色主题",
+      "category": "general",
+      "options": ["星光紫", "冰川青", "琥珀金"],
+      "default": 0,
+      "order": 10
+    },
+    "greeting_note": {
+      "type": "string",
+      "title": "欢迎标语",
+      "description": "显示在 WebView 弹窗顶部的自定义标语",
+      "category": "general",
+      "default": "Hello from ArkWeb!",
+      "order": 20
+    }
+  }
+}

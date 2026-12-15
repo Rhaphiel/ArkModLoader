@@ -25,6 +25,7 @@ modules:
   - ui_tree.yaml
   - graphics_media.yaml
   - platform_bridge.yaml
+  - webview.yaml
   - i18n_theme.yaml
   - runtime_services.yaml
   - live_art.yaml

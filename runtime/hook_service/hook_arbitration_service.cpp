@@ -311,6 +311,7 @@ ClaimResult HookArbitrationService::claim_replace(std::string_view point_id,
         }
 
         const HookHandle h = next_handle_++;
+        ++rec.claim_epoch;
         rec.active_claim = ClaimEntry{
             h, owner_mod_id, opts.priority, std::move(opts.reason), std::move(fn), std::move(on_release)};
         res.ok = true;
@@ -339,12 +340,13 @@ bool HookArbitrationService::release(HookHandle handle, std::string_view request
     if (handle == kInvalidHookHandle) return false;
     HookReleaseFn on_release;
     HookDefaultFallbackFn fallback;
+    std::string released_point_id;
+    uint64_t expected_epoch = 0;
     bool released = false;
 
     {
         std::lock_guard lock(mutex_);
         for (auto& [pid, rec] : points_) {
-            (void)pid;
             for (auto it = rec.observers.begin(); it != rec.observers.end(); ++it) {
                 if (it->handle == handle) {
                     if (!requester_mod_id.empty() && it->owner_mod_id != requester_mod_id) return false;
@@ -365,6 +367,8 @@ bool HookArbitrationService::release(HookHandle handle, std::string_view request
                 }
                 on_release = std::move(rec.active_claim->on_release);
                 rec.active_claim.reset();
+                expected_epoch = ++rec.claim_epoch;
+                released_point_id = pid;
                 fallback = rec.default_fallback;
                 released = true;
                 break;
@@ -374,7 +378,17 @@ bool HookArbitrationService::release(HookHandle handle, std::string_view request
 
     if (released) {
         if (on_release) on_release("released");
-        if (fallback) fallback();
+        if (fallback) {
+            bool still_unclaimed = false;
+            {
+                std::lock_guard lock(mutex_);
+                auto it = points_.find(released_point_id);
+                still_unclaimed = (it != points_.end() &&
+                                   it->second.claim_epoch == expected_epoch &&
+                                   !it->second.active_claim);
+            }
+            if (still_unclaimed) fallback();
+        }
     }
     return released;
 }
@@ -383,12 +397,16 @@ size_t HookArbitrationService::unregister_mod(std::string_view mod_id) {
     if (mod_id.empty()) return 0;
     size_t removed = 0;
     std::vector<HookReleaseFn> releases;
-    std::vector<HookDefaultFallbackFn> fallbacks;
+    struct PendingFallback {
+        std::string point_id;
+        uint64_t expected_epoch = 0;
+        HookDefaultFallbackFn fn;
+    };
+    std::vector<PendingFallback> fallbacks;
 
     {
         std::lock_guard lock(mutex_);
         for (auto& [pid, rec] : points_) {
-            (void)pid;
             const auto obs_before = rec.observers.size();
             rec.observers.erase(std::remove_if(rec.observers.begin(), rec.observers.end(),
                                                [&](const ObserverEntry& e) { return e.owner_mod_id == mod_id; }),
@@ -406,8 +424,9 @@ size_t HookArbitrationService::unregister_mod(std::string_view mod_id) {
                     releases.push_back(std::move(rec.active_claim->on_release));
                 }
                 rec.active_claim.reset();
+                const uint64_t epoch = ++rec.claim_epoch;
                 if (rec.default_fallback) {
-                    fallbacks.push_back(rec.default_fallback);
+                    fallbacks.push_back(PendingFallback{pid, epoch, rec.default_fallback});
                 }
                 ++removed;
             }
@@ -418,7 +437,15 @@ size_t HookArbitrationService::unregister_mod(std::string_view mod_id) {
         rel("mod_unloaded");
     }
     for (auto& fb : fallbacks) {
-        fb();
+        bool still_unclaimed = false;
+        {
+            std::lock_guard lock(mutex_);
+            auto it = points_.find(fb.point_id);
+            still_unclaimed = (it != points_.end() &&
+                               it->second.claim_epoch == fb.expected_epoch &&
+                               !it->second.active_claim);
+        }
+        if (still_unclaimed && fb.fn) fb.fn();
     }
     if (removed > 0 && logger_) {
         logger_->log(ARK_LOG_INFO, "Hooks",

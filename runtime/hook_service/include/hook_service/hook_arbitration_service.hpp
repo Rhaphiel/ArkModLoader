@@ -87,6 +87,7 @@ private:
         std::vector<ObserverEntry> observers;
         std::vector<ModifierEntry> modifiers;
         std::optional<ClaimEntry> active_claim;
+        uint64_t claim_epoch = 0;
     };
 
     void seed_builtin_points();

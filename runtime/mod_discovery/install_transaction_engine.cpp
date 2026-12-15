@@ -603,8 +603,11 @@ SingleReloadResult HotReloadManager::sync_dev_files(std::string_view mod_id, con
                 (stem.size() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) &&
                  stem.back() >= '0' && stem.back() <= '9')) return false;
         }
-        return text == "mod.json" || path.extension() == ".lua" ||
-               path.extension() == ".plist" || path.extension() == ".wasm";
+        auto ext = core::path_to_generic_utf8(path.extension());
+        std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return text == "mod.json" || ext == ".lua" || ext == ".plist" || ext == ".wasm" ||
+               ext == ".html" || ext == ".htm" || ext == ".css" || ext == ".js" ||
+               ext == ".mjs" || ext == ".json" || ext == ".svg";
     };
     LifecycleGate gate(*this, LifecycleOp::Install, &result.error);
     if (!gate) {

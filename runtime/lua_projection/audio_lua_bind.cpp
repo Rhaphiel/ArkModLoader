@@ -110,6 +110,41 @@ int lua_audio_extract_waveform(lua_State* L) {
     return 1;
 }
 
+int lua_audio_acquire_bgm_control(lua_State* L) {
+    auto* host = get_host(L);
+    auto* audio = host ? host->service<FmodAudioService>() : nullptr;
+    if (!audio) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const bool ok = audio->acquire_bgm_control(caller_mod_id(L));
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int lua_audio_release_bgm_control(lua_State* L) {
+    auto* host = get_host(L);
+    auto* audio = host ? host->service<FmodAudioService>() : nullptr;
+    if (!audio) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const bool ok = audio->release_bgm_control(caller_mod_id(L));
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int lua_audio_stop_all_bgm(lua_State* L) {
+    auto* host = get_host(L);
+    auto* audio = host ? host->service<FmodAudioService>() : nullptr;
+    if (!audio) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    lua_pushboolean(L, audio->stop_all_bgm() ? 1 : 0);
+    return 1;
+}
+
 #include "generated/idl_audio_lua_bind.generated.hpp"
 
 namespace lua_bind {

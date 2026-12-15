@@ -817,6 +817,8 @@ def audit_domain_layering_and_di(errors: List[str]) -> None:
         "runtime/platform_bridge/include/platform_bridge/platform_bridge_service.hpp",
         "runtime/ui_service/ui_tree_service.cpp",
         "runtime/ui_service/ui_bridge/include/ui_service/ui_tree_service.hpp",
+        "runtime/webview_service/webview_service.cpp",
+        "runtime/webview_service/include/webview_service/webview_service.hpp",
     }
     g_decl_re = re.compile(r"^\s*(?:(?:static|thread_local|extern|inline)\s+)*[A-Za-z_][A-Za-z0-9_:<>\*\s&,]*?\s+(g_[A-Za-z0-9_]+)\s*(?:=|\{|;)")
     platform_tokens = re.compile(

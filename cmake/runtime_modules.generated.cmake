@@ -419,19 +419,6 @@ function(ark_define_kernel_modules)
     )
 
     ark_add_runtime_module(
-        ID native_menu
-        KIND KERNEL
-        INCLUDES runtime/ui_service/native_menu/include
-        SOURCES
-            runtime/ui_service/native_menu_service.cpp
-            runtime/ui_service/settings_ui_injector.cpp
-            runtime/ui_service/native_menu_module.cpp
-        PUBLIC_DEPENDS storage touch ui_bridge
-        DEPENDS gameplay
-        PUBLIC_LINKS ark_arcaea_bindings
-    )
-
-    ark_add_runtime_module(
         ID song_select
         KIND KERNEL
         INCLUDES runtime/song_select_service/include
@@ -452,6 +439,30 @@ function(ark_define_kernel_modules)
             runtime/i18n_theme_service/i18n_theme_module.cpp
         PUBLIC_DEPENDS ui_bridge
         DEPENDS audio gameplay scene_lifecycle song_select vfs
+        PUBLIC_LINKS ark_arcaea_bindings
+    )
+
+    ark_add_runtime_module(
+        ID webview
+        KIND KERNEL
+        INCLUDES runtime/webview_service/include
+        SOURCES
+            runtime/webview_service/webview_service.cpp
+            runtime/webview_service/webview_module.cpp
+        ORDER_DEPENDS director_tick platform_bridge
+    )
+
+    ark_add_runtime_module(
+        ID native_menu
+        KIND KERNEL
+        INCLUDES runtime/ui_service/native_menu/include
+        SOURCES
+            runtime/ui_service/native_menu_service.cpp
+            runtime/ui_service/settings_ui_injector.cpp
+            runtime/ui_service/web_settings_renderer.cpp
+            runtime/ui_service/native_menu_module.cpp
+        PUBLIC_DEPENDS storage touch ui_bridge
+        DEPENDS gameplay webview
         PUBLIC_LINKS ark_arcaea_bindings
     )
 endfunction()
@@ -500,6 +511,7 @@ function(ark_define_composition_libraries)
             runtime/lua_projection/ui_tree_lua_bind.cpp
             runtime/lua_projection/vfs_lua_bind.cpp
             runtime/lua_projection/wasm_lua_bind.cpp
+            runtime/lua_projection/webview_lua_bind.cpp
         PUBLIC_DEPENDS host_base script_host
         DEPENDS data safety mod_discovery wasm_host
         LINK_ALL_KERNEL_MODULES

@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Chart Studio</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-theme="light" class="curtain-bare">
+<!-- Full-Bleed Atmospheric Game Backdrop -->
+<div class="bg-canvas" aria-hidden="true">
+  <div class="bg-art bg-art-light"></div>
+  <div class="bg-art bg-art-dark"></div>
+  <div id="bgSongAura" class="bg-song-aura"></div>
+  <div class="bg-prism-lines"></div>
+</div>
+
+<div class="game-shell" id="studioApp">
+  <!-- Floating Import Progress Ribbon -->
+  <div id="importProgressBar" class="progress-ribbon" hidden>
+    <div class="progress-fill" id="importProgressFill"></div>
+    <span class="progress-label" id="importProgressText"></span>
+  </div>
+
+  <!-- Minimal Translucent Game HUD Bar -->
+  <header class="hud-bar">
+    <div class="hud-left">
+      <button id="btnBackPacks" class="hud-back-wing" type="button" hidden>
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 18l-6-6 6-6"/></svg>
+        <span data-i18n="backToPacks">PACKS</span>
+      </button>
+
+      <div class="hud-brand" id="brandBlock">
+        <div class="diamond-emblem" aria-hidden="true"><span></span></div>
+        <div class="hud-brand-text">
+          <div class="hud-title">CHART STUDIO</div>
+          <div id="statsSubtitle" class="hud-sub"></div>
+        </div>
+      </div>
+
+      <div class="hud-pack-crumb" id="packCrumb" hidden>
+        <span id="activePackTitle" class="crumb-name"></span>
+        <span id="songCountLabel" class="crumb-count">0</span>
+        <div id="activePackActions" class="crumb-actions"></div>
+      </div>
+    </div>
+
+    <!-- Center HUD Strip: Level 1 = Section Tabs | Level 2 = Filter/Sort Game Pills -->
+    <div class="hud-center">
+      <div id="sectionFilters" class="hud-ribbon"></div>
+      <div id="songFilterRibbon" class="hud-ribbon" hidden>
+        <button id="btnSortCycle" class="hud-pill" type="button"></button>
+        <button id="btnSortDir" class="hud-pill hud-pill-sq" type="button">↑</button>
+        <button id="btnSideCycle" class="hud-pill" type="button"></button>
+        <button id="btnRatingCycle" class="hud-pill" type="button"></button>
+        <button id="btnRandom" class="hud-pill hud-pill-accent" type="button" data-i18n="shuffle">随机</button>
+      </div>
+    </div>
+
+    <!-- Right HUD Utility Icons -->
+    <div class="hud-right">
+      <div class="hud-search" id="hudSearch">
+        <button id="btnSearchToggle" class="hud-icon-btn" type="button" title="Search">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        </button>
+        <input id="searchInput" type="search" autocomplete="off" placeholder="搜索曲名 / 曲师 / 谱师...">
+        <button id="searchClear" class="hud-search-clear" type="button" hidden>&times;</button>
+      </div>
+
+      <button id="btnImport" class="hud-btn hud-btn-accent" type="button">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v11m0 0l-4-4m4 4l4-4M4 18h16"/></svg>
+        <span class="hide-md" data-i18n="import">导入</span>
+        <span id="importBadge" class="hud-pip" hidden>0</span>
+      </button>
+
+      <button id="btnTools" class="hud-icon-btn" type="button" title="拓展与设置">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span id="toolsWarnDot" class="hud-warn-dot" hidden></span>
+      </button>
+
+      <button id="btnTheme" class="hud-icon-btn" type="button" title="浅色 / 深色">
+        <svg id="themeIcon" class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1111.2 3 7 7 0 0021 12.8z"/></svg>
+      </button>
+
+      <button id="btnLang" class="hud-icon-btn hud-lang" type="button">EN</button>
+
+      <button id="btnNative" class="hud-btn hud-btn-exit" type="button" data-i18n="vanilla">原版选曲</button>
+    </div>
+  </header>
+
+  <!-- Multi-Level Kinetic Game Stage -->
+  <main class="stage" id="stage" data-view="packs" data-subtab="songs">
+    <!-- Diagonal Prism Wipe Overlay (Pack <-> Song Transition) -->
+    <div id="viewWipe" class="view-wipe" aria-hidden="true"></div>
+
+    <!-- LEVEL 1: Crystalline Pack Gallery -->
+    <section class="view view-packs" id="viewPacks">
+      <div class="packs-layout">
+        <!-- Quick Jump Crystal Strip -->
+        <div class="quick-strip" id="quickCollections"></div>
+
+        <!-- Tall Arcaea-style Pack Art Gallery -->
+        <div class="pack-gallery-wrap">
+          <div id="packGrid" class="pack-gallery"></div>
+        </div>
+
+        <!-- Balanced Bottom Action Bar: Back to MainMenu | Quick Mod Dock | Pack Tools -->
+        <div class="corner-bar">
+          <div class="corner-left">
+            <button id="btnBackMainMenu" class="corner-pill corner-pill-back" type="button">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 18l-6-6 6-6"/></svg>
+              <span data-i18n="backMainMenu">返回主菜单</span>
+            </button>
+          </div>
+          <div id="packModDock" class="pack-mod-dock"></div>
+          <div class="corner-right">
+            <button id="btnVisibility" class="corner-pill" type="button">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+              <span data-i18n="manageVisibility">官方包管理</span>
+            </button>
+            <button id="btnNewPack" class="corner-pill corner-pill-accent" type="button">
+              <span data-i18n="newPack">+ 新建曲包</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- LEVEL 2: Authentic Rhythm-Game Song Select Stage -->
+    <section class="view view-songs" id="viewSongs">
+      <!-- Narrow-screen switcher inside Song Select -->
+      <div class="mobile-subtabs" id="mobileSubtabs">
+        <button class="seg-tab active" data-subtab="songs" type="button" data-i18n="tabSongs">曲目</button>
+        <button class="seg-tab" data-subtab="detail" type="button" data-i18n="tabDetail">舞台</button>
+      </div>
+
+      <div class="song-stage-split">
+        <!-- Left Half: Floating Hero Jacket Pedestal & Play Launchpad -->
+        <section class="hero-stage" id="detailPane">
+          <div id="detailContent" class="hero-stage-inner"></div>
+        </section>
+
+        <!-- Right Half: Kinetic Slanted Track Rail -->
+        <section class="track-rail-col">
+          <div id="songList" class="track-rail"></div>
+        </section>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Chamfered Pearl-Glass Game Dialog / Sheet -->
+<div id="overlayRoot" class="overlay-root" hidden>
+  <div id="overlayBackdrop" class="overlay-backdrop"></div>
+  <div id="overlaySheet" class="overlay-sheet" role="dialog" aria-modal="true">
+    <div class="sheet-head">
+      <div class="sheet-head-accent"></div>
+      <div class="sheet-head-text">
+        <h2 id="sheetTitle"></h2>
+        <div id="sheetSub" class="sheet-sub"></div>
+      </div>
+      <button id="sheetClose" class="hud-icon-btn" type="button" aria-label="Close">&times;</button>
+    </div>
+    <div id="sheetBody" class="sheet-body"></div>
+    <div id="sheetFoot" class="sheet-foot"></div>
+  </div>
+</div>
+
+<!-- MainMenu <-> Studio Diagonal Crystal Shutter Curtain -->
+<div id="sceneCurtain" class="scene-curtain" data-state="open" aria-hidden="true">
+  <div class="curtain-wing cw-top"></div>
+  <div class="curtain-wing cw-bot"></div>
+  <div class="curtain-seam"></div>
+  <div class="curtain-crest"><span></span></div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

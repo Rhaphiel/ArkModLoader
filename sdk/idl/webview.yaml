@@ -1,0 +1,332 @@
+# ArkModLoader SDK Contract IDL — Domain: webview
+# Authoritative source for C-ABI header, LuaLS stubs, API docs & parity checks.
+
+domain: webview
+summary: "Sandboxed Offline OS WebView Surfaces for Mod Popups, Config UIs & Custom Scenes"
+stability: stable
+c_api:
+  header: ark_webview_api.h
+  guard: ARK_WEBVIEW_API_H
+  includes:
+    - stdbool.h
+    - stddef.h
+    - stdint.h
+  mod_id: ark
+  api_name: webview
+  version: "1.0"
+  doc: |-
+    Sandboxed Offline OS WebView ModBus service (`"ark"`, `"webview"`).
+    Provides Android `android.webkit.WebView` and iOS `WKWebView` overlays strictly confined to
+    local Mod assets with offline CSP enforcement, async JSON-RPC bridging, Safe Mode & gameplay
+    isolation, and automatic per-mod teardown.
+  declarations:
+    - kind: macro
+      name: ARK_WEBVIEW_API_MOD_ID
+      value: "\"ark\""
+    - kind: macro
+      name: ARK_WEBVIEW_API_NAME
+      value: "\"webview\""
+    - kind: macro
+      name: ARK_WEBVIEW_API_VERSION
+      value: "0x00010000u"
+    - kind: enum
+      name: ArkWebViewMode
+      values:
+        - name: ARK_WEBVIEW_MODE_MODAL
+          value: "0"
+        - name: ARK_WEBVIEW_MODE_FULLSCREEN
+          value: "1"
+        - name: ARK_WEBVIEW_MODE_PANEL
+          value: "2"
+        - name: ARK_WEBVIEW_MODE_SCENE
+          value: "3"
+        - name: ARK_WEBVIEW_MODE_HYBRID_SCENE
+          value: "4"
+    - kind: struct
+      name: ArkWebViewStatus
+      fields:
+        - name: struct_size
+          type: uint32_t
+        - name: active_count
+          type: uint32_t
+        - name: max_concurrent
+          type: uint32_t
+        - name: backend_available
+          type: uint8_t
+        - name: in_gameplay
+          type: uint8_t
+        - name: safe_mode
+          type: uint8_t
+        - name: reserved0
+          type: uint8_t
+    - kind: struct
+      name: ArkWebViewOpenSpec
+      fields:
+        - name: struct_size
+          type: uint32_t
+        - name: mode
+          type: uint32_t
+        - name: width_ratio
+          type: float
+        - name: height_ratio
+          type: float
+        - name: transparent
+          type: uint8_t
+        - name: backdrop_dismiss
+          type: uint8_t
+        - name: close_on_back
+          type: uint8_t
+        - name: close_on_gameplay
+          type: uint8_t
+        - name: allow_vfs_assets
+          type: uint8_t
+        - name: push_scene
+          type: uint8_t
+        - name: reserved0
+          type: uint8_t
+          array: "2"
+        - name: owner_mod_id
+          type: "const char*"
+        - name: mod_root_dir
+          type: "const char*"
+        - name: entry_path
+          type: "const char*"
+        - name: inline_html
+          type: "const char*"
+        - name: title
+          type: "const char*"
+        - name: initial_data_json
+          type: "const char*"
+    - kind: callback
+      name: ArkWebViewMessageFn
+      return_type: void
+      params: "uint64_t handle, const char* event_name, const char* payload_json, void* user_data"
+    - kind: callback
+      name: ArkWebViewInvokeFn
+      return_type: void
+      params: "uint64_t handle, uint64_t req_id, const char* method, const char* payload_json, void* user_data"
+    - kind: callback
+      name: ArkWebViewCloseFn
+      return_type: void
+      params: "uint64_t handle, const char* reason, void* user_data"
+    - kind: callback
+      name: ArkWebViewReadyFn
+      return_type: void
+      params: "uint64_t handle, void* user_data"
+    - kind: struct
+      name: ArkWebViewCallbacks
+      fields:
+        - name: struct_size
+          type: uint32_t
+        - name: reserved0
+          type: uint32_t
+        - name: on_message
+          type: ArkWebViewMessageFn
+        - name: on_invoke
+          type: ArkWebViewInvokeFn
+        - name: on_close
+          type: ArkWebViewCloseFn
+        - name: on_ready
+          type: ArkWebViewReadyFn
+        - name: user_data
+          type: "void*"
+    - kind: api_table
+      name: ArkWebViewAPI
+      runtime_export: ARK_WEBVIEW_API
+      runtime_unexport: false
+      methods:
+        - name: get_status
+          return_type: bool
+          params: "ArkWebViewStatus* out_status"
+          lua_equiv: ark.webview.status
+        - name: open
+          return_type: uint64_t
+          params: "const ArkWebViewOpenSpec* spec, const ArkWebViewCallbacks* callbacks, char* out_err, size_t out_err_cap"
+          lua_equiv: ark.webview.open
+        - name: close
+          return_type: bool
+          params: "uint64_t handle, const char* reason"
+          lua_equiv: ark.webview.close
+        - name: post_message
+          return_type: bool
+          params: "uint64_t handle, const char* event_name, const char* payload_json, char* out_err, size_t out_err_cap"
+          lua_equiv: ark.webview.post_message
+        - name: reply
+          return_type: bool
+          params: "uint64_t handle, uint64_t req_id, bool ok, const char* payload_or_error_json, char* out_err, size_t out_err_cap"
+          lua_equiv: ark.webview.reply
+        - name: set_visible
+          return_type: bool
+          params: "uint64_t handle, bool visible"
+          lua_equiv: ark.webview.set_visible
+        - name: reload
+          return_type: bool
+          params: "uint64_t handle"
+          lua_equiv: ark.webview.reload
+        - name: is_open
+          return_type: bool
+          params: "uint64_t handle"
+          lua_equiv: ark.webview.is_open
+        - name: close_all_for_mod
+          return_type: uint32_t
+          params: "const char* owner_mod_id, const char* reason"
+          lua_equiv: ark.webview.close_all
+        - name: mount_virtual_file
+          return_type: bool
+          params: "uint64_t handle, const char* rel_path, const char* content_utf8, size_t content_len, const char* mime_type"
+        - name: unregister_mod
+          return_type: void
+          params: "const char* owner_mod_id"
+lua:
+  namespaces:
+    - path: webview
+      since: "1.2"
+      doc: "Sandboxed offline OS WebView surfaces for Mod popups, config UIs, and custom scenes"
+      source_files:
+        - runtime/lua_projection/webview_lua_bind.cpp
+      c_abi_table: ArkWebViewAPI
+      registrations:
+        - id: webview
+          source: runtime/lua_projection/webview_lua_bind.cpp
+      functions:
+        - name: is_available
+          c_fn: lua_webview_is_available
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: any
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "() -> boolean"
+          doc: "Returns true when the OS WebView platform backend is available on this device."
+        - name: status
+          c_fn: lua_webview_status
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: any
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "() -> table"
+          doc: "Returns current WebView subsystem status (backend_available, active_count, max_concurrent, in_gameplay, safe_mode)."
+          c_equiv: ArkWebViewAPI.get_status
+        - name: open
+          c_fn: lua_webview_open
+          capability: ARK_CAP_PLATFORM_UI
+          tier: privileged
+          thread: main_gl
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "(opts: table) -> integer?, string?"
+          doc: "Opens a sandboxed offline WebView modal, panel, or fullscreen overlay owned by the calling Mod."
+          c_equiv: ArkWebViewAPI.open
+        - name: open_scene
+          c_fn: lua_webview_open_scene
+          capability: ARK_CAP_PLATFORM_UI
+          tier: privileged
+          thread: main_gl
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "(opts: table) -> integer?, integer|string?"
+          doc: "Opens a WebView bound to a pushed/replaced custom Cocos host scene (pure or transparent hybrid_scene). Returns handle and Cocos scene root on success."
+        - name: open_settings
+          c_fn: lua_webview_open_settings
+          capability: ARK_CAP_PLATFORM_UI
+          tier: privileged
+          thread: main_gl
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "(mod_id?: string, title?: string, opts?: table) -> integer?, string?"
+          doc: "Opens the built-in offline WebView settings renderer for a Mod's registered ark.settings / mod.json settings (or global native settings when mod_id is omitted)."
+        - name: close
+          c_fn: lua_webview_close
+          capability: ARK_CAP_PLATFORM_UI
+          tier: privileged
+          thread: main_gl
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "(handle: integer, reason?: string) -> boolean"
+          doc: "Closes an open WebView owned by the calling Mod."
+          c_equiv: ArkWebViewAPI.close
+        - name: post_message
+          c_fn: lua_webview_post_message
+          capability: ARK_CAP_PLATFORM_UI
+          tier: privileged
+          thread: main_gl
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "(handle: integer, event_name: string, payload?: any) -> boolean, string?"
+          doc: "Sends a JSON-encoded event message to a WebView owned by the calling Mod."
+          c_equiv: ArkWebViewAPI.post_message
+        - name: reply
+          c_fn: lua_webview_reply
+          capability: ARK_CAP_PLATFORM_UI
+          tier: privileged
+          thread: main_gl
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "(handle: integer, req_id: integer, ok: boolean, payload?: any) -> boolean, string?"
+          doc: "Resolves or rejects an in-flight window.arkWeb.invoke() Promise on a WebView owned by the calling Mod."
+          c_equiv: ArkWebViewAPI.reply
+        - name: set_visible
+          c_fn: lua_webview_set_visible
+          capability: ARK_CAP_PLATFORM_UI
+          tier: privileged
+          thread: main_gl
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "(handle: integer, visible: boolean) -> boolean"
+          doc: "Shows or hides an open WebView owned by the calling Mod."
+          c_equiv: ArkWebViewAPI.set_visible
+        - name: reload
+          c_fn: lua_webview_reload
+          capability: ARK_CAP_PLATFORM_UI
+          tier: privileged
+          thread: main_gl
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "(handle: integer) -> boolean"
+          doc: "Reloads an open WebView's local entry document (useful during ark dev --watch hot reload)."
+          c_equiv: ArkWebViewAPI.reload
+        - name: is_open
+          c_fn: lua_webview_is_open
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: any
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "(handle: integer) -> boolean"
+          doc: "Returns true if the given WebView handle is currently open."
+          c_equiv: ArkWebViewAPI.is_open
+        - name: close_all
+          c_fn: lua_webview_close_all
+          capability: ARK_CAP_PLATFORM_UI
+          tier: privileged
+          thread: main_gl
+          since: "1.2"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/webview_lua_bind.cpp
+          signature: "(reason?: string) -> integer"
+          doc: "Closes all open WebViews owned by the calling Mod and returns the count closed."
+          c_equiv: ArkWebViewAPI.close_all_for_mod

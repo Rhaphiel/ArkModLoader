@@ -544,6 +544,36 @@ lua:
           signature: "(song_id: string, difficulty: integer, rate: number, host_audio_path?: string) -> boolean"
           doc: "Register or clear a pre-rendered local BGM asset on the original source timeline for a song, difficulty, and playback rate"
           c_equiv: ArkRuntimeServicesAPI.audio_set_bgm_source_override
+        - name: acquire_bgm_control
+          c_fn: lua_audio_acquire_bgm_control
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "3.2"
+          stability: stable
+          auto_gate: false
+          signature: "() -> boolean"
+          doc: "Acquire exclusive BGM control, suppressing native menu/song-select BGM overlaps until released"
+        - name: release_bgm_control
+          c_fn: lua_audio_release_bgm_control
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "3.2"
+          stability: stable
+          auto_gate: false
+          signature: "() -> boolean"
+          doc: "Release exclusive BGM control held by the calling mod"
+        - name: stop_all_bgm
+          c_fn: lua_audio_stop_all_bgm
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "3.2"
+          stability: stable
+          auto_gate: false
+          signature: "() -> boolean"
+          doc: "Pause and mute all native FMOD BGM slots cleanly without invalidating AudioManager handles"
     - path: ipc
       since: "0.2"
       doc: "Capability-gated 127.0.0.1 loopback TCP/WebSocket IPC bridge"
@@ -1752,6 +1782,16 @@ lua:
           since: "0.2"
           stability: stable
           auto_gate: false
+        - name: list_native_bests
+          c_fn: lua_history_list_native_bests
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "3.2"
+          stability: stable
+          auto_gate: false
+          signature: "() -> table[]"
+          doc: "Read native Arcaea local best scores and clear types from ScoreManager SQLite storage"
     - path: profile
       since: "0.2"
       doc: "Offline player profile display state"

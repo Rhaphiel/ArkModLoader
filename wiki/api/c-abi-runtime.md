@@ -1,8 +1,8 @@
-# C-ABI v2.2：运行时服务接口表 (11 表)
+# C-ABI v2.2：运行时服务接口表 (12 表)
 
-> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，部分接口仍在完善中）。本页包含 **11 张接口表 / 315 个 C 方法**。
+> 本文档由 `wiki/scripts/sync_api_docs.py` 从 `sdk/idl/*.yaml` 同步生成（当前版本为内部测试版，部分接口仍在完善中）。本页包含 **12 张接口表 / 326 个 C 方法**。
 
-ArkModLoader 模块化运行时宿主通过 ModBus 导出的 11 张领域服务接口表，涵盖玩法遥测、3D 几何、谱面管线、曲库、输入管线、UI 树、图形媒体、平台桥接、本地化/主题、综合运行时服务与沙箱网络。
+ArkModLoader 模块化运行时宿主通过 ModBus 导出的 12 张领域服务接口表，涵盖玩法遥测、3D 几何、谱面管线、曲库、输入管线、UI 树、图形媒体、平台桥接、离线 WebView UI（`ArkWebViewAPI`）、本地化/主题、综合运行时服务与沙箱网络。
 
 ## 接口表索引
 
@@ -16,6 +16,7 @@ ArkModLoader 模块化运行时宿主通过 ModBus 导出的 11 张领域服务�
 | [`ArkUiTreeAPI`](#arkuitreeapi) | `ark_ui_tree_api.h` | `ark:ui_tree` | `1.5` | 70 |
 | [`ArkGraphicsMediaAPI`](#arkgraphicsmediaapi) | `ark_graphics_media_api.h` | `ark:graphics_media` | `1.1` | 25 |
 | [`ArkPlatformBridgeAPI`](#arkplatformbridgeapi) | `ark_platform_bridge_api.h` | `ark:platform_bridge` | `1.5` | 26 |
+| [`ArkWebViewAPI`](#arkwebviewapi) | `ark_webview_api.h` | `ark:webview` | `1.0` | 11 |
 | [`ArkI18nThemeAPI`](#arki18nthemeapi) | `ark_i18n_theme_api.h` | `ark:i18n_theme` | `1.0` | 11 |
 | [`ArkRuntimeServicesAPI`](#arkruntimeservicesapi) | `ark_runtime_services_api.h` | `ark:runtime_services` | `1.8` | 60 |
 | [`ArkNetAPI`](#arknetapi) | `ark_net_api.h` | `ark:net` | `1.0` | 12 |
@@ -1442,6 +1443,112 @@ typedef struct ArkSafeAreaInsets {
 | `ARK_PLATFORM_BRIDGE_API_MOD_ID` | `"ark"` |
 | `ARK_PLATFORM_BRIDGE_API_NAME` | `"platform_bridge"` |
 | `ARK_PLATFORM_BRIDGE_API_VERSION` | `0x00010005u` |
+
+---
+
+## `ArkWebViewAPI`
+
+- **头文件**：`sdk/c_api/ark_webview_api.h`
+- **版本**：`v1.0`
+- **说明**：Sandboxed Offline OS WebView Surfaces for Mod Popups, Config UIs & Custom Scenes
+- **ModBus 发现**：`host->import_mod_api("ark", "webview", min_ver, &exp)`
+
+### 方法列表（11 项）
+
+| 方法名 | 返回类型 | 参数列表 | 对应 Lua API |
+| :--- | :--- | :--- | :--- |
+| `get_status` | `bool` | `ArkWebViewStatus* out_status` | `ark.webview.status` |
+| `open` | `uint64_t` | `const ArkWebViewOpenSpec* spec, const ArkWebViewCallbacks* callbacks, char* out_err, size_t out_err_cap` | `ark.webview.open` |
+| `close` | `bool` | `uint64_t handle, const char* reason` | `ark.webview.close` |
+| `post_message` | `bool` | `uint64_t handle, const char* event_name, const char* payload_json, char* out_err, size_t out_err_cap` | `ark.webview.post_message` |
+| `reply` | `bool` | `uint64_t handle, uint64_t req_id, bool ok, const char* payload_or_error_json, char* out_err, size_t out_err_cap` | `ark.webview.reply` |
+| `set_visible` | `bool` | `uint64_t handle, bool visible` | `ark.webview.set_visible` |
+| `reload` | `bool` | `uint64_t handle` | `ark.webview.reload` |
+| `is_open` | `bool` | `uint64_t handle` | `ark.webview.is_open` |
+| `close_all_for_mod` | `uint32_t` | `const char* owner_mod_id, const char* reason` | `ark.webview.close_all` |
+| `mount_virtual_file` | `bool` | `uint64_t handle, const char* rel_path, const char* content_utf8, size_t content_len, const char* mime_type` | - |
+| `unregister_mod` | `void` | `const char* owner_mod_id` | - |
+
+### `ark_webview_api.h` 枚举定义（1 项）
+
+#### `enum ArkWebViewMode`
+
+```c
+typedef enum ArkWebViewMode {
+    ARK_WEBVIEW_MODE_MODAL = 0,
+    ARK_WEBVIEW_MODE_FULLSCREEN = 1,
+    ARK_WEBVIEW_MODE_PANEL = 2,
+    ARK_WEBVIEW_MODE_SCENE = 3,
+    ARK_WEBVIEW_MODE_HYBRID_SCENE = 4,
+} ArkWebViewMode;
+```
+
+### `ark_webview_api.h` 结构体定义（3 项）
+
+#### `struct ArkWebViewStatus`
+
+```c
+typedef struct ArkWebViewStatus {
+    uint32_t struct_size;
+    uint32_t active_count;
+    uint32_t max_concurrent;
+    uint8_t backend_available;
+    uint8_t in_gameplay;
+    uint8_t safe_mode;
+    uint8_t reserved0;
+} ArkWebViewStatus;
+```
+
+#### `struct ArkWebViewOpenSpec`
+
+```c
+typedef struct ArkWebViewOpenSpec {
+    uint32_t struct_size;
+    uint32_t mode;
+    float width_ratio;
+    float height_ratio;
+    uint8_t transparent;
+    uint8_t backdrop_dismiss;
+    uint8_t close_on_back;
+    uint8_t close_on_gameplay;
+    uint8_t allow_vfs_assets;
+    uint8_t push_scene;
+    uint8_t reserved0[2];
+    const char* owner_mod_id;
+    const char* mod_root_dir;
+    const char* entry_path;
+    const char* inline_html;
+    const char* title;
+    const char* initial_data_json;
+} ArkWebViewOpenSpec;
+```
+
+#### `struct ArkWebViewCallbacks`
+
+```c
+typedef struct ArkWebViewCallbacks {
+    uint32_t struct_size;
+    uint32_t reserved0;
+    ArkWebViewMessageFn on_message;
+    ArkWebViewInvokeFn on_invoke;
+    ArkWebViewCloseFn on_close;
+    ArkWebViewReadyFn on_ready;
+    void* user_data;
+} ArkWebViewCallbacks;
+```
+
+### `ark_webview_api.h` 回调与类型定义
+
+```c
+```
+
+### `ark_webview_api.h` 关键常量宏
+
+| 宏名 | 值 |
+| :--- | :--- |
+| `ARK_WEBVIEW_API_MOD_ID` | `"ark"` |
+| `ARK_WEBVIEW_API_NAME` | `"webview"` |
+| `ARK_WEBVIEW_API_VERSION` | `0x00010000u` |
 
 ---
 

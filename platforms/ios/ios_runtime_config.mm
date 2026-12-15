@@ -21,7 +21,9 @@
 #include "ios_http.hpp"
 #include "ios_native_plugins.hpp"
 #include "ios_platform_bridge.hpp"
+#include "ios_webview.hpp"
 #include "platform_bridge/platform_bridge_service.hpp"
+#include "webview_service/webview_service.hpp"
 
 namespace ark::ios {
 namespace {
@@ -135,6 +137,11 @@ runtime::RuntimeHostConfig make_ios_runtime_config(const std::string& base_files
            const std::string& staging_root,
            core::ILogger* logger) {
             bind_ios_platform_bridge(bridge, staging_root, logger);
+        });
+    cfg.platform_adapters.set<runtime::WebViewBinder>(
+        runtime::kWebViewBinderKey,
+        [](runtime::WebViewService& webview, core::ILogger* logger) {
+            bind_ios_webview_backend(webview, logger);
         });
     cfg.platform_adapters.set<core::VfsApkAssetLister>(
         runtime::kApkAssetListerAdapterKey,

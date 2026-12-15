@@ -25,6 +25,7 @@ namespace {
 JavaVM* g_bridge_vm = nullptr;
 std::string g_bridge_staging_root;
 jclass g_platform_bridge_cls = nullptr;
+std::atomic<bool> g_static_bridge_active{false};
 
 static void JNICALL ark_jni_on_dialog_result(JNIEnv* env, jclass /*cls*/, jlong req_id, jint accepted, jstring text) {
     std::string str;
@@ -525,6 +526,7 @@ void try_bind_platform_bridge_jni(JavaVM* vm,
             if (const auto* v = parsed->find("can_request_package_installs")) {
                 info.can_request_package_installs = v->as_bool(false) ? 1u : 0u;
             }
+            info.has_static_bridge = g_static_bridge_active.load(std::memory_order_acquire) ? 1u : 0u;
             return true;
         };
     }
@@ -690,6 +692,14 @@ core::VfsApkAssetLister make_android_apk_asset_lister(JavaVM* vm) {
         }
         if (attached) vm->DetachCurrentThread();
     };
+}
+
+void set_android_static_bridge_active(bool active) noexcept {
+    g_static_bridge_active.store(active, std::memory_order_release);
+}
+
+bool is_android_static_bridge_active() noexcept {
+    return g_static_bridge_active.load(std::memory_order_acquire);
 }
 
 } // namespace ark::android

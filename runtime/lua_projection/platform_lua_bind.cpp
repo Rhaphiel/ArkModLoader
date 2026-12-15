@@ -121,6 +121,24 @@ static std::optional<AssetStoreRecord> store_commit_lua(PlatformBridgeService& b
     return b.store_commit(ns, id, staged, err);
 }
 
+static bool copy_import_file_lua(PlatformBridgeService& b, LuaScriptHost* host, const std::string& m, const char* src, const char* dst, std::string* err) {
+    if (!is_confined_import_path(host, &b, m, src, true, false) ||
+        !is_confined_import_path(host, &b, m, dst, false, true)) {
+        if (err) *err = "copy_import_file paths must stay within staging, mod data, or asset store (dst must be inside staging or mod data)";
+        return false;
+    }
+    return b.copy_import_file(src ? src : "", dst ? dst : "", err);
+}
+
+static std::optional<AssetStoreRecord> store_patch_file_lua(PlatformBridgeService& b, LuaScriptHost* host, const std::string& m, const char* ns, const char* id, const char* rel_path, const char* src_path, std::string* err) {
+    if (!is_privileged_store_caller(m, ns)) { if (err) *err = "store namespace must match active mod id"; return std::nullopt; }
+    if (src_path && src_path[0] != '\0' && !is_confined_import_path(host, &b, m, src_path, true, false)) {
+        if (err) *err = "store_patch_file source path must stay within staging, mod data, or asset store";
+        return std::nullopt;
+    }
+    return b.store_patch_file(ns ? ns : "", id ? id : "", rel_path ? rel_path : "", src_path ? src_path : "", err);
+}
+
 static bool store_delete_lua(PlatformBridgeService& b, const std::string& m, const char* ns, const char* id, std::string* err) {
     if (!is_privileged_store_caller(m, ns)) { if (err) *err = "store namespace must match active mod id"; return false; }
     return b.store_delete(ns, id, err);

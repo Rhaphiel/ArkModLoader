@@ -779,6 +779,9 @@ bool LiveCatalogService::install(const core::IBinaryImage& image,
         {&S::kFavoriteRemove, &helpers.favorite_remove},
         {&S::kUnlockCtor, &helpers.unlock_ctor},
     };
+    if (auto addr = registry.resolve_verified_entry(S::kSongGetDifficulty)) helpers.song_get_difficulty = *addr;
+    if (auto addr = registry.resolve_verified_entry(S::kDiffUnlocked)) helpers.diff_unlocked = *addr;
+    if (auto addr = registry.resolve_verified_entry(S::kSongUnlocked)) helpers.song_unlocked = *addr;
     for (const auto& [entry, destination] : required_helpers) {
         const auto address = registry.resolve_verified_entry(*entry);
         if (!address) {
@@ -848,6 +851,89 @@ bool LiveCatalogService::install(const core::IBinaryImage& image,
     install_inline(kSongDownloadStatus, slots_->song_download_status,
                    [this] { return SongDownloadStatusPool::acquire(this); }, 10);
     return hooks_installed_;
+}
+
+LiveCatalogService::SongDifficultyUnlockInfo
+LiveCatalogService::query_song_unlock_state(std::string_view song_id) const {
+    SongDifficultyUnlockInfo info{};
+    if (song_id.empty()) return info;
+
+    {
+        std::lock_guard lock(data_mutex_);
+        if (auto it = active_songs_.find(std::string(song_id)); it != active_songs_.end() && it->second) {
+            const auto& spec = it->second->spec;
+            info.valid = true;
+            info.song_unlocked = true;
+            uint32_t mask = spec.declared_class_mask;
+            if (mask == 0u) {
+                for (const auto& [rc, path] : spec.aff_files) {
+                    if (rc >= 0 && rc < 5 && !path.empty()) {
+                        mask |= (1u << static_cast<uint32_t>(rc));
+                    }
+                }
+                if (mask == 0u) {
+                    if (spec.rating_class >= 0 && spec.rating_class < 5) {
+                        mask |= (1u << static_cast<uint32_t>(spec.rating_class));
+                    } else {
+                        mask = (1u << 2u);
+                    }
+                }
+            }
+            for (int rc = 0; rc < 5; ++rc) {
+                info.diff_present[rc] = ((mask & (1u << static_cast<uint32_t>(rc))) != 0u);
+                info.diff_unlocked[rc] = true;
+            }
+            return info;
+        }
+    }
+
+    if (!native_helpers_.diff_unlocked) {
+        return info;
+    }
+    void* list = current_native_catalogue();
+    if (!list) return info;
+
+    const auto& b = bindings_.get();
+    if (b.live_catalog.song_diff_present_offset == 0 || b.live_catalog.song_diff_ptrs_offset == 0) {
+        return info;
+    }
+    bool corrupt = false;
+    void* node = bindings::CatalogTreeAdapter::rbtree_find_string(
+        bindings::CatalogTreeAdapter::songs_by_id(list, b), song_id, &corrupt);
+    if (corrupt || !node) return info;
+    void* song_ptr = bindings::CatalogTreeAdapter::rbtree_node_ptr_value(node);
+    if (!song_ptr) return info;
+
+    const bindings::SongView sview(song_ptr, b);
+    auto is_diff_unlocked = reinterpret_cast<UnlockedFn>(native_helpers_.diff_unlocked);
+    auto is_song_unlocked = reinterpret_cast<UnlockedFn>(native_helpers_.song_unlocked);
+
+    info.valid = true;
+    info.song_unlocked = is_song_unlocked ? is_song_unlocked(song_ptr) : false;
+    bool any_diff_unlocked = false;
+    for (uint32_t rc = 0; rc < 5; ++rc) {
+        // Arcaea leaves Song::diff_ptrs[rc] uninitialized (e.g. 0x7 / -1) when diff_present[rc] == 0;
+        // Song::isUnlocked always checks diff_present[rc] != 0 before calling SongDifficulty::isUnlocked.
+        if (!sview.has_difficulty(rc)) {
+            info.diff_present[rc] = false;
+            info.diff_unlocked[rc] = false;
+            continue;
+        }
+        void* diff_ptr = sview.difficulty_at(rc).raw();
+        const uintptr_t raw_addr = reinterpret_cast<uintptr_t>(diff_ptr);
+        const uintptr_t untagged = raw_addr & 0x00ffffffffffffffull;
+        if (diff_ptr && raw_addr != static_cast<uintptr_t>(-1) && untagged >= 0x10000u) {
+            info.diff_present[rc] = true;
+            const bool unlocked = is_diff_unlocked(diff_ptr);
+            info.diff_unlocked[rc] = unlocked;
+            if (unlocked) any_diff_unlocked = true;
+        } else {
+            info.diff_present[rc] = false;
+            info.diff_unlocked[rc] = false;
+        }
+    }
+    if (any_diff_unlocked) info.song_unlocked = true;
+    return info;
 }
 
 void LiveCatalogService::uninstall() {

@@ -15,7 +15,8 @@ Subcommands:
   ark patch-apk [...]                 Patch, auto-adapt & sign an Android APK (ark_patcher patch)
   ark patch-ipa [...]                 Patch, auto-adapt & emit AOT static bridge for an iOS IPA
   ark upgrade-profile [...]           Run cross-version profile analyze / auto-adapt / finalize
-  ark dev [--watch MOD_DIR | dap | <rpc-cmd>] [...]   Sync Lua and Wasm files, inspect a device, or attach VS Code DAP
+  ark dev [--watch MOD_DIR | dap | <rpc-cmd>] [...]   Sync Lua/Wasm/Web UI files, inspect a device, or attach VS Code DAP
+  ark preview-web <mod_dir> [...]     Serve a Mod's WebView UI on 127.0.0.1 with mock window.arkWeb
   ark keygen [...]                    Generate Ed25519 `.amod` signing keypair
   ark atlas [pack | inspect] [...]    Standalone Cocos2d-x `.plist + .png` sprite atlas tool
 """
@@ -45,6 +46,7 @@ import amod_packager  # noqa: E402
 import sprite_atlas  # noqa: E402
 import validate_schemas  # noqa: E402
 import wasm_project  # noqa: E402
+import webview_dev_preview  # noqa: E402
 
 MOD_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,95}$")
 
@@ -62,6 +64,7 @@ commands:
   patch-ipa         Patch a decrypted iOS IPA & inject AOT static bridge (supports --auto-adapt)
   upgrade-profile   Run cross-version binding relocation (analyze / auto-adapt / finalize / benchmark)
   dev               Loopback JSON-RPC developer CLI / Lua REPL (`ark dev dap` for VS Code DAP)
+  preview-web       Preview a Mod's WebView frontend in a desktop browser with mock window.arkWeb
   keygen            Generate an Ed25519 signing keypair for .amod distribution
   atlas             Pack or inspect standalone Cocos2d-x .plist + .png spritesheets
 
@@ -484,6 +487,10 @@ def _cmd_atlas(argv: Sequence[str]) -> int:
     return sprite_atlas.main(list(argv))
 
 
+def _cmd_preview_web(argv: Sequence[str]) -> int:
+    return webview_dev_preview.main(list(argv))
+
+
 def run_self_test() -> int:
     with tempfile.TemporaryDirectory(prefix="ark_cli_selftest_") as td:
         tmp = Path(td)
@@ -535,9 +542,10 @@ def run_self_test() -> int:
             assert main(["pack", "--mod-dir", str(root), "--dev-key", "--out", str(package)]) == 0
             assert main(["verify", str(package)]) == 0
 
-        # 4. `ark dev` & `ark dev dap` loopback self-tests
+        # 4. `ark dev`, `ark dev dap`, & `ark preview-web` loopback self-tests
         assert main(["dev", "--self-test"]) == 0
         assert main(["dev", "dap", "--self-test"]) == 0
+        assert main(["preview-web", "--self-test"]) == 0
 
         # 5. `ark atlas pack` + `ark atlas inspect`
         atlas_out = tmp / "standalone_atlas"
@@ -580,6 +588,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "patch-ipa": _cmd_patch_ipa,
         "upgrade-profile": _cmd_upgrade_profile,
         "dev": _cmd_dev,
+        "preview-web": _cmd_preview_web,
         "keygen": _cmd_keygen,
         "atlas": _cmd_atlas,
     }

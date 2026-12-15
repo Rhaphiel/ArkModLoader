@@ -55,6 +55,13 @@ public:
     virtual bool seek_gameplay_bgm(int32_t pos_ms) = 0;
     virtual void clear_gameplay_hit_sfx_history() {}
 
+    /* Exclusive mod BGM takeover & native BGM suppression (prevents native menu/songselect/sandbox BGM leaks) */
+    virtual bool acquire_bgm_control(std::string_view /*owner_mod_id*/) { return false; }
+    virtual bool release_bgm_control(std::string_view /*owner_mod_id*/) { return false; }
+    virtual void release_all_bgm_control() {}
+    virtual void set_native_bgm_suppressed(bool /*suppressed*/) {}
+    virtual bool stop_all_bgm() { return false; }
+
     virtual bool play_sfx_file(std::string_view path, bool loop = false, float volume = 1.0f) = 0;
     virtual bool stop_sfx_file(std::string_view path) = 0;
     virtual bool preload_sfx_file(std::string_view path) = 0;

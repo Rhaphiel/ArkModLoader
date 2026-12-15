@@ -3,7 +3,7 @@
 ## 安装与启动
 
 ### Q1：游戏启动后看不到 Mod 管理器入口，如何排查？
-1. 通过 `adb logcat -s "ArkModLoader/Bootstrap:I" "ArkModLoader/LuaHost:I"` 确认加载器是否已启动，正常日志中会包含 `version=3.1.0-beta` 与 `dir=<数据目录>`。
+1. 通过 `adb logcat -s "ArkModLoader/Bootstrap:I" "ArkModLoader/LuaHost:I"` 确认加载器是否已启动，正常日志中会包含 `version=3.2.0-beta` 与 `dir=<数据目录>`。
 2. 检查 APK 是否已集成 DEX Bootstrap（`ArkLoaderInitProvider`）：
    ```powershell
    python tools/patcher/ark_patcher.py inspect <your.apk>

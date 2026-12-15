@@ -1,0 +1,546 @@
+{
+  "get_snapshot": {
+    "stats": {
+      "total_packs": 5,
+      "custom_packs": 2,
+      "hidden_packs": 1,
+      "total_songs": 7,
+      "custom_songs": 4,
+      "mutation": 1
+    },
+    "settings": {
+      "entry_mode": 0,
+      "auto_preview_bgm": true,
+      "show_hidden_in_studio": true,
+      "default_pack_section": 0,
+      "watch_dropzone": true,
+      "score_policy": 0,
+      "compact_density": false,
+      "enable_mod_dock": true
+    },
+    "ui": {
+      "scope": "all",
+      "section": "all",
+      "sort_key": "title",
+      "sort_asc": true,
+      "side_filter": -1,
+      "min_rating": 0,
+      "max_rating": 20,
+      "search_query": "",
+      "last_pack_id": "__all__",
+      "last_song_id": "prism_horizons",
+      "last_diff": 2,
+      "phone_tab": "songs",
+      "web_theme": "light",
+      "web_lang": "zh"
+    },
+    "packs": [
+      {
+        "id": "__all__",
+        "name": "全部曲目",
+        "description": "",
+        "section": "all",
+        "section_label": "全部",
+        "is_virtual": true,
+        "is_custom": false,
+        "is_hidden": false,
+        "song_count": 7,
+        "cover_urls": ["/web/art/cover_default.jpg"]
+      },
+      {
+        "id": "__custom_all__",
+        "name": "自制谱",
+        "description": "",
+        "section": "custom",
+        "section_label": "自制",
+        "is_virtual": true,
+        "is_custom": true,
+        "is_hidden": false,
+        "song_count": 4,
+        "cover_urls": ["/web/art/cover_default.jpg"]
+      },
+      {
+        "id": "__favorites__",
+        "name": "星标收藏",
+        "description": "",
+        "section": "all",
+        "section_label": "收藏",
+        "is_virtual": true,
+        "is_custom": false,
+        "is_hidden": false,
+        "song_count": 3,
+        "cover_urls": ["/web/art/cover_default.jpg"]
+      },
+      {
+        "id": "pack_crystal_atelier",
+        "name": "Crystal Atelier",
+        "description": "自制精选曲包 · 轻盈旋律与高密度交互配置",
+        "section": "arcaea",
+        "section_label": "Arcaea",
+        "is_virtual": false,
+        "is_custom": true,
+        "is_hidden": false,
+        "song_count": 2,
+        "cover_urls": ["/web/art/cover_default.jpg"],
+        "editable_pack_obj": {
+          "id": "pack_crystal_atelier",
+          "section": "arcaea",
+          "name_localized": { "en": "Crystal Atelier", "zh-Hans": "琉璃工坊" },
+          "description_localized": { "en": "Curated fanmade tracks", "zh-Hans": "自制精选曲包" }
+        }
+      },
+      {
+        "id": "pack_nocturne_archive",
+        "name": "Nocturne Archive",
+        "description": "暮光暗面高难自制曲集",
+        "section": "sidestory",
+        "section_label": "支线",
+        "is_virtual": false,
+        "is_custom": true,
+        "is_hidden": false,
+        "song_count": 2,
+        "cover_urls": ["/web/art/bg_dark.jpg", "/web/art/cover_default.jpg"],
+        "editable_pack_obj": {
+          "id": "pack_nocturne_archive",
+          "section": "sidestory",
+          "name_localized": { "en": "Nocturne Archive", "zh-Hans": "暮光秘录" },
+          "description_localized": { "en": "Conflict-side custom anthology", "zh-Hans": "暮光暗面高难自制曲集" }
+        }
+      },
+      {
+        "id": "base",
+        "name": "Arcaea",
+        "description": "Official free starter pack",
+        "section": "arcaea",
+        "section_label": "Arcaea",
+        "is_virtual": false,
+        "is_custom": false,
+        "is_hidden": false,
+        "song_count": 2,
+        "cover_urls": ["/web/art/bg_light.jpg", "/web/art/cover_default.jpg"]
+      },
+      {
+        "id": "core",
+        "name": "Eternal Core",
+        "description": "Main Story Pack I",
+        "section": "mainstory",
+        "section_label": "主线",
+        "is_virtual": false,
+        "is_custom": false,
+        "is_hidden": false,
+        "song_count": 1,
+        "cover_urls": ["/web/art/cover_default.jpg"]
+      },
+      {
+        "id": "single",
+        "name": "Memory Archive",
+        "description": "Official standalone archive (example hidden pack)",
+        "section": "variety",
+        "section_label": "精选",
+        "is_virtual": false,
+        "is_custom": false,
+        "is_hidden": true,
+        "song_count": 0,
+        "cover_urls": ["/web/art/cover_default.jpg"]
+      }
+    ],
+    "songs": [
+      {
+        "id": "prism_horizons",
+        "title": "Prism Horizons",
+        "artist": "Sora & Lumina",
+        "bpm": "182",
+        "bpm_base": 182,
+        "pack_id": "pack_crystal_atelier",
+        "side": 0,
+        "side_name": "Light",
+        "date": 1731500000,
+        "is_custom": true,
+        "favorite": true,
+        "max_rating": 10,
+        "min_rating": 4,
+        "best_diff": 2,
+        "diffs": [
+          { "rc": 0, "name": "PST", "rating": 4, "plus": false, "label": "4" },
+          { "rc": 1, "name": "PRS", "rating": 7, "plus": false, "label": "7" },
+          { "rc": 2, "name": "FTR", "rating": 10, "plus": false, "label": "10" },
+          { "rc": 4, "name": "ETR", "rating": 10, "plus": true, "label": "10+" }
+        ],
+        "pb": {
+          "score": 9964280,
+          "score_text": "09'964'280",
+          "grade": "EX+",
+          "lamp": "fr"
+        },
+        "tags": ["melodic", "tech"],
+        "jacket_urls": ["/web/art/cover_default.jpg"]
+      },
+      {
+        "id": "glass_garden",
+        "title": "Glass Garden Reverie",
+        "artist": "Mizuha",
+        "bpm": "148",
+        "bpm_base": 148,
+        "pack_id": "pack_crystal_atelier",
+        "side": 0,
+        "side_name": "Light",
+        "date": 1731400000,
+        "is_custom": true,
+        "favorite": false,
+        "max_rating": 9,
+        "min_rating": 3,
+        "best_diff": 2,
+        "diffs": [
+          { "rc": 0, "name": "PST", "rating": 3, "plus": false, "label": "3" },
+          { "rc": 1, "name": "PRS", "rating": 6, "plus": false, "label": "6" },
+          { "rc": 2, "name": "FTR", "rating": 9, "plus": true, "label": "9+" }
+        ],
+        "pb": {
+          "score": 10000842,
+          "score_text": "10'000'842",
+          "grade": "EX+",
+          "lamp": "pm"
+        },
+        "tags": ["arc"],
+        "jacket_urls": ["/web/art/bg_light.jpg", "/web/art/cover_default.jpg"]
+      },
+      {
+        "id": "velvet_eclipse",
+        "title": "Velvet Eclipse",
+        "artist": "Kuroha ft. Noct",
+        "bpm": "204",
+        "bpm_base": 204,
+        "pack_id": "pack_nocturne_archive",
+        "side": 1,
+        "side_name": "Conflict",
+        "date": 1731600000,
+        "is_custom": true,
+        "favorite": true,
+        "max_rating": 11,
+        "min_rating": 5,
+        "best_diff": 3,
+        "diffs": [
+          { "rc": 0, "name": "PST", "rating": 5, "plus": false, "label": "5" },
+          { "rc": 1, "name": "PRS", "rating": 8, "plus": false, "label": "8" },
+          { "rc": 2, "name": "FTR", "rating": 10, "plus": true, "label": "10+" },
+          { "rc": 3, "name": "BYD", "rating": 11, "plus": false, "label": "11" }
+        ],
+        "pb": {
+          "score": 9842150,
+          "score_text": "09'842'150",
+          "grade": "EX",
+          "lamp": "clear"
+        },
+        "tags": ["boss", "stream"],
+        "jacket_urls": ["/web/art/bg_dark.jpg", "/web/art/cover_default.jpg"]
+      },
+      {
+        "id": "starlight_cipher",
+        "title": "Starlight Cipher",
+        "artist": "AstraLab",
+        "bpm": "176",
+        "bpm_base": 176,
+        "pack_id": "pack_nocturne_archive",
+        "side": 2,
+        "side_name": "Colorless",
+        "date": 1731300000,
+        "is_custom": true,
+        "favorite": false,
+        "max_rating": 10,
+        "min_rating": 4,
+        "best_diff": 2,
+        "diffs": [
+          { "rc": 0, "name": "PST", "rating": 4, "plus": false, "label": "4" },
+          { "rc": 1, "name": "PRS", "rating": 7, "plus": false, "label": "7" },
+          { "rc": 2, "name": "FTR", "rating": 10, "plus": false, "label": "10" }
+        ],
+        "pb": null,
+        "tags": ["gimmick"],
+        "jacket_urls": ["/web/art/cover_default.jpg"]
+      },
+      {
+        "id": "sayonarahatsukoi",
+        "title": "Sayonara Hatsukoi",
+        "artist": "REDSHiFT",
+        "bpm": "178",
+        "bpm_base": 178,
+        "pack_id": "base",
+        "side": 0,
+        "side_name": "Light",
+        "date": 1487980800,
+        "is_custom": false,
+        "favorite": true,
+        "max_rating": 7,
+        "min_rating": 1,
+        "best_diff": 2,
+        "diffs": [
+          { "rc": 0, "name": "PST", "rating": 1, "plus": false, "label": "1" },
+          { "rc": 1, "name": "PRS", "rating": 4, "plus": false, "label": "4" },
+          { "rc": 2, "name": "FTR", "rating": 7, "plus": false, "label": "7" }
+        ],
+        "pb": {
+          "score": 10000510,
+          "score_text": "10'000'510",
+          "grade": "EX+",
+          "lamp": "pm"
+        },
+        "tags": [],
+        "jacket_urls": ["/web/art/cover_default.jpg"]
+      },
+      {
+        "id": "fairytale",
+        "title": "Fairytale",
+        "artist": "chitose",
+        "bpm": "155",
+        "bpm_base": 155,
+        "pack_id": "base",
+        "side": 0,
+        "side_name": "Light",
+        "date": 1487980800,
+        "is_custom": false,
+        "favorite": false,
+        "max_rating": 7,
+        "min_rating": 1,
+        "best_diff": 2,
+        "diffs": [
+          { "rc": 0, "name": "PST", "rating": 1, "plus": false, "label": "1" },
+          { "rc": 1, "name": "PRS", "rating": 4, "plus": false, "label": "4" },
+          { "rc": 2, "name": "FTR", "rating": 7, "plus": false, "label": "7" }
+        ],
+        "pb": {
+          "score": 9912400,
+          "score_text": "09'912'400",
+          "grade": "EX+",
+          "lamp": "fr"
+        },
+        "tags": [],
+        "jacket_urls": ["/web/art/cover_default.jpg"]
+      },
+      {
+        "id": "sheriruth",
+        "title": "Sheriruth",
+        "artist": "Team Grimoire",
+        "bpm": "190",
+        "bpm_base": 190,
+        "pack_id": "core",
+        "side": 1,
+        "side_name": "Conflict",
+        "date": 1487980800,
+        "is_custom": false,
+        "favorite": false,
+        "max_rating": 10,
+        "min_rating": 5,
+        "best_diff": 2,
+        "diffs": [
+          { "rc": 0, "name": "PST", "rating": 5, "plus": false, "label": "5" },
+          { "rc": 1, "name": "PRS", "rating": 7, "plus": false, "label": "7" },
+          { "rc": 2, "name": "FTR", "rating": 10, "plus": false, "label": "10" }
+        ],
+        "pb": {
+          "score": 9884120,
+          "score_text": "09'884'120",
+          "grade": "EX",
+          "lamp": "clear"
+        },
+        "tags": [],
+        "jacket_urls": ["/web/art/bg_dark.jpg", "/web/art/cover_default.jpg"]
+      }
+    ],
+    "selected_detail": {
+      "id": "prism_horizons",
+      "title": "Prism Horizons",
+      "artist": "Sora & Lumina",
+      "bpm": "182",
+      "bpm_base": 182,
+      "pack_id": "pack_crystal_atelier",
+      "pack_name": "Crystal Atelier",
+      "pack_hidden": false,
+      "side": 0,
+      "side_name": "Light",
+      "bg": "base_light",
+      "version": "1.2",
+      "date": 1731500000,
+      "audio_preview": 42000,
+      "audio_preview_end": 68000,
+      "audio_preview_text": "00:42 - 01:08",
+      "remote_dl": false,
+      "is_custom": true,
+      "favorite": true,
+      "active_diff": 2,
+      "difficulties": [
+        { "rating_class": 0, "name": "PST", "rating": 4, "rating_plus": false, "label": "4", "chart_designer": "Lumina", "jacket_designer": "Atelier" },
+        { "rating_class": 1, "name": "PRS", "rating": 7, "rating_plus": false, "label": "7", "chart_designer": "Lumina", "jacket_designer": "Atelier" },
+        { "rating_class": 2, "name": "FTR", "rating": 10, "rating_plus": false, "label": "10", "chart_designer": "Sora · Prism Lab", "jacket_designer": "Atelier" },
+        { "rating_class": 4, "name": "ETR", "rating": 10, "rating_plus": true, "label": "10+", "chart_designer": "Sora · EX", "jacket_designer": "Atelier" }
+      ],
+      "pb": {
+        "score": 9964280,
+        "score_text": "09'964'280",
+        "grade": "EX+",
+        "lamp": "fr"
+      },
+      "telemetry": {
+        "audio_offset": 0,
+        "tap": 546,
+        "hold": 84,
+        "arc": 192,
+        "arctap": 276,
+        "skyline": 44,
+        "total_objects": 1098,
+        "timing_events": 6,
+        "camera_events": 2,
+        "scenecontrol_events": 0,
+        "bpm_main": 182,
+        "bpm_min": 182,
+        "bpm_max": 182,
+        "duration_ms": 134000,
+        "duration_text": "02:14",
+        "avg_nps": 8.19,
+        "peak_nps": 16
+      },
+      "has_replay": true,
+      "tags": ["melodic", "tech"],
+      "jacket_urls": ["/web/art/cover_default.jpg"],
+      "editable_song_obj": {
+        "id": "prism_horizons",
+        "title_localized": { "en": "Prism Horizons" },
+        "artist": "Sora & Lumina",
+        "bpm": "182",
+        "bpm_base": 182,
+        "set": "pack_crystal_atelier",
+        "side": 0,
+        "bg": "base_light",
+        "audioPreview": 42000,
+        "audioPreviewEnd": 68000,
+        "difficulties": [
+          { "ratingClass": 0, "rating": 4, "chartDesigner": "Lumina", "jacketDesigner": "Atelier" },
+          { "ratingClass": 1, "rating": 7, "chartDesigner": "Lumina", "jacketDesigner": "Atelier" },
+          { "ratingClass": 2, "rating": 10, "chartDesigner": "Sora · Prism Lab", "jacketDesigner": "Atelier" },
+          { "ratingClass": 4, "rating": 10, "ratingPlus": true, "chartDesigner": "Sora · EX", "jacketDesigner": "Atelier" }
+        ]
+      },
+      "has_asset_store": true
+    },
+    "audio": {
+      "is_playing": false,
+      "playing_song_id": "",
+      "muted": false
+    },
+    "dropzone": {
+      "path": "/sdcard/ArkModLoader/dropzone",
+      "pending_count": 2
+    },
+    "incomplete_queue": [
+      {
+        "index": 1,
+        "id": "draft_skyline_echo",
+        "pack_id": "pack_crystal_atelier",
+        "title": "Skyline Echo (Incomplete)",
+        "artist": "Unknown",
+        "bpm": "165",
+        "missing_required": ["audio"],
+        "repair_notes": ["已从 2.aff 自动推导 BPM 165"],
+        "has_aff": true,
+        "has_audio": false,
+        "has_jacket": true
+      }
+    ],
+    "import_state": {
+      "busy": false,
+      "status": "",
+      "progress": 0
+    },
+    "dock_items": [
+      { "id": "builtin.mod_settings", "title": "Mod 设置", "order": 10, "modal_kind": "mod_settings", "is_external": false },
+      { "id": "builtin.modes", "title": "游玩修饰", "order": 20, "modal_kind": "ext_modes", "is_external": false },
+      { "id": "builtin.replay", "title": "回放", "order": 30, "modal_kind": "ext_replay", "is_external": false }
+    ],
+    "extensions": {
+      "modes": { "installed": true, "summary": "已安装 · 2 个可用修饰器" },
+      "partners": { "installed": true, "summary": "已安装 · 2 个自制搭档" },
+      "replay": { "installed": true, "summary": "已安装 · 自动录制已就绪" },
+      "world": { "installed": false, "summary": "未安装" },
+      "story": { "installed": false, "summary": "未安装" },
+      "diagnostics": { "installed": true, "summary": "诊断服务已就绪" }
+    },
+    "conflicts": [],
+    "live_status": {
+      "live_song_count": 7,
+      "active_custom_songs": 4,
+      "live_pack_count": 5,
+      "active_custom_packs": 2,
+      "hidden_count": 1,
+      "index_swaps": 3,
+      "revision": 7
+    },
+    "ui_mode": "auto",
+    "_preview_details": {
+      "velvet_eclipse": {
+        "chart_designer": "Kuroha · Abyss",
+        "jacket_designer": "Noct Studio",
+        "has_replay": true,
+        "telemetry": {
+          "audio_offset": 0, "tap": 720, "hold": 112, "arc": 248, "arctap": 362, "skyline": 58,
+          "total_objects": 1442, "timing_events": 12, "camera_events": 4, "scenecontrol_events": 1,
+          "bpm_main": 204, "bpm_min": 180, "bpm_max": 204,
+          "duration_ms": 141000, "duration_text": "02:21", "avg_nps": 10.23, "peak_nps": 21
+        }
+      },
+      "glass_garden": {
+        "chart_designer": "Mizuha",
+        "jacket_designer": "Atelier",
+        "telemetry": {
+          "audio_offset": 0, "tap": 318, "hold": 62, "arc": 284, "arctap": 140, "skyline": 28,
+          "total_objects": 804, "timing_events": 2, "camera_events": 0, "scenecontrol_events": 0,
+          "bpm_main": 148, "bpm_min": 148, "bpm_max": 148,
+          "duration_ms": 128000, "duration_text": "02:08", "avg_nps": 6.28, "peak_nps": 12
+        }
+      }
+    }
+  },
+  "get_mod_settings_list": {
+    "mods": [
+      { "id": "ark.chart_studio", "name": "星曜曲库 (Chart Studio)", "version": "1.3.0", "has_cfg": true, "is_self": true },
+      { "id": "ark.modes", "name": "游玩模式拓展", "version": "1.1.0", "has_cfg": true, "is_self": false },
+      { "id": "ark.replay", "name": "本地回放拓展", "version": "1.0.4", "has_cfg": true, "is_self": false }
+    ]
+  },
+  "get_ext_panel": {
+    "installed": true,
+    "modifiers": [
+      { "id": "mirror", "name": "Mirror 镜像谱面", "description": "水平镜像翻转所有地面键与音弧", "enabled": false },
+      { "id": "hard_gauge", "name": "Hard Recollection", "description": "困难血条挑战模式", "enabled": true }
+    ],
+    "courses": [
+      { "id": "course_prism_1", "name": "Prism Trial I" }
+    ],
+    "partners": [
+      { "id": "partner_hikari_atelier", "name": "Hikari (Atelier)", "selected": true },
+      { "id": "partner_tairitsu_noct", "name": "Tairitsu (Nocturne)", "selected": false }
+    ],
+    "auto_record": true,
+    "replays": [
+      { "id": "rep_001", "song_id": "prism_horizons", "diff": 2, "diff_name": "FTR", "score": 9964280, "score_text": "09'964'280" }
+    ],
+    "world": { "installed": false, "summary": "未安装" },
+    "story": { "installed": false, "summary": "未安装" },
+    "status_text": "会话: desktop-preview · 崩溃恢复: 否"
+  },
+  "audio_toggle_play": {
+    "is_playing": true,
+    "playing_song_id": "prism_horizons",
+    "muted": false
+  },
+  "audio_toggle_mute": {
+    "is_playing": false,
+    "playing_song_id": "",
+    "muted": true
+  },
+  "rescan_conflicts": {
+    "conflicts": []
+  },
+  "check_official_collisions": {
+    "pack_collisions": [],
+    "song_collisions": []
+  }
+}

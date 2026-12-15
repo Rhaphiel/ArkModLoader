@@ -47,13 +47,14 @@ inline constexpr std::array<LuaRegistrarFn, 1> kLiveCatalogLuaRegistrars = {&lua
 inline constexpr std::array<LuaRegistrarFn, 1> kGameplayLuaRegistrars = {&lua_bind::register_game};
 inline constexpr std::array<LuaRegistrarFn, 1> kGfxLuaRegistrars = {&lua_bind::register_gfx};
 inline constexpr std::array<LuaRegistrarFn, 1> kInputPipelineLuaRegistrars = {&lua_bind::register_input_pipeline};
-inline constexpr std::array<LuaRegistrarFn, 2> kNativeMenuLuaRegistrars = {&lua_bind::register_pause_ui, &lua_bind::register_settings};
 inline constexpr std::array<LuaRegistrarFn, 4> kSongSelectLuaRegistrars = {&lua_bind::register_song_select, &lua_bind::register_play, &lua_bind::register_results, &lua_bind::register_scenes};
 inline constexpr std::array<LuaRegistrarFn, 2> kI18nThemeLuaRegistrars = {&lua_bind::register_i18n, &lua_bind::register_theme};
+inline constexpr std::array<LuaRegistrarFn, 1> kWebviewLuaRegistrars = {&lua_bind::register_webview};
+inline constexpr std::array<LuaRegistrarFn, 2> kNativeMenuLuaRegistrars = {&lua_bind::register_pause_ui, &lua_bind::register_settings};
 
 } // namespace detail
 
-inline constexpr std::array<ModuleLuaRegistrarEntry, 20> kModuleLuaRegistrars = {
+inline constexpr std::array<ModuleLuaRegistrarEntry, 21> kModuleLuaRegistrars = {
     ModuleLuaRegistrarEntry{"anomaly", std::span<const LuaRegistrarFn>{detail::kAnomalyLuaRegistrars}},
     ModuleLuaRegistrarEntry{"registry", std::span<const LuaRegistrarFn>{detail::kRegistryLuaRegistrars}},
     ModuleLuaRegistrarEntry{"note_pipeline", std::span<const LuaRegistrarFn>{detail::kNotePipelineLuaRegistrars}},
@@ -71,9 +72,10 @@ inline constexpr std::array<ModuleLuaRegistrarEntry, 20> kModuleLuaRegistrars = 
     ModuleLuaRegistrarEntry{"gameplay", std::span<const LuaRegistrarFn>{detail::kGameplayLuaRegistrars}},
     ModuleLuaRegistrarEntry{"gfx", std::span<const LuaRegistrarFn>{detail::kGfxLuaRegistrars}},
     ModuleLuaRegistrarEntry{"input_pipeline", std::span<const LuaRegistrarFn>{detail::kInputPipelineLuaRegistrars}},
-    ModuleLuaRegistrarEntry{"native_menu", std::span<const LuaRegistrarFn>{detail::kNativeMenuLuaRegistrars}},
     ModuleLuaRegistrarEntry{"song_select", std::span<const LuaRegistrarFn>{detail::kSongSelectLuaRegistrars}},
     ModuleLuaRegistrarEntry{"i18n_theme", std::span<const LuaRegistrarFn>{detail::kI18nThemeLuaRegistrars}},
+    ModuleLuaRegistrarEntry{"webview", std::span<const LuaRegistrarFn>{detail::kWebviewLuaRegistrars}},
+    ModuleLuaRegistrarEntry{"native_menu", std::span<const LuaRegistrarFn>{detail::kNativeMenuLuaRegistrars}},
 };
 
 [[nodiscard]] constexpr std::span<const LuaRegistrarFn> find_module_lua_registrars(

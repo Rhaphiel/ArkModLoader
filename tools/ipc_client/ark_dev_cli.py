@@ -41,7 +41,18 @@ def watch_files(root: pathlib.Path) -> dict[str, bytes]:
         relative = path.relative_to(root)
         if any(part.startswith(".") for part in relative.parts) or not path.is_file():
             continue
-        if relative.as_posix() != "mod.json" and path.suffix not in {".lua", ".plist", ".wasm"}:
+        if relative.as_posix() != "mod.json" and path.suffix.lower() not in {
+            ".lua",
+            ".plist",
+            ".wasm",
+            ".html",
+            ".htm",
+            ".css",
+            ".js",
+            ".mjs",
+            ".json",
+            ".svg",
+        }:
             continue
         if path.is_symlink() or any((root / parent).is_symlink() for parent in relative.parents):
             raise ValueError(f"Symlink in watched Mod: {relative.as_posix()}")

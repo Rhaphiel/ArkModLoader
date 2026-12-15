@@ -18,10 +18,96 @@ namespace ark::runtime {
 
 namespace {
 
+bool is_confined_relative_path(std::string_view rel, bool allow_dot_root) noexcept {
+    if (rel.empty() || rel.size() > 512u) return false;
+    if (rel.find('\0') != std::string_view::npos) return false;
+    if (rel.front() == '/' || rel.front() == '\\') return false;
+    if (rel.find(':') != std::string_view::npos) return false;
+    if (allow_dot_root && (rel == "." || rel == "./")) return true;
+    size_t pos = 0;
+    bool has_non_dot_segment = false;
+    while (pos <= rel.size()) {
+        const size_t sep = rel.find_first_of("/\\", pos);
+        const std::string_view seg = (sep == std::string_view::npos)
+                                         ? rel.substr(pos)
+                                         : rel.substr(pos, sep - pos);
+        if (seg == "..") return false;
+        if (!seg.empty() && seg != ".") {
+            has_non_dot_segment = true;
+        }
+        if (sep == std::string_view::npos) break;
+        pos = sep + 1u;
+    }
+    return has_non_dot_segment || allow_dot_root;
+}
+
+std::string normalize_rel_slashes(std::string_view rel) {
+    std::string out(rel);
+    std::replace(out.begin(), out.end(), '\\', '/');
+    while (out.size() > 2u && out[0] == '.' && out[1] == '/') {
+        out.erase(0, 2u);
+    }
+    while (out.size() > 1u && out.back() == '/') {
+        out.pop_back();
+    }
+    return out;
+}
+
+bool is_path_within_root(const std::filesystem::path& candidate,
+                         const std::filesystem::path& root,
+                         bool allow_equal) noexcept {
+    auto cit = candidate.begin();
+    auto rit = root.begin();
+    for (; rit != root.end(); ++rit, ++cit) {
+        if (cit == candidate.end() || *cit != *rit) return false;
+    }
+    return allow_equal ? true : (cit != candidate.end());
+}
+
+std::optional<std::string> resolve_confined_mod_path(std::string_view mod_dir,
+                                                     std::string_view rel,
+                                                     bool allow_dot_root,
+                                                     std::string_view field_name,
+                                                     std::string* out_error) {
+    if (!is_confined_relative_path(rel, allow_dot_root)) {
+        if (out_error) {
+            *out_error = "Field '" + std::string(field_name) + "' must be a relative path confined to the mod directory";
+        }
+        return std::nullopt;
+    }
+    const std::string clean_rel = normalize_rel_slashes(rel);
+    if (mod_dir.empty()) {
+        return clean_rel;
+    }
+    std::string joined(mod_dir);
+    while (!joined.empty() && (joined.back() == '/' || joined.back() == '\\')) joined.pop_back();
+    if (clean_rel != ".") {
+        joined.push_back('/');
+        joined.append(clean_rel);
+    }
+
+    // If mod_dir exists on disk, also reject symlinks escaping mod_dir.
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root_p = core::path_from_utf8(mod_dir);
+    if (fs::exists(root_p, ec) && !ec) {
+        const fs::path canon_root = fs::weakly_canonical(root_p, ec);
+        if (!ec) {
+            const fs::path canon_target = fs::weakly_canonical(core::path_from_utf8(joined), ec);
+            if (ec || !is_path_within_root(canon_target, canon_root, allow_dot_root)) {
+                if (out_error) {
+                    *out_error = "Field '" + std::string(field_name) + "' escapes the mod directory";
+                }
+                return std::nullopt;
+            }
+        }
+    }
+    return joined;
+}
+
 std::string join_path(std::string_view base, std::string_view rel) {
     if (rel.empty()) return std::string(base);
     if (base.empty()) return std::string(rel);
-    if (!rel.empty() && (rel.front() == '/' || rel.front() == '\\')) return std::string(rel);
     std::string out(base);
     while (!out.empty() && (out.back() == '/' || out.back() == '\\')) out.pop_back();
     out.push_back('/');
@@ -95,8 +181,16 @@ std::optional<DiscoveredMod> ModScanner::parse_manifest_json(
     if (!script) {
         script = root.find("entry"); // Older example manifests used this name.
     }
-    if (script && script->is_str() && !script->as_str().empty()) {
-        mod.manifest.entry_script = join_path(mod_dir, script->as_str());
+    if (script) {
+        if (!script->is_str()) {
+            if (out_error) *out_error = "Field 'entry_script' must be a string";
+            return std::nullopt;
+        }
+        if (!script->as_str().empty()) {
+            auto confined = resolve_confined_mod_path(mod_dir, script->as_str(), false, "entry_script", out_error);
+            if (!confined) return std::nullopt;
+            mod.manifest.entry_script = std::move(*confined);
+        }
     }
     if (const auto* limit = root.find("lua_memory_limit_mb")) {
         if (!mod.manifest.has_lua_entry() || !limit->is_int() ||
@@ -130,7 +224,9 @@ std::optional<DiscoveredMod> ModScanner::parse_manifest_json(
             if (out_error) *out_error = "Field 'native_entry' must be a non-empty .so/.dll/.dylib path";
             return std::nullopt;
         }
-        mod.manifest.native_entry = join_path(mod_dir, nat_val->as_str());
+        auto confined = resolve_confined_mod_path(mod_dir, nat_val->as_str(), false, "native_entry", out_error);
+        if (!confined) return std::nullopt;
+        mod.manifest.native_entry = std::move(*confined);
     }
 
     if (!mod.manifest.wasm_entry.empty() && mod.manifest.is_native_entry()) {
@@ -179,9 +275,15 @@ std::optional<DiscoveredMod> ModScanner::parse_manifest_json(
         }
     }
 
-    if (const auto* asset_val = root.find("asset_root"); asset_val && asset_val->is_str()) {
+    if (const auto* asset_val = root.find("asset_root")) {
+        if (!asset_val->is_str()) {
+            if (out_error) *out_error = "Field 'asset_root' must be a string";
+            return std::nullopt;
+        }
         if (!asset_val->as_str().empty()) {
-            mod.manifest.asset_root = join_path(mod_dir, asset_val->as_str());
+            auto confined = resolve_confined_mod_path(mod_dir, asset_val->as_str(), true, "asset_root", out_error);
+            if (!confined) return std::nullopt;
+            mod.manifest.asset_root = std::move(*confined);
         }
     } else if (!mod_dir.empty()) {
         // Default convention: <mod_dir>/assets

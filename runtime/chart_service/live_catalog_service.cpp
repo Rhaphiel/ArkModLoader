@@ -173,6 +173,15 @@ void LiveCatalogService::on_gl_frame_tick() {
                 if (parser_ext_) parser_ext_->invalidate_objects("song", kv.first);
             }
             active_songs_.clear();
+            detached_hidden_packs_.clear();
+            hidden_packs_catalogue_ = nullptr;
+            materialized_packs_catalogue_ = nullptr;
+            if (!registered_packs_.empty()) {
+                packs_sync_needed_ = true;
+            }
+            if (!hidden_packs_by_mod_.empty()) {
+                hidden_packs_sync_needed_ = true;
+            }
             startup_collision_checked_ = false;
             stable_catalogue_frames_.store(0, std::memory_order_release);
         }
@@ -194,6 +203,16 @@ void LiveCatalogService::on_gl_frame_tick() {
     if (!startup_collision_checked_) {
         startup_collision_checked_ = true;
         (void)check_and_purge_collisions({});
+    }
+
+    bool need_materialize_packs = false;
+    {
+        std::lock_guard lock(data_mutex_);
+        need_materialize_packs = packs_sync_needed_ ||
+                                 (!registered_packs_.empty() && materialized_packs_catalogue_ != list);
+    }
+    if (need_materialize_packs) {
+        materialize_registered_packs_gl(list);
     }
 
     std::vector<LiveSongSpec> restore_batch;
@@ -229,6 +248,21 @@ void LiveCatalogService::on_gl_frame_tick() {
         for (const auto& [sid, err] : res.failed) {
             log(ARK_LOG_WARN, "Failed to restore hot-registered song '" + sid + "': " + err);
         }
+    }
+
+    bool sync_hidden = false;
+    bool sync_order = false;
+    {
+        std::lock_guard lock(data_mutex_);
+        sync_hidden = hidden_packs_sync_needed_ ||
+                      (!hidden_packs_by_mod_.empty() && hidden_packs_catalogue_ != list);
+        sync_order = pack_order_sync_needed_ ||
+                     (!custom_pack_order_.empty() && pack_order_catalogue_ != list);
+    }
+    if (sync_hidden) {
+        (void)sync_hidden_packs_to_native_gl();
+    } else if (sync_order) {
+        (void)sync_pack_order_to_native_gl();
     }
 }
 
@@ -510,7 +544,8 @@ void LiveCatalogService::unregister_mod(std::string_view mod_id) {
         const auto owns_pending = [mod_id](const auto& song) { return song.owner_mod_id == mod_id; };
         if (std::none_of(active_songs_.begin(), active_songs_.end(), owns_song) &&
             std::none_of(registered_packs_.begin(), registered_packs_.end(), owns_pack) &&
-            std::none_of(restore_queue_.begin(), restore_queue_.end(), owns_pending)) return;
+            std::none_of(restore_queue_.begin(), restore_queue_.end(), owns_pending) &&
+            !hidden_packs_by_mod_.contains(std::string(mod_id))) return;
     }
 
     std::string error;
@@ -573,6 +608,35 @@ bool LiveCatalogService::unregister_mod_gl(std::string_view mod_id, std::string*
     bool ok = true;
     for (const auto& id : owned_packs) {
         if (!hot_unregister_pack_gl(mod_id, id, false, out_error)) ok = false;
+    }
+
+    std::vector<std::string> unhidden_packs;
+    uint64_t unhide_rev = 0;
+    {
+        std::lock_guard lock(data_mutex_);
+        if (auto hit = hidden_packs_by_mod_.find(std::string(mod_id)); hit != hidden_packs_by_mod_.end()) {
+            unhidden_packs.assign(hit->second.begin(), hit->second.end());
+            hidden_packs_by_mod_.erase(hit);
+            hidden_packs_sync_needed_ = true;
+            unhide_rev = ++revision_;
+        }
+        if (pack_order_owner_mod_ == mod_id) {
+            pack_order_owner_mod_.clear();
+            custom_pack_order_.clear();
+            pack_order_sync_needed_ = false;
+        }
+    }
+    if (!unhidden_packs.empty()) {
+        (void)sync_hidden_packs_to_native_gl();
+        notify_catalog_changed(CatalogInvalidation{
+            .revision = unhide_rev,
+            .song_ids = {},
+            .pack_ids = std::move(unhidden_packs),
+            .metadata = false,
+            .covers = false,
+            .assets = false,
+            .song_select = true,
+        });
     }
     return ok;
 }

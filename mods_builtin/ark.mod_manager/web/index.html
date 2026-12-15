@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <title>ArkModLoader Mod Manager</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="native-theme.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <div id="brandTitle" class="brand-title">ArkModLoader</div>
+          <div id="brandSub" class="brand-sub">Mod 管理器</div>
+        </div>
+      </div>
+      <nav class="nav-pills">
+        <button id="navMods" class="nav-pill active" data-view="mods">Mod 列表</button>
+        <button id="navToolbox" class="nav-pill" data-view="toolbox">工具箱</button>
+      </nav>
+      <div class="top-actions">
+        <button id="btnImportMod" class="btn btn-secondary">导入 Mod</button>
+        <button id="btnReloadAll" class="btn btn-secondary">热重载</button>
+        <button id="btnClose" class="btn btn-ghost">关闭 &times;</button>
+      </div>
+    </header>
+
+    <div id="safeBanner" class="banner-warn" style="display:none">
+      当前处于安全模式：第三方 Mod 已暂停加载，可在工具箱中排查或退出安全模式。
+    </div>
+
+    <main id="viewMods" class="content content-mods">
+      <div class="toolbar">
+        <input id="searchInput" class="search" type="search" placeholder="搜索 Mod 名称 / ID / 作者...">
+        <div class="filters">
+          <button class="chip active" data-filter="all">全部</button>
+          <button class="chip" data-filter="enabled">已启用</button>
+          <button class="chip" data-filter="disabled">已禁用</button>
+          <button class="chip" data-filter="extension">官方扩展</button>
+        </div>
+      </div>
+      <div class="mod-scroll">
+        <div id="modList" class="mod-grid"></div>
+      </div>
+    </main>
+
+    <main id="viewToolbox" class="content" style="display:none">
+      <div id="toolActions" class="tool-grid"></div>
+      <div class="tool-grid">
+        <section class="tool-card">
+          <h3>环境热重载</h3>
+          <p>重新扫描 mods/ 目录、刷新已启用 Mod 与配置文件。</p>
+          <button id="tbReload" class="btn btn-primary">立即热重载</button>
+        </section>
+        <section class="tool-card">
+          <h3>安全模式管理</h3>
+          <p id="tbSafeDesc">连续启动异常时将自动进入安全模式以保护游戏可启动性。</p>
+          <button id="tbExitSafe" class="btn btn-secondary">退出安全模式</button>
+        </section>
+        <section class="tool-card">
+          <h3>界面渲染模式</h3>
+          <p>当前为 WebView 界面。默认使用 Cocos UI，切换后配置页也保持原生绘制。</p>
+          <button id="tbSwitchCocos" class="btn btn-secondary">切换为传统 CocosUI</button>
+        </section>
+      </div>
+    </main>
+
+    <aside id="detailDrawer" class="drawer" style="display:none">
+      <div class="drawer-card">
+        <div class="drawer-head">
+          <div>
+            <div id="dName" class="drawer-title"></div>
+            <div id="dMeta" class="drawer-sub"></div>
+          </div>
+          <button id="dClose" class="btn btn-ghost">&times;</button>
+        </div>
+        <div id="dBody" class="drawer-body"></div>
+        <div id="dFoot" class="drawer-foot"></div>
+      </div>
+    </aside>
+
+    <footer class="status-bar">
+      <span id="statusText">就绪</span>
+      <span id="statsText"></span>
+    </footer>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

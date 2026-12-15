@@ -184,23 +184,33 @@ public:
                                   std::string* out_error = nullptr) override;
     size_t flush_pending_score_purges(std::string* out_error = nullptr) override;
     [[nodiscard]] std::vector<std::string> pending_score_purges() const;
+    [[nodiscard]] std::vector<NativeLocalScoreRecord> read_native_local_scores() const override;
 
 private:
     struct SqliteApi {
-        using ExecFn     = int (*)(void*, const char*, void*, void*, char**);
-        using PrepareFn  = int (*)(void*, const char*, int, void**, const char**);
-        using BindTextFn = int (*)(void*, int, const char*, int, void (*)(void*));
-        using StepFn     = int (*)(void*);
-        using FinalizeFn = int (*)(void*);
+        using ExecFn        = int (*)(void*, const char*, void*, void*, char**);
+        using PrepareFn     = int (*)(void*, const char*, int, void**, const char**);
+        using BindTextFn    = int (*)(void*, int, const char*, int, void (*)(void*));
+        using StepFn        = int (*)(void*);
+        using FinalizeFn    = int (*)(void*);
+        using ColumnTextFn  = const unsigned char* (*)(void*, int);
+        using ColumnIntFn   = int (*)(void*, int);
+        using ColumnInt64Fn = int64_t (*)(void*, int);
 
         ExecFn exec = nullptr;
         PrepareFn prepare = nullptr;
         BindTextFn bind_text = nullptr;
         StepFn step = nullptr;
         FinalizeFn finalize = nullptr;
+        ColumnTextFn column_text = nullptr;
+        ColumnIntFn column_int = nullptr;
+        ColumnInt64Fn column_int64 = nullptr;
 
         [[nodiscard]] bool ready() const noexcept {
             return exec && prepare && bind_text && step && finalize;
+        }
+        [[nodiscard]] bool read_ready() const noexcept {
+            return prepare && step && finalize && column_text && column_int;
         }
     };
 

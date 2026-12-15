@@ -642,6 +642,60 @@ lua:
           c_equiv: ArkLiveCatalogAPI.set_pack_cover
           signature: "(pack_id: string, host_image_path: string) -> boolean, string?"
           doc: "Attach or replace a custom pack's cover image via scoped VFS routing"
+        - name: set_pack_hidden
+          bind:
+            service: LiveCatalogService
+            method: set_pack_hidden
+            args:
+              - [owner]
+              - [cstr, 1]
+              - [bool, 2]
+            read_order: [2, 3, 1]
+            before_service: 2
+            missing: "live_catalog unavailable"
+            error_encoding: c_string
+            result: bool_error
+          c_fn: lua_catalog_set_pack_hidden
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "3.1"
+          stability: stable
+          auto_gate: false
+          signature: "(pack_id: string, hidden: boolean) -> boolean, string?"
+          doc: "Hide or restore a pack in the live native pack list without mutating packs_by_id or official unlocks; automatically restored when the calling mod unloads"
+        - name: is_pack_hidden
+          bind:
+            service: LiveCatalogService
+            method: is_pack_hidden
+            args:
+              - [cstr, 1]
+            before_service: 1
+            result: bool
+          c_fn: lua_catalog_is_pack_hidden
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "3.1"
+          stability: stable
+          auto_gate: false
+          signature: "(pack_id: string) -> boolean"
+          doc: "Return true if the given pack_id is currently hidden from the live native pack list by any active mod"
+        - name: list_hidden_packs
+          bind:
+            service: LiveCatalogService
+            method: list_hidden_pack_ids
+            result: array
+            element: string
+          c_fn: lua_catalog_list_hidden_packs
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "3.1"
+          stability: stable
+          auto_gate: false
+          signature: "() -> string[]"
+          doc: "Return sorted pack IDs currently hidden from the live native pack list"
         - name: hot_register_song
           bind:
             service: LiveCatalogService
@@ -950,6 +1004,7 @@ lua:
               - [extend_encoder, encode_live_catalog_status, self]
               - [service_string_array, custom_songs, list_live_custom_song_ids]
               - [service_string_array, custom_packs, list_live_custom_pack_ids]
+              - [service_string_array, hidden_packs, list_hidden_pack_ids]
           c_fn: lua_catalog_live_status
           capability: ARK_CAP_NONE
           tier: standard
@@ -957,3 +1012,33 @@ lua:
           since: "0.1"
           stability: stable
           auto_gate: false
+        - name: set_pack_order
+          c_fn: lua_catalog_set_pack_order
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "3.2"
+          stability: stable
+          auto_gate: false
+          signature: "(pack_ids: string[]) -> boolean, string?"
+          doc: "Reorder the live native Arcaea pack list to match a custom pack ID sequence"
+        - name: get_pack_order
+          c_fn: lua_catalog_get_pack_order
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "3.2"
+          stability: stable
+          auto_gate: false
+          signature: "() -> string[]"
+          doc: "Return the currently active custom pack ID order override"
+        - name: get_difficulty_unlocks
+          c_fn: lua_catalog_get_difficulty_unlocks
+          capability: ARK_CAP_NONE
+          tier: standard
+          thread: main_gl
+          since: "3.2"
+          stability: stable
+          auto_gate: false
+          signature: "(song_id: string) -> table"
+          doc: "Query live native per-difficulty unlock state (0..4) for a song via SongDifficulty::isUnlocked"

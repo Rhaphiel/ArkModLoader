@@ -1,5 +1,6 @@
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -164,6 +165,8 @@ private:
 
     ILogger* logger_ = nullptr;
     mutable std::mutex mutex_;
+    mutable std::condition_variable dispatch_cv_;
+    mutable std::unordered_map<std::string, size_t> in_flight_binary_dispatches_;
     // Pointer-stable values so ArkModApiExport::owner_mod_id / api_name C strings stay valid while exported
     std::unordered_map<std::string, std::unique_ptr<StoredApi>> native_apis_;
     std::vector<Subscription> subscriptions_;

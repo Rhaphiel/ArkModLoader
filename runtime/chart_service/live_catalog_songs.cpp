@@ -115,7 +115,7 @@ BatchCatalogResult LiveCatalogService::hot_register_songs_gl(const std::vector<L
     if (validated.empty()) return result;
 
     void* list = current_native_catalogue();
-    if (!hooks_installed_ || !file_utils_hooked_ || !list) {
+    if (!hooks_installed_ || !file_utils_hooked_) {
         /* Host simulation mode */
         std::vector<LiveSongSpec> host_ready;
         host_ready.reserve(validated.size());
@@ -200,17 +200,69 @@ BatchCatalogResult LiveCatalogService::hot_register_songs_gl(const std::vector<L
 
     const auto& b = bindings_.get();
     const auto& lc = b.live_catalog;
-    auto& songs_order = CatalogTreeAdapter::songs_order(list, b);
-    auto& songs_by_id = CatalogTreeAdapter::songs_by_id(list, b);
-    auto& packs_by_id = CatalogTreeAdapter::packs_by_id(list, b);
-
     size_t current_count = 0;
-    if (!CatalogTreeAdapter::safe_vector_size(songs_order, kMaxLiveSongs, &current_count) || current_count == 0) {
-        for (const auto& s : validated) {
-            result.failed.emplace_back(s.song_id, "Native SongDatabase is not loaded yet");
+    const bool native_ready = list != nullptr &&
+        CatalogTreeAdapter::safe_vector_size(CatalogTreeAdapter::songs_order(list, b), kMaxLiveSongs, &current_count) &&
+        current_count > 0;
+    if (!native_ready) {
+        // On real Android/iOS startup, mods can restore persisted songs BEFORE Arcaea finishes
+        // populating native SongDatabase. Queue them into restore_queue_ and mount VFS/catalog
+        // metadata immediately so on_gl_frame_tick() materializes every song as soon as
+        // SongDatabase stabilizes (zero lost songs on restart!).
+        std::vector<LiveSongSpec> to_queue;
+        to_queue.reserve(validated.size());
+        {
+            std::lock_guard lock(data_mutex_);
+            for (const auto& s : validated) {
+                if (active_songs_.contains(s.song_id)) {
+                    result.failed.emplace_back(s.song_id, "Song '" + s.song_id + "' is already hot-registered");
+                    continue;
+                }
+                std::erase_if(restore_queue_, [&](const LiveSongSpec& q) { return q.song_id == s.song_id; });
+                restore_queue_.push_back(s);
+                to_queue.push_back(s);
+                result.succeeded_ids.push_back(s.song_id);
+            }
+        }
+        if (online_isolator_ && !to_queue.empty()) {
+            std::vector<std::pair<std::string, bool>> batch_prot;
+            batch_prot.reserve(to_queue.size());
+            for (const auto& s : to_queue) batch_prot.emplace_back(s.song_id, s.keep_local_scores);
+            (void)online_isolator_->register_protected_songs_batch(batch_prot);
+        }
+        std::vector<std::string> affected_packs;
+        for (const auto& s : to_queue) {
+            mount_song_vfs(s);
+            if (catalog_) {
+                catalog_->upsert_live_record(CatalogRecordKind::Song, s.song_id, s.song_json, s.owner_mod_id);
+            }
+            if (std::find(affected_packs.begin(), affected_packs.end(), s.pack_id) == affected_packs.end()) {
+                affected_packs.push_back(s.pack_id);
+            }
+        }
+        if (!to_queue.empty()) {
+            uint64_t rev = 0;
+            {
+                std::lock_guard lock(data_mutex_);
+                rev = ++revision_;
+            }
+            notify_catalog_changed(CatalogInvalidation{
+                .revision = rev,
+                .song_ids = result.succeeded_ids,
+                .pack_ids = std::move(affected_packs),
+                .metadata = true,
+                .covers = false,
+                .assets = true,
+                .song_select = false,
+            });
+            log(ARK_LOG_INFO, "Deferred " + std::to_string(to_queue.size()) +
+                                  " custom song(s) until native SongDatabase finishes loading");
         }
         return result;
     }
+
+    auto& songs_order = CatalogTreeAdapter::songs_order(list, b);
+    auto& songs_by_id = CatalogTreeAdapter::songs_by_id(list, b);
 
     struct ReadySpec {
         LiveSongSpec spec;
@@ -231,13 +283,16 @@ BatchCatalogResult LiveCatalogService::hot_register_songs_gl(const std::vector<L
         if (pit != pack_ptrs.end()) {
             pack_ptr = pit->second;
         } else {
-            void* pack_node = CatalogTreeAdapter::rbtree_find_string(packs_by_id, spec.pack_id, &corrupt);
-            if (!pack_node || corrupt) {
+            std::string pack_err;
+            pack_ptr = ensure_registered_pack_in_native_gl(spec.pack_id, list, &pack_err);
+            if (!pack_ptr) {
                 result.failed.emplace_back(
-                    spec.song_id, "Target pack '" + spec.pack_id + "' is not registered in live PackList");
+                    spec.song_id,
+                    !pack_err.empty()
+                        ? pack_err
+                        : ("Target pack '" + spec.pack_id + "' is not registered in live PackList"));
                 continue;
             }
-            pack_ptr = CatalogTreeAdapter::rbtree_node_ptr_value(pack_node);
             pack_ptrs[spec.pack_id] = pack_ptr;
         }
         ready.push_back(ReadySpec{std::move(spec), pack_ptr});
@@ -729,7 +784,6 @@ bool LiveCatalogService::hot_update_song_gl(const LiveSongUpdateSpec& patch, std
     const auto& b = bindings_.get();
     const auto& lc = b.live_catalog;
     auto& songs_order = CatalogTreeAdapter::songs_order(list, b);
-    auto& packs_by_id = CatalogTreeAdapter::packs_by_id(list, b);
 
     size_t current_count = 0;
     if (!CatalogTreeAdapter::safe_vector_size(songs_order, kMaxLiveSongs, &current_count) || current_count == 0) {
@@ -749,13 +803,16 @@ bool LiveCatalogService::hot_update_song_gl(const LiveSongUpdateSpec& patch, std
         return false;
     }
 
-    bool corrupt = false;
-    void* pack_node = CatalogTreeAdapter::rbtree_find_string(packs_by_id, updated.pack_id, &corrupt);
-    if (!pack_node || corrupt) {
-        if (out_error) *out_error = "Target pack '" + updated.pack_id + "' is not registered in live PackList";
+    std::string pack_err;
+    void* pack_ptr = ensure_registered_pack_in_native_gl(updated.pack_id, list, &pack_err);
+    if (!pack_ptr) {
+        if (out_error) {
+            *out_error = !pack_err.empty()
+                ? pack_err
+                : ("Target pack '" + updated.pack_id + "' is not registered in live PackList");
+        }
         return false;
     }
-    void* pack_ptr = CatalogTreeAdapter::rbtree_node_ptr_value(pack_node);
 
     auto temp = std::make_unique<TempCatalogue>();
     reinterpret_cast<void (*)(void*)>(native_helpers_.catalogue_ctor)(temp->bytes);

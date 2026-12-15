@@ -9,7 +9,7 @@ struct lua_State;
 
 namespace ark::runtime::lua_bind {
 
-inline constexpr size_t kMaxJsonBytes = 2 * 1024 * 1024;
+inline constexpr size_t kMaxJsonBytes = 8 * 1024 * 1024;
 // A nested JSON object keeps both its table and its current key on the Lua stack.
 inline constexpr int kJsonDecodeStackSlots = 2 * 64 + 8;
 void push_json(lua_State* L, const json::JsonVal& value, bool null_as_nil = false);

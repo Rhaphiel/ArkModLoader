@@ -262,7 +262,10 @@ bool ArkLoader::early_init(const std::vector<ModManifest>& discovered_mods,
     }
 
     active_slot_guard_.bind(this);
-    host_apis_.export_layered_tables(mod_bus_);
+    ArkModApiExport existing_dispatch{};
+    if (!mod_bus_.import_native_api("ark", "dispatch", 1u, &existing_dispatch)) {
+        host_apis_.export_layered_tables(mod_bus_);
+    }
 
     cached_build_id_ = image_ ? image_->build_id() : "";
     diag_ = LoaderDiagnostics{};

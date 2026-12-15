@@ -129,6 +129,28 @@ void push_song_table(lua_State* L, const CatalogSong& s) {
     encode_catalog_song(L, s);
     lua_pushstring(L, s.display_title("en").c_str());
     lua_setfield(L, -2, "title");
+    {
+        bool any_alias = false;
+        for (const auto& d : s.difficulties) {
+            if (d.rating_class_alias != 0) { any_alias = true; break; }
+        }
+        if (any_alias) {
+            lua_getfield(L, -1, "difficulties");
+            if (lua_istable(L, -1)) {
+                for (size_t i = 0; i < s.difficulties.size(); ++i) {
+                    if (s.difficulties[i].rating_class_alias != 0) {
+                        lua_rawgeti(L, -1, static_cast<lua_Integer>(i + 1));
+                        if (lua_istable(L, -1)) {
+                            lua_pushinteger(L, s.difficulties[i].rating_class_alias);
+                            lua_setfield(L, -2, "rating_class_alias");
+                        }
+                        lua_pop(L, 1);
+                    }
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
     if (!s.bg_day.empty() || !s.bg_night.empty()) {
         lua_createtable(L, 0, 2);
         lua_pushlstring(L, s.bg_day.data(), s.bg_day.size());

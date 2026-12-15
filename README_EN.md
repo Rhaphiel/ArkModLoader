@@ -10,7 +10,7 @@ Notice: This project is collaboratively built by Gemini 4 Neon, GPT-6.2 Sol/Astr
 There may be inaccurate descriptions, bugs, unused code, or AI hallucinations — contributions and improvements are welcome!
 
 [![Status](https://img.shields.io/badge/status-beta-3b82f6.svg)](#safety-guidelines--disclaimer)
-[![Version](https://img.shields.io/badge/version-3.1.0--beta-6366f1.svg)](#version--platform-support)
+[![Version](https://img.shields.io/badge/version-3.2.0--beta-6366f1.svg)](#version--platform-support)
 [![Platform](https://img.shields.io/badge/platform-Android%20arm64--v8a%20%7C%20iOS%20arm64%20(Beta)-3b82f6.svg)](#version--platform-support)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20%20%7C%20C11-00599C.svg)](#build--verification)
 [![Lua](https://img.shields.io/badge/Lua-5.4.7-2C2D72.svg)](#4-dual-sdk--sandbox-runtime-sdk--runtimescript_host--runtimewasm_host)
@@ -47,7 +47,7 @@ There may be inaccurate descriptions, bugs, unused code, or AI hallucinations �
 
 ## Safety Guidelines & Disclaimer
 
-> Current development version: **`3.1.0-beta`** (Android `arm64-v8a` primary + initial practical **iOS `arm64`** usability). See the compatibility matrix below for platform coverage and verification status.
+> Current development version: **`3.2.0-beta`** (Native Offline WebView UI subsystem + Android `arm64-v8a` primary + initial practical **iOS `arm64`** usability). See the compatibility matrix below for platform coverage and verification status.
 
 1. This project is strictly intended for technical research, offline custom gameplay experimentation, and educational use, and has **no official affiliation with lowiro**.
 2. This project **does not provide** any bypass for official paid packs, partners, stories, stamina, or DRM / IAP verification, and by design blocks gameplay modifications (chart edits, speed changes, custom songs, etc.) from submitting scores to official servers (`*.lowiro.com`).
@@ -67,7 +67,7 @@ ArkModLoader decouples version-specific game offsets, hooking, sandboxing, and m
 
 - **ArkBind Declarations & Version Binding Profiles (`BindingProfile` Schema v3.1)**: Single-source `bindings/arkbind/*.arkbind` generates `bindings/generated/`, while version-dependent RVAs, vtable slots, struct offsets, and `network_environment` metadata live in `bindings/profiles/*.profile.json` (Schema v3.1 built-in; external Schema v2/v3 profiles remain compatible). Profiles match by Android GNU Build-ID or iOS Mach-O `LC_UUID` with 16-byte entry prologue verification, gracefully degrading individual capabilities on mismatch.
 - **Sandbox & Official Server Isolation**: Classifies mods by risk tier (`VIS` / `HELP` / `FIX` / `FUN` / `HACK` / `EDIT`) and explicit permissions, restricting sensitive capabilities and latching `NOT SAVED` whenever official domains (`*.lowiro.com`) or gameplay modifiers are active, while preserving offline and community server workflows.
-- **Single-Source Dual-End SDK IDL**: `sdk/idl/*.yaml` (29 contract domains) generates Lua bindings, C-ABI v2.2 headers (strictly backward-compatible with v2.0), the C++20 header-only wrapper (`ark_sdk.hpp`), Wasm Guest SDK, LuaLS type stubs (`ark.meta.lua`), and API docs in sync.
+- **Single-Source Dual-End SDK IDL**: `sdk/idl/*.yaml` (30 contract domains) generates Lua bindings, C-ABI v2.2 headers (strictly backward-compatible with v2.0), the C++20 header-only wrapper (`ark_sdk.hpp`), Wasm Guest SDK, LuaLS type stubs (`ark.meta.lua`), and API docs in sync.
 
 ---
 
@@ -77,7 +77,7 @@ ArkModLoader decouples version-specific game offsets, hooking, sandboxing, and m
 
 | Domain | Summary |
 | :--- | :--- |
-| **UI & Graphics** | Managed Cocos2d-x node operations, `ark.node-ids` semantic node registry, `AxisLayout` / `AnchorLayout` + Safe Area insets, per-mod `ark.ui.fields`, `.csb` patching, vector `DrawNode`, dynamic GLSL shaders, declarative `.plist` sprite atlases, 64 MiB soft VRAM LRU governance, and 120Hz frame-budget telemetry |
+| **UI, WebView & Graphics** | **Native Offline WebView UI Subsystem (`ark.webview` / `ArkWebViewAPI`: strict zero-network CSP sandbox, `ark-mod://` & `/_ark/vfs/` controlled media routing, async JSON-RPC bridge, WebView declarative settings renderer, custom/hybrid scenes & `ark preview-web` desktop preview)**; managed Cocos2d-x node ops, `ark.node-ids`, `AxisLayout` / `AnchorLayout` + Safe Area, per-mod `ark.ui.fields`, `.csb` patching, vector `DrawNode`, dynamic GLSL shaders, `.plist` sprite atlases, 64 MiB soft VRAM LRU governance, and 120Hz frame-budget telemetry |
 | **Gameplay & Charts** | Per-note judgement events with `delta_ms`/UR telemetry, 4-stage chart compilation hooks, `AffDocument` AST read/write, custom note pipeline, eligibility snapshots, confirmable pause preview transactions, strict A/B loop truncation, and `0.25×–2.50×` dual-stage pitch-preserving playback rate |
 | **First-Party Extensions** | **8 independent C-ABI extensions**: Presentation (`live_art`, `world`, `partners`, `story`), Play (`modes`, `replay`), and optional Network Ops (`diagnostics`, `updater`) — all communicating strictly via public C-ABI, individually selectable in ArkPatcher or statically aggregated via `ARK_MONOLITHIC_BUNDLE` |
 | **Audio, Catalog & VFS** | Priority & `<mod_id>/...` scoped non-blocking VFS overlays (asset provenance `describe_asset` + scoped `FileUtils`/`TextureCache` invalidation `invalidate_scope`), authorized store watching (`watch_store`), theme `TextureCache` purge & 4K/6K track/judgeline sync (`ark.theme.restore`), atomic catalog transactions/patch/undo (`ark.catalog` + `ark_stdlib.data`), parser takeover / Unified IR / managed objects (`ark.parser` / `ark.object` + `ark_stdlib.parser_kit`), manager-scoped CJK font, and Android + iOS 7.3.1 FMOD BGM/SFX control |
@@ -133,15 +133,15 @@ flowchart TB
         NativeMods["Third-Party C++20 Native Mods<br/>(sdk/cpp + sdk/c_api only)"]
     end
 
-    subgraph DualSDK["Dual SDK & Projection (IDL: sdk/idl/*.yaml · 29 Domains)"]
-        LuaProj["ark_lua_projection<br/>48 Namespaces / 818 Lua APIs"]
+    subgraph DualSDK["Dual SDK & Projection (IDL: sdk/idl/*.yaml · 30 Domains)"]
+        LuaProj["ark_lua_projection<br/>49 Namespaces / 846 Lua APIs"]
         ScriptHost["LuaScriptHost (Lua 5.4.7) + WasmHostService (WAMR 2.4.6)<br/>Isolated _ENV · Read-only Proxies · Instruction Fuel · 0 RWX"]
-        CAbi["C-ABI v2.2 (sdk/c_api/) + ark_sdk_cpp<br/>30 Interface Tables (517 C Functions)"]
+        CAbi["C-ABI v2.2 (sdk/c_api/) + ark_sdk_cpp<br/>31 Interface Tables (528 C Functions)"]
     end
 
     subgraph Runtime["Modular Runtime Host (runtime/)"]
         Host["RuntimeHost · ModuleRegistry (DAG)<br/>MainThreadDispatcher · TypedEventBus · CapabilityGraph"]
-        Services["3-Tier Domain Governance (mechanism / game_adaptation / composition)<br/>27 Core Services · 30 Narrow Interface Ports"]
+        Services["3-Tier Domain Governance (mechanism / game_adaptation / composition)<br/>28 Core Services · 31 Narrow Interface Ports"]
     end
 
     subgraph Adaptation["Arcaea Version Adaptation (bindings/)"]
@@ -183,13 +183,13 @@ flowchart TB
 
 ### 3. Modular Runtime Host (`runtime/`)
 
-- **3-Tier Domain Governance (`runtime/**/module.yaml`)**: 36 build targets (6 infrastructure libs incl. `wasm_host`, 27 core service modules, 3 composition layers) with **30 narrow `I*Port` interfaces** (incl. `ILiveChartPort`, `IGameplaySandboxPort`, `IParserExtensionPort`, `IUiTreePort`). `tools/gen_module_topology.py` enforces that `mechanism` targets never depend on `ark_arcaea_bindings`.
+- **3-Tier Domain Governance (`runtime/**/module.yaml`)**: 37 build targets (6 infrastructure libs incl. `wasm_host`, 28 core service modules incl. `webview_service`, 3 composition layers) with **31 narrow `I*Port` interfaces** (incl. `IWebViewPort`, `ILiveChartPort`, `IGameplaySandboxPort`, `IParserExtensionPort`, `IUiTreePort`). `tools/gen_module_topology.py` enforces that `mechanism` targets never depend on `ark_arcaea_bindings`.
 - **Staged Boot (`Boot-0` / `Boot-1` / `Boot-2`)**: Interrupted backup/install recovery & CrashGuard Safe Mode check → DAG core initialization & `CapabilityGraph` evaluation → first-party extensions & user mods loading → `mark_boot_stable()`.
 - **GL Main-Thread Discipline**: All Cocos2d-x scene/node operations run strictly on the GL main thread via `MainThreadDispatcher`.
 
 ### 4. Dual SDK & Sandbox Runtime (`sdk/` + `runtime/script_host/` + `runtime/wasm_host/`)
 
-- **Single-Source IDL (`sdk/idl/*.yaml`)**: 29 domains defining **48 Lua namespaces / 818 functions / 17 root constants**, Wasm Host Imports, **C-ABI v2.2 (30 tables / 517 C functions / 20 enums, incl. `ArkPlatformBridgeAPI` v1.5, `ArkDiagnosticsAPI` v1.1, and `ArkRuntimeServicesAPI` v1.8)**, and **23 domain events**. Run `python tools/sdk_idl.py` to regenerate all artifacts.
+- **Single-Source IDL (`sdk/idl/*.yaml`)**: 30 domains defining **49 Lua namespaces / 846 functions / 17 root constants**, Wasm Host Imports, **C-ABI v2.2 (31 tables / 528 C functions / 21 enums, incl. `ArkWebViewAPI` v1.0, `ArkPlatformBridgeAPI` v1.5, `ArkDiagnosticsAPI` v1.1, and `ArkRuntimeServicesAPI` v1.8)**, and **23 domain events**. Run `python tools/sdk_idl.py` to regenerate all artifacts.
 - **Lua 5.4.7 & WAMR 2.4.6**: Pure ANSI C Lua 5.4.7 (isolated VM per mod, sandboxed `require()`, read-only `ark.*` proxies & 9 embedded `ark_stdlib` modules, 500K instruction watchdog) paired with pure-interpreter WAMR 2.4.6 (0 JIT/AOT/RWX, 2M fuel cap, 16 MiB per-mod / 64 MiB process linear memory cap).
 
 ### 5. First-Party Extensions & Built-in Mod Manager (`extensions/` + `mods_builtin/`)
@@ -204,7 +204,7 @@ flowchart TB
 
 ## Example Mods
 
-[`examples/`](examples/) ships **7 reference mods** (6 Lua v2.0.0 mods + 1 WebAssembly mod):
+[`examples/`](examples/) ships **9 reference mods** (8 Lua / WebView mods + 1 WebAssembly mod):
 
 | Directory | Mod ID | Name | Highlights |
 | :--- | :--- | :--- | :--- |
@@ -215,6 +215,8 @@ flowchart TB
 | [`examples/ark.custom_importer`](examples/ark.custom_importer/) | `ark.custom_importer` | **Custom Chart Importer** | System file/folder picker & dropzone chart import into the offline `custom` pack with live hot-registration, custom pack cover support, and optional favorite-to-delete |
 | [`examples/ark.theme.gemini_hakimi`](examples/ark.theme.gemini_hakimi/) | `ark.theme.gemini_hakimi` | **Gemini · Starry Theme** | Full visual theme + dynamic Live-Art partner (breathing/blinking/gyro parallax), FMOD tap voice lines with `0.0–3.0` gain slider, real-time song/difficulty commentary, `.csb`/pause hooks, and modal-aware overlays |
 | [`examples/ark.wasm_visualizer`](examples/ark.wasm_visualizer/) | `ark.wasm_visualizer` | **Wasm Batch Vertex Visualizer** | Freestanding C++20 WebAssembly example submitting 1,020 vertices/frame via `ark_wasm_draw_replace_triangles` with `ark build/pack/dev` hot-swap |
+| [`examples/ark.chart_studio`](examples/ark.chart_studio/) | `ark.chart_studio` | **Chart Studio (`v1.3.0`)** | Pure offline WebView 2-level rhythm-game custom chart & pack studio (Light/Twilight themes, ZH/EN toggle, custom section tabs & drag-to-reorder synced to Vanilla, Arcaea 7.3 `INS` & multi-side/lock support, cross-track missing-difficulty switching, adjustable crystal SFX + FMOD preview scrubber, smart import confirmation, hot asset patching, and compact landscape / Dynamic Island responsive layout) |
+| [`examples/ark.webview_demo`](examples/ark.webview_demo/) | `ark.webview_demo` | **WebView UI Demo** | Offline native WebView showcase covering modal dialogs (`ark.webview.open`), async JSON-RPC (`window.arkWeb`), built-in WebView settings (`ark.webview.open_settings`), and transparent hybrid scenes (`ark.webview.open_scene`) |
 
 ---
 
@@ -224,20 +226,20 @@ flowchart TB
 ArkModLoader/
 ├── core/                  # Core libraries: ark_fabric (Hooks/RTTI/Signatures/Trampolines/VFS/ModBus/Crypto) & ark_loader
 ├── bindings/              # Arcaea version adaptation: ArkBind specs, generated layouts/views, Schema v3.1 profiles
-├── runtime/               # 36 build targets (3-tier domain_tier), module.yaml topology, Lua 5.4 / WAMR 2.4.6 host, ark_stdlib & projection
+├── runtime/               # 37 build targets (3-tier domain_tier, incl. webview_service), module.yaml topology, Lua 5.4 / WAMR 2.4.6 host, ark_stdlib & projection
 ├── extensions/            # 8 standalone C-ABI first-party extensions (live_art / world / partners / story / modes / replay / diagnostics / updater)
-├── mods_builtin/          # Built-in Mod Manager (ark.mod_manager v1.2.1, i18n, scoped CJK font)
-├── examples/              # 7 reference mods (6 Lua v2.0.0 + ark.wasm_visualizer)
-├── platforms/             # Platform adapters (Android JNI/HAL/0400 DCL/HTTP/Bootstrap; iOS Mach-O/W^X/CS_DEBUGGED/UIKit/NSURLSession)
-├── sdk/                   # Dual SDK: idl/*.yaml (29 domains), c_api/*.h (C-ABI v2.2), cpp/ark_sdk.hpp, wasm/ Guest SDK, lua_meta/ark.meta.lua
+├── mods_builtin/          # Built-in Mod Manager (ark.mod_manager v1.2.1, default CocosUI with opt-in WebView modern UI, i18n, scoped CJK font)
+├── examples/              # 9 reference mods (incl. Chart Studio v1.3.0, ark.webview_demo & ark.wasm_visualizer)
+├── platforms/             # Platform adapters (Android JNI/HAL/WebView/0400 DCL/HTTP/Bootstrap; iOS Mach-O/W^X/WKWebView/CS_DEBUGGED/UIKit/NSURLSession)
+├── sdk/                   # Dual SDK: idl/*.yaml (30 domains), c_api/*.h (C-ABI v2.2, 31 tables), cpp/ark_sdk.hpp, wasm/ Guest SDK, lua_meta/ark.meta.lua
 ├── schemas/               # 5 JSON Schema (Draft 2020-12) contracts
-├── tests/                 # Host CTest suite (254 tests: 241 unit + 13 in-process), 7 libFuzzer targets & benchmarks
-├── tools/                 # Unified ark CLI, IDL/ArkBind/topology codegen, static/AST audits, upgrade tool, .amod packager, IPC/DAP & CLI/GUI Patcher
+├── tests/                 # Host CTest suite (276 tests: 262 unit + 14 in-process), 7 libFuzzer targets & benchmarks
+├── tools/                 # Unified ark CLI, WebView desktop preview (ark preview-web), IDL/ArkBind/topology codegen, audits, patcher & IPC/DAP
 ├── third_party/           # Embedded third-party sources (Lua 5.4.7, miniz 3.1.2, Monocypher 4.0.3, WAMR 2.4.6) & SBOM
-├── docs/                  # Engineering docs, generated API reference, Wasm guide, ADRs, SOPs & archive/
+├── docs/                  # Engineering docs, generated API reference, WebView & Wasm guides, ADRs, SOPs & archive/
 ├── wiki/                  # Chinese VitePress Web Wiki (architecture guides + IDL-synced API reference)
 ├── cmake/                 # Generated runtime module CMake topology & iOS cross-compilation toolchain
-├── CMakeLists.txt         # Top-level CMake configuration (current version: 3.1.0-beta)
+├── CMakeLists.txt         # Top-level CMake configuration (current version: 3.2.0-beta)
 └── CMakePresets.json      # Windows MSVC / Linux Clang / Android arm64 / iOS arm64 (native & cross) presets
 ```
 
@@ -343,7 +345,7 @@ python tools/patcher/ark_patcher.py patch-ipa `
   --loader build/ios-arm64-cross/libarkloader.dylib `
   --app-name AMLoader `
   --app-icon tools/patcher/portable/ui/icon.png `
-  --out build/Arcaea-7.3.1-AMLoader-3.1.0-beta-unsigned.ipa
+  --out build/Arcaea-7.3.1-AMLoader-3.2.0-beta-unsigned.ipa
 ```
 
 > **Signing & Installation**: Sign/install the unsigned `.ipa` with **TrollStore** (recommended), **AltStore / SideStore**, **Sideloadly**, **Feather / ESign**, or Xcode `codesign` (add `--strip-plugins` if using a free Apple ID with the 3-extension limit). Manage `mods/`, `profiles/`, and `logs/arkloader.log` via the iOS Files app under *On My iPhone → AMLoader → ArkModLoader*.
@@ -375,7 +377,7 @@ python wiki/scripts/sync_api_docs.py
 
 ## Documentation Index
 
-- **Guides & Specs**: [Mod Author Guide](docs/MOD_AUTHOR_GUIDE.md) · [Wasm Mod Guide](docs/WASM_MODS.md) · [VSCode IPC / DAP Debugging](docs/VSCODE_DEBUGGING.md) · [`.amod` Package Spec](docs/AMOD_PACKAGE_SPEC.md) · [Full Backup Format Spec](docs/BACKUP_FORMAT.md)
+- **Guides & Specs**: [Mod Author Guide](docs/MOD_AUTHOR_GUIDE.md) · [WebView UI Guide](docs/WEBVIEW_UI_GUIDE.md) · [Wasm Mod Guide](docs/WASM_MODS.md) · [VSCode IPC / DAP Debugging](docs/VSCODE_DEBUGGING.md) · [`.amod` Package Spec](docs/AMOD_PACKAGE_SPEC.md) · [Full Backup Format Spec](docs/BACKUP_FORMAT.md)
 - **API & Metrics**: [Dual SDK API Reference](docs/API_REFERENCE.md) · [Lua ↔ C-ABI Parity Report](docs/SDK_PARITY_REPORT.md) · [API Binding Cost Graph](docs/API_BINDING_COST_GRAPH.md) · [Repo Metrics Snapshot](docs/REPO_METRICS.md) · [LuaLS Type Stubs (`ark.meta.lua`)](sdk/lua_meta/ark.meta.lua)
 - **Maintenance & SOPs**: [Testing & Fix SOP](docs/SDK_TESTING_AND_FIX_SOP.md) · [Emulator & Device Automated Testing](docs/EMULATOR_TESTING.md) · [Game Version Upgrade SOP](docs/GAME_VERSION_UPGRADE_SOP.md) · [Compatibility & 3.0 Migration Guide](docs/MIGRATION_3_0.md) · [Historical Archive](docs/archive/)
 - **Architecture Decision Records (ADRs)**:

@@ -40,6 +40,7 @@ public:
     virtual void* load_csb(std::string_view csb_path) = 0;
     virtual void* create_label(std::string_view text) { (void)text; return nullptr; }
     virtual bool set_text(void* node, std::string_view text) { (void)node; (void)text; return false; }
+    virtual bool set_font(void* node, std::string_view font_path) { (void)node; (void)font_path; return false; }
     virtual std::optional<std::string> get_text(void* node) { (void)node; return std::nullopt; }
     virtual bool set_sprite_texture(void* sprite, std::string_view texture_path) {
         (void)sprite;
@@ -239,6 +240,7 @@ public:
                                int z_order = 10) override;
 
     bool set_text(ArkNodeHandle h, std::string_view text) override;
+    bool set_font(ArkNodeHandle h, std::string_view font_path) override;
     [[nodiscard]] std::optional<std::string> get_text(ArkNodeHandle h) const override;
 
     bool set_sprite_texture(ArkNodeHandle h, std::string_view texture_path) override;

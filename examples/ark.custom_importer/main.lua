@@ -412,7 +412,9 @@ local function inspect(root)
     end
 
     local text = assert(platform.read_import_text(root, descriptor))
-    local song = assert(json.decode((text:gsub(",%s*$", "", 1))))
+    -- Strip UTF-8 BOM and trailing commas before '}' or ']' so minor formatting quirks don't fail import
+    local cleaned = text:gsub("^\239\187\191", ""):gsub(",%s*([}%]])", "%1"):gsub(",%s*$", "", 1)
+    local song = assert(json.decode(cleaned))
     assert(type(song) == "table", "描述必须是歌曲对象")
     if song.songs ~= nil then
         assert(type(song.songs) == "table" and #song.songs == 1, "描述必须只包含一首歌曲")

@@ -1385,9 +1385,10 @@ bool GameplayContext::exit_sandbox() {
                 dir.set_send_cleanup_to_scene(1);
                 dir.set_next_scene(end[-2]);
                 if (audio_) {
-                    // Pause rather than unloading slot 0 directly on AudioProvider so
-                    // AudioManager::bgm_loaded_[0] stays synchronized until the next scene transition.
-                    (void)audio_->set_bgm_paused(true, 0);
+                    // Pause & mute all BGM slots and lift blank-sandbox suppression cleanly so no
+                    // carrier track (sayonarahatsukoi) or stale preview leaks after exiting sandbox.
+                    audio_->set_native_bgm_suppressed(false);
+                    (void)audio_->stop_all_bgm();
                     audio_->clear_gameplay_hit_sfx_history();
                     audio_->forget_song();
                 }
@@ -1448,7 +1449,12 @@ bool GameplayContext::set_blank_sandbox_mode(bool enabled) {
             return false;
         }
 
-        // Freeze GameModel + GameTimeline silently (NO GameScene::setPaused -> NO PauseOverlay!).
+        // Freeze GameModel + GameTimeline silently (NO GameScene::setPaused -> NO PauseOverlay!)
+        // and suppress all native BGM playback so the carrier track (e.g. sayonarahatsukoi) stays silent.
+        if (audio_) {
+            audio_->set_native_bgm_suppressed(true);
+            (void)audio_->stop_all_bgm();
+        }
         set_silent_timeline_freeze(true);
         time_frozen_.store(true, std::memory_order_release);
 
@@ -1464,6 +1470,10 @@ bool GameplayContext::set_blank_sandbox_mode(bool enabled) {
         remove_blank_sandbox_exit_ui(scene, true);
         std::sort(blank_hidden_render_notes_.begin(), blank_hidden_render_notes_.end(), std::less<void*>{});
         blank_sandbox_.store(false, std::memory_order_release);
+        if (audio_) {
+            audio_->set_native_bgm_suppressed(false);
+            (void)audio_->stop_all_bgm();
+        }
         notify_blank_sandbox_state(false);
         if (!blank_was_frozen_) {
             set_silent_timeline_freeze(false);
@@ -1544,6 +1554,12 @@ bool GameplayContext::launch_native_game_scene(void* song_ptr,
         return false;
     }
     if (blank) {
+        if (audio_) {
+            // Silence any active preview BGM and block carrier song (sayonarahatsukoi) before GameLoadingScene enters.
+            audio_->release_all_bgm_control();
+            audio_->set_native_bgm_suppressed(true);
+            (void)audio_->stop_all_bgm();
+        }
         {
             std::lock_guard lock(mutex_);
             pushed_blank_sandbox_ = PushedBlankSandbox{gs_mem, transition_scene, origin};

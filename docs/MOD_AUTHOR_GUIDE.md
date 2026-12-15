@@ -1,6 +1,6 @@
 # ArkModLoader Mod 作者入门
 
-> 提示：ArkModLoader 当前处于 `3.1.0-beta` 测试阶段（Android `arm64-v8a` 主力测试，iOS `arm64` 已提供初步可用性），SDK 行为与部分边缘接口仍可能微调。Lua Mod 可直接 `require("ark_stdlib.event_helpers")` / `layout_presets` / `ui_components` / `theme_kit` / `practice_kit` / `text_edits` / `data` / `parser_kit` 复用内置只读标准库；跨端高性能算力可优先选用纯解释态 [Wasm Mod](WASM_MODS.md)。
+> 提示：ArkModLoader 当前处于 `3.2.0-beta` 测试阶段（新增内核离线 WebView UI 子系统，Android `arm64-v8a` 主力测试，iOS `arm64` 已提供初步可用性），SDK 行为与部分边缘接口仍可能微调。Lua Mod 可直接 `require("ark_stdlib.event_helpers")` / `layout_presets` / `ui_components` / `theme_kit` / `practice_kit` / `text_edits` / `data` / `parser_kit` 复用内置只读标准库；现代前端弹窗/配置/场景开发请参考 [WebView UI 开发指南](WEBVIEW_UI_GUIDE.md)；跨端高性能算力可优先选用纯解释态 [Wasm Mod](WASM_MODS.md)。
 
 仓库提供了 Lua、WebAssembly（C++20 / Rust）与 C++ 原生模板。Lua 与 Wasm Mod 均支持免重签部署与无线热重载（`ark dev --watch`）；C++ 模板使用公开的 `ark_sdk_cpp`，适合需要原生 C-ABI 的 Mod。
 
@@ -10,7 +10,7 @@
 | [WebAssembly (C++20 / Rust)](WASM_MODS.md) | Manifest v2，`loader_api: ^1.2.0`（`ark new --wasm-cpp` / `--wasm-rust`） | `mod.wasm`（`wasm_entry`） |
 | [C++20](../tests/fixtures/starter_cpp_mod/) | Manifest v3，`loader_api: ^1.2.0`，`abi_min: 2.0` | `libark_starter_cpp.so` |
 
-仓库 [`examples/`](../examples/) 目录保留了 7 个示例 Mod（6 个 v2.0.0 Lua 示例：判定条、判定框、修复特殊天键音频、练习模式、自制曲导入、极其星穹主题；以及 1 个 Wasm 示例：`ark.wasm_visualizer`），可作为开发参考。
+仓库 [`examples/`](../examples/) 目录保留了 9 个示例 Mod（含星曜曲库 `ark.chart_studio` v1.3.0、离线 WebView 示例 `ark.webview_demo`、6 个 v2.0.0 Lua 示例及 1 个 Wasm 示例 `ark.wasm_visualizer`），可作为开发参考。
 
 需要先准备一个已集成 ArkModLoader 的 Android 测试包。启动后可用 `adb logcat -s 'ArkModLoader/Bootstrap:I'` 查看 `Ready` 行中的 `dir=`，即下文所说的加载器数据目录。
 

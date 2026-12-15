@@ -212,14 +212,6 @@ inline constexpr std::array<std::string_view, 1> kInputPipelineDeclaredCapabilit
 inline constexpr std::array<std::string_view, 1> kInputPipelineRequiresPorts = {"ISandboxIsolationPort"};
 inline constexpr std::array<std::string_view, 3> kInputPipelineOptionalPorts = {"IChartPipelinePort", "IGameplayPort", "ITouchRouterPort"};
 inline constexpr std::array<std::string_view, 2> kInputPipelineCoreFacets = {"hook", "mod_bus"};
-inline constexpr std::array<std::string_view, 4> kNativeMenuDeps = {"gameplay", "storage", "touch", "ui_bridge"};
-inline constexpr std::array<std::string_view, 3> kNativeMenuPublicDeps = {"storage", "touch", "ui_bridge"};
-inline constexpr std::array<std::string_view, 1> kNativeMenuPrivateDeps = {"gameplay"};
-inline constexpr std::array<std::string_view, 14> kNativeMenuRequiredBindings = {"symbol:PauseLayer::createOverlay", "symbol:SettingsLayerTabContent::create", "symbol:SettingsLayerV2::addTabTitle", "symbol:SettingsLayerV2::appendPage", "symbol:SettingsLayerV2::create", "symbol:SettingsLayerV2TextToggle::create", "symbol:cocos2d::Ref::release", "symbol:cocos2d::Vector<SettingsWidget>::pushBack", "symbol:cocos2d::ui::Button::create", "symbol:cocos2d::ui::Button::setTitleFontName", "symbol:cocos2d::ui::Button::setTitleFontSize", "symbol:cocos2d::ui::Button::setTitleText", "symbol:cocos2d::ui::Widget::addTouchEventListener", "symbol:cocos2d::ui::Widget::updateSizeAndPosition"};
-inline constexpr std::array<std::string_view, 2> kNativeMenuDeclaredCapabilities = {"native_settings_pages", "pause_overlay_hooks"};
-inline constexpr std::array<std::string_view, 2> kNativeMenuRequiresPorts = {"ISettingsPort", "IUiBridgePort"};
-inline constexpr std::array<std::string_view, 3> kNativeMenuOptionalPorts = {"IGameplayPort", "ITouchRouterPort", "IRuntimeServicesRegistryPort"};
-inline constexpr std::array<std::string_view, 2> kNativeMenuCoreFacets = {"hook", "vfs"};
 inline constexpr std::array<std::string_view, 7> kSongSelectDeps = {"catalog", "gameplay", "registry", "scene_lifecycle", "storage", "telemetry", "ui_bridge"};
 inline constexpr std::array<std::string_view, 2> kSongSelectPublicDeps = {"catalog", "storage"};
 inline constexpr std::array<std::string_view, 5> kSongSelectPrivateDeps = {"gameplay", "registry", "scene_lifecycle", "telemetry", "ui_bridge"};
@@ -236,6 +228,19 @@ inline constexpr std::array<std::string_view, 2> kI18nThemeRequiredBindings = {"
 inline constexpr std::array<std::string_view, 2> kI18nThemeDeclaredCapabilities = {"i18n", "theme"};
 inline constexpr std::array<std::string_view, 5> kI18nThemeOptionalPorts = {"IAudioPort", "ISceneLifecyclePort", "ISongSelectPort", "IUiTreePort", "IVfsPort"};
 inline constexpr std::array<std::string_view, 4> kI18nThemeCoreFacets = {"hook", "rtti", "vfs", "mod_bus"};
+inline constexpr std::array<std::string_view, 2> kWebviewDeps = {"director_tick", "platform_bridge"};
+inline constexpr std::array<std::string_view, 2> kWebviewOrderDeps = {"director_tick", "platform_bridge"};
+inline constexpr std::array<std::string_view, 2> kWebviewDeclaredCapabilities = {"webview_service", "webview_platform_backend"};
+inline constexpr std::array<std::string_view, 1> kWebviewProvidesPorts = {"IWebViewPort"};
+inline constexpr std::array<std::string_view, 2> kWebviewCoreFacets = {"mod_bus", "vfs"};
+inline constexpr std::array<std::string_view, 5> kNativeMenuDeps = {"gameplay", "storage", "touch", "ui_bridge", "webview"};
+inline constexpr std::array<std::string_view, 3> kNativeMenuPublicDeps = {"storage", "touch", "ui_bridge"};
+inline constexpr std::array<std::string_view, 2> kNativeMenuPrivateDeps = {"gameplay", "webview"};
+inline constexpr std::array<std::string_view, 14> kNativeMenuRequiredBindings = {"symbol:PauseLayer::createOverlay", "symbol:SettingsLayerTabContent::create", "symbol:SettingsLayerV2::addTabTitle", "symbol:SettingsLayerV2::appendPage", "symbol:SettingsLayerV2::create", "symbol:SettingsLayerV2TextToggle::create", "symbol:cocos2d::Ref::release", "symbol:cocos2d::Vector<SettingsWidget>::pushBack", "symbol:cocos2d::ui::Button::create", "symbol:cocos2d::ui::Button::setTitleFontName", "symbol:cocos2d::ui::Button::setTitleFontSize", "symbol:cocos2d::ui::Button::setTitleText", "symbol:cocos2d::ui::Widget::addTouchEventListener", "symbol:cocos2d::ui::Widget::updateSizeAndPosition"};
+inline constexpr std::array<std::string_view, 2> kNativeMenuDeclaredCapabilities = {"native_settings_pages", "pause_overlay_hooks"};
+inline constexpr std::array<std::string_view, 2> kNativeMenuRequiresPorts = {"ISettingsPort", "IUiBridgePort"};
+inline constexpr std::array<std::string_view, 4> kNativeMenuOptionalPorts = {"IGameplayPort", "ITouchRouterPort", "IRuntimeServicesRegistryPort", "IWebViewPort"};
+inline constexpr std::array<std::string_view, 2> kNativeMenuCoreFacets = {"hook", "vfs"};
 
 } // namespace detail
 
@@ -695,25 +700,6 @@ inline constexpr ModuleManifest kInputPipeline = {
     /* capability_binding_keys */ std::span<const CapabilityBindingSpec>{},
 };
 
-inline constexpr ModuleManifest kNativeMenu = {
-    /* id */ "native_menu",
-    /* kind */ ModuleKind::Kernel,
-    /* group */ "",
-    /* required_in_safe_mode */ true,
-    /* depends_on */ std::span<const std::string_view>{detail::kNativeMenuDeps},
-    /* public_depends */ std::span<const std::string_view>{detail::kNativeMenuPublicDeps},
-    /* private_depends */ std::span<const std::string_view>{detail::kNativeMenuPrivateDeps},
-    /* order_depends */ std::span<const std::string_view>{},
-    /* required_binding_keys */ std::span<const std::string_view>{detail::kNativeMenuRequiredBindings},
-    /* declared_capabilities */ std::span<const std::string_view>{detail::kNativeMenuDeclaredCapabilities},
-    /* provides_ports */ std::span<const std::string_view>{},
-    /* requires_ports */ std::span<const std::string_view>{detail::kNativeMenuRequiresPorts},
-    /* optional_ports */ std::span<const std::string_view>{detail::kNativeMenuOptionalPorts},
-    /* core_facets */ std::span<const std::string_view>{detail::kNativeMenuCoreFacets},
-    /* boot_phase */ 1u,
-    /* capability_binding_keys */ std::span<const CapabilityBindingSpec>{},
-};
-
 inline constexpr ModuleManifest kSongSelect = {
     /* id */ "song_select",
     /* kind */ ModuleKind::Kernel,
@@ -752,9 +738,47 @@ inline constexpr ModuleManifest kI18nTheme = {
     /* capability_binding_keys */ std::span<const CapabilityBindingSpec>{},
 };
 
-inline constexpr size_t kKernelModuleCount = 27;
+inline constexpr ModuleManifest kWebview = {
+    /* id */ "webview",
+    /* kind */ ModuleKind::Kernel,
+    /* group */ "",
+    /* required_in_safe_mode */ true,
+    /* depends_on */ std::span<const std::string_view>{detail::kWebviewDeps},
+    /* public_depends */ std::span<const std::string_view>{},
+    /* private_depends */ std::span<const std::string_view>{},
+    /* order_depends */ std::span<const std::string_view>{detail::kWebviewOrderDeps},
+    /* required_binding_keys */ std::span<const std::string_view>{},
+    /* declared_capabilities */ std::span<const std::string_view>{detail::kWebviewDeclaredCapabilities},
+    /* provides_ports */ std::span<const std::string_view>{detail::kWebviewProvidesPorts},
+    /* requires_ports */ std::span<const std::string_view>{},
+    /* optional_ports */ std::span<const std::string_view>{},
+    /* core_facets */ std::span<const std::string_view>{detail::kWebviewCoreFacets},
+    /* boot_phase */ 0u,
+    /* capability_binding_keys */ std::span<const CapabilityBindingSpec>{},
+};
+
+inline constexpr ModuleManifest kNativeMenu = {
+    /* id */ "native_menu",
+    /* kind */ ModuleKind::Kernel,
+    /* group */ "",
+    /* required_in_safe_mode */ true,
+    /* depends_on */ std::span<const std::string_view>{detail::kNativeMenuDeps},
+    /* public_depends */ std::span<const std::string_view>{detail::kNativeMenuPublicDeps},
+    /* private_depends */ std::span<const std::string_view>{detail::kNativeMenuPrivateDeps},
+    /* order_depends */ std::span<const std::string_view>{},
+    /* required_binding_keys */ std::span<const std::string_view>{detail::kNativeMenuRequiredBindings},
+    /* declared_capabilities */ std::span<const std::string_view>{detail::kNativeMenuDeclaredCapabilities},
+    /* provides_ports */ std::span<const std::string_view>{},
+    /* requires_ports */ std::span<const std::string_view>{detail::kNativeMenuRequiresPorts},
+    /* optional_ports */ std::span<const std::string_view>{detail::kNativeMenuOptionalPorts},
+    /* core_facets */ std::span<const std::string_view>{detail::kNativeMenuCoreFacets},
+    /* boot_phase */ 1u,
+    /* capability_binding_keys */ std::span<const CapabilityBindingSpec>{},
+};
+
+inline constexpr size_t kKernelModuleCount = 28;
 inline constexpr size_t kExtensionModuleCount = 0;
-inline constexpr std::array<const ModuleManifest*, 27> kAllManifests = {
+inline constexpr std::array<const ModuleManifest*, 28> kAllManifests = {
     &kCAbiBridge,
     &kIsolation,
     &kAnomaly,
@@ -779,9 +803,10 @@ inline constexpr std::array<const ModuleManifest*, 27> kAllManifests = {
     &kGameplay,
     &kGfx,
     &kInputPipeline,
-    &kNativeMenu,
     &kSongSelect,
     &kI18nTheme,
+    &kWebview,
+    &kNativeMenu,
 };
 
 [[nodiscard]] constexpr const ModuleManifest* find_module_manifest(std::string_view id) noexcept {

@@ -120,9 +120,9 @@ def fmod_provider_bridge_plan(data: bytes) -> emitter.StaticBridgePlan:
     """The provider has its own Build ID and executable layout."""
     build_id = inspect_elf(data).build_id.hex()
     layouts = {
-        "ef19d6307f18286567af4d01bf1c720cc9a80e3e": (0x38BD0, 0x46D7C, 0x3291C, 0x3528C),
-        "14df5a0accf2a324176d4e544ba3105cade5ce62": (0x33704, 0x3A780, 0x3DC28, 0x3C8A8),
-        "315690e5e5a9d6834d35fe967a45264b8fca445d": (0x2D994, 0x35044, 0x35D5C, 0x44678),
+        "ef19d6307f18286567af4d01bf1c720cc9a80e3e": (0x38BD0, 0x46D7C, 0x4367C, 0x3291C, 0x3528C),
+        "14df5a0accf2a324176d4e544ba3105cade5ce62": (0x33704, 0x3A780, 0x39270, 0x3DC28, 0x3C8A8),
+        "315690e5e5a9d6834d35fe967a45264b8fca445d": (0x2D994, 0x35044, 0x37C4C, 0x35D5C, 0x44678),
     }
     rvas = layouts.get(build_id)
     if rvas is None:
@@ -130,6 +130,7 @@ def fmod_provider_bridge_plan(data: bytes) -> emitter.StaticBridgePlan:
     entries = (
         ("loadBGM", "ff0304d1fd7b0aa9fc6f0ba9fa670ca9"),
         ("playBGM", "ffc301d1fd7b03a9f72300f9f65705a9"),
+        ("unloadBGM", "ffc301d1fd7b02a9f91b00f9f85f04a9"),
         ("preloadSFXInternal", "ffc302d1fd7b07a9f85f08a9f65709a9"),
         ("loadAndScheduleSfxOnMainBGM", "ff8303d1fd7b08a9fc6f09a9fa670aa9"),
     )

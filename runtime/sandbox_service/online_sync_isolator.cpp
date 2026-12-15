@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <unordered_map>
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
@@ -422,11 +423,14 @@ void OnlineSyncIsolator::bind_host_sqlite_and_helpers(const core::IBinaryImage& 
         rebuild_score_objects_addr_ = *addr;
     }
 
-    sqlite_.exec      = reinterpret_cast<SqliteApi::ExecFn>(image.find_exported_symbol("sqlite3_exec"));
-    sqlite_.prepare   = reinterpret_cast<SqliteApi::PrepareFn>(image.find_exported_symbol("sqlite3_prepare_v2"));
-    sqlite_.bind_text = reinterpret_cast<SqliteApi::BindTextFn>(image.find_exported_symbol("sqlite3_bind_text"));
-    sqlite_.step      = reinterpret_cast<SqliteApi::StepFn>(image.find_exported_symbol("sqlite3_step"));
-    sqlite_.finalize  = reinterpret_cast<SqliteApi::FinalizeFn>(image.find_exported_symbol("sqlite3_finalize"));
+    sqlite_.exec         = reinterpret_cast<SqliteApi::ExecFn>(image.find_exported_symbol("sqlite3_exec"));
+    sqlite_.prepare      = reinterpret_cast<SqliteApi::PrepareFn>(image.find_exported_symbol("sqlite3_prepare_v2"));
+    sqlite_.bind_text    = reinterpret_cast<SqliteApi::BindTextFn>(image.find_exported_symbol("sqlite3_bind_text"));
+    sqlite_.step         = reinterpret_cast<SqliteApi::StepFn>(image.find_exported_symbol("sqlite3_step"));
+    sqlite_.finalize     = reinterpret_cast<SqliteApi::FinalizeFn>(image.find_exported_symbol("sqlite3_finalize"));
+    sqlite_.column_text  = reinterpret_cast<SqliteApi::ColumnTextFn>(image.find_exported_symbol("sqlite3_column_text"));
+    sqlite_.column_int   = reinterpret_cast<SqliteApi::ColumnIntFn>(image.find_exported_symbol("sqlite3_column_int"));
+    sqlite_.column_int64 = reinterpret_cast<SqliteApi::ColumnInt64Fn>(image.find_exported_symbol("sqlite3_column_int64"));
 }
 
 bool OnlineSyncIsolator::install_chained_hooks(const core::IBinaryImage& image,
@@ -1335,6 +1339,96 @@ size_t OnlineSyncIsolator::flush_pending_score_purges(std::string* out_error) {
 std::vector<std::string> OnlineSyncIsolator::pending_score_purges() const {
     std::lock_guard lock(mutex_);
     return {pending_purges_.begin(), pending_purges_.end()};
+}
+
+std::vector<NativeLocalScoreRecord> OnlineSyncIsolator::read_native_local_scores() const {
+    std::vector<NativeLocalScoreRecord> out;
+    if (!sqlite_.read_ready() || host_base_ == 0) return out;
+
+    const auto& b = bindings_.get();
+    const auto score_mgr_view = bindings::GameManagerView::from_isolation_global(host_base_, b).score_manager();
+    void* db = score_mgr_view.db();
+    if (!db) return out;
+
+    auto clear_rank = [](int32_t ct) noexcept -> int32_t {
+        switch (ct) {
+            case 3: return 6; // Pure Memory
+            case 2: return 5; // Full Recall
+            case 5: return 4; // Hard Clear
+            case 1: return 3; // Normal Clear
+            case 4: return 2; // Easy Clear
+            case 0: return 1; // Track Lost
+            default: return 0;
+        }
+    };
+
+    std::unordered_map<std::string, NativeLocalScoreRecord> bests;
+
+    {
+        static constexpr const char* kScoreSql =
+            "SELECT songId, songDifficulty, score, shinyPerfectCount, perfectCount, nearCount, missCount, date FROM scores";
+        void* stmt = nullptr;
+        if (sqlite_.prepare(db, kScoreSql, -1, &stmt, nullptr) == 0 && stmt) {
+            while (sqlite_.step(stmt) == 100) { // SQLITE_ROW
+                const unsigned char* raw_id = sqlite_.column_text(stmt, 0);
+                if (!raw_id || !raw_id[0]) continue;
+                std::string sid(reinterpret_cast<const char*>(raw_id));
+                const int32_t diff = sqlite_.column_int(stmt, 1);
+                const int32_t score = sqlite_.column_int(stmt, 2);
+                if (diff < 0 || diff > 4 || score <= 0) continue;
+
+                const std::string key = sid + "#" + std::to_string(diff);
+                auto& rec = bests[key];
+                if (rec.song_id.empty() || score > rec.score) {
+                    rec.song_id = std::move(sid);
+                    rec.difficulty = diff;
+                    rec.score = score;
+                    rec.max_pure = sqlite_.column_int(stmt, 3);
+                    rec.pure = sqlite_.column_int(stmt, 4);
+                    rec.far = sqlite_.column_int(stmt, 5);
+                    rec.lost = sqlite_.column_int(stmt, 6);
+                    rec.date = sqlite_.column_int64 ? sqlite_.column_int64(stmt, 7)
+                                                     : static_cast<int64_t>(sqlite_.column_int(stmt, 7));
+                }
+            }
+            (void)sqlite_.finalize(stmt);
+        }
+    }
+
+    {
+        static constexpr const char* kClearSql =
+            "SELECT songId, songDifficulty, clearType FROM cleartypes";
+        void* stmt = nullptr;
+        if (sqlite_.prepare(db, kClearSql, -1, &stmt, nullptr) == 0 && stmt) {
+            while (sqlite_.step(stmt) == 100) { // SQLITE_ROW
+                const unsigned char* raw_id = sqlite_.column_text(stmt, 0);
+                if (!raw_id || !raw_id[0]) continue;
+                std::string sid(reinterpret_cast<const char*>(raw_id));
+                const int32_t diff = sqlite_.column_int(stmt, 1);
+                const int32_t ct = sqlite_.column_int(stmt, 2);
+                if (diff < 0 || diff > 4) continue;
+
+                const std::string key = sid + "#" + std::to_string(diff);
+                auto it = bests.find(key);
+                if (it != bests.end()) {
+                    if (clear_rank(ct) > clear_rank(it->second.clear_type)) {
+                        it->second.clear_type = ct;
+                    }
+                }
+            }
+            (void)sqlite_.finalize(stmt);
+        }
+    }
+
+    out.reserve(bests.size());
+    for (auto& [_, rec] : bests) {
+        out.push_back(std::move(rec));
+    }
+    std::sort(out.begin(), out.end(), [](const NativeLocalScoreRecord& a, const NativeLocalScoreRecord& b) {
+        if (a.song_id != b.song_id) return a.song_id < b.song_id;
+        return a.difficulty < b.difficulty;
+    });
+    return out;
 }
 
 } // namespace ark::runtime

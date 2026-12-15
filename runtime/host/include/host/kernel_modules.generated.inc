@@ -27,9 +27,10 @@ std::unique_ptr<IRuntimeModule> create_timing_module();
 std::unique_ptr<IRuntimeModule> create_gameplay_module();
 std::unique_ptr<IRuntimeModule> create_gfx_module();
 std::unique_ptr<IRuntimeModule> create_input_pipeline_module();
-std::unique_ptr<IRuntimeModule> create_native_menu_module();
 std::unique_ptr<IRuntimeModule> create_song_select_module();
 std::unique_ptr<IRuntimeModule> create_i18n_theme_module();
+std::unique_ptr<IRuntimeModule> create_webview_module();
+std::unique_ptr<IRuntimeModule> create_native_menu_module();
 
 using GeneratedModuleFactory = std::unique_ptr<IRuntimeModule> (*)();
 inline constexpr GeneratedModuleFactory kKernelModuleFactories[] = {
@@ -57,7 +58,8 @@ inline constexpr GeneratedModuleFactory kKernelModuleFactories[] = {
     &create_gameplay_module,
     &create_gfx_module,
     &create_input_pipeline_module,
-    &create_native_menu_module,
     &create_song_select_module,
     &create_i18n_theme_module,
+    &create_webview_module,
+    &create_native_menu_module,
 };

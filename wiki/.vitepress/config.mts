@@ -15,7 +15,7 @@ export default defineConfig({
     ['meta', { name: 'theme-color', content: '#7c5cff' }],
     ['meta', { name: 'og:type', content: 'website' }],
     ['meta', { name: 'og:title', content: 'ArkModLoader Wiki' }],
-    ['meta', { name: 'og:description', content: 'Arcaea 进程内 Mod 加载器与 Lua / Wasm / C++20 双端 SDK 文档（3.1.0-beta 测试版）' }]
+    ['meta', { name: 'og:description', content: 'Arcaea 进程内 Mod 加载器与 Lua / WebView / Wasm / C++20 双端 SDK 文档（3.2.0-beta 测试版）' }]
   ],
 
   markdown: {
@@ -34,12 +34,12 @@ export default defineConfig({
         items: [
           { text: '双端 SDK 总览', link: '/api/' },
           {
-            text: 'Lua 5.4 SDK (48 命名空间 / 818 API)',
+            text: 'Lua 5.4 SDK (49 命名空间 / 846 API)',
             items: [
               { text: '核心、事件与场景', link: '/api/lua-core-events' },
               { text: '玩法、时间轴与输入', link: '/api/lua-gameplay' },
               { text: '曲库、谱面与自定义音符', link: '/api/lua-charts-notes' },
-              { text: 'UI、图形特效与立绘', link: '/api/lua-ui-graphics' },
+              { text: 'UI、WebView、图形特效与立绘', link: '/api/lua-ui-graphics' },
               { text: '音频、VFS 与存储设置', link: '/api/lua-audio-storage' },
               { text: '剧情、世界、搭档、段位与回放', link: '/api/lua-extensions' },
               { text: '平台、网络、更新诊断、IPC 与管理器', link: '/api/lua-system-net' }
@@ -50,7 +50,7 @@ export default defineConfig({
             items: [
               { text: 'C-ABI v2.2 与 C++20 概览', link: '/api/c-abi-overview' },
               { text: '宿主内核接口表 (12 表)', link: '/api/c-abi-host' },
-              { text: '运行时服务接口表 (11 表)', link: '/api/c-abi-runtime' },
+              { text: '运行时服务接口表 (12 表)', link: '/api/c-abi-runtime' },
               { text: '第一方扩展接口表 (7 表)', link: '/api/c-abi-extensions' },
               { text: '领域事件目录 (23 事件)', link: '/api/events-catalog' }
             ]
@@ -59,9 +59,9 @@ export default defineConfig({
       },
       { text: '示例 Mod', link: '/guide/examples' },
       {
-        text: 'v3.1.0-beta',
+        text: 'v3.2.0-beta',
         items: [
-          { text: '版本：3.1.0-beta (Beta)', link: '/guide/' },
+          { text: '版本：3.2.0-beta (Beta)', link: '/guide/' },
           { text: 'C-ABI：v2.2', link: '/api/c-abi-overview' },
           { text: 'Lua API：1.2.0', link: '/api/' }
         ]
@@ -84,6 +84,7 @@ export default defineConfig({
           collapsed: false,
           items: [
             { text: 'Mod 开发入门与清单规范', link: '/guide/mod-development' },
+            { text: '离线 WebView UI 前端开发', link: '/guide/webview-ui' },
             { text: '沙箱隔离、权限与安全边界', link: '/guide/sandbox-security' },
             { text: '示例 Mod 说明', link: '/guide/examples' },
             { text: '.amod 签名打包与 VSCode 调试', link: '/guide/packaging-debug' }
@@ -116,7 +117,7 @@ export default defineConfig({
             { text: '核心、事件与场景', link: '/api/lua-core-events' },
             { text: '玩法、时间轴与输入', link: '/api/lua-gameplay' },
             { text: '曲库、谱面与自定义音符', link: '/api/lua-charts-notes' },
-            { text: 'UI、图形特效与立绘', link: '/api/lua-ui-graphics' },
+            { text: 'UI、WebView、图形特效与立绘', link: '/api/lua-ui-graphics' },
             { text: '音频、VFS 与存储设置', link: '/api/lua-audio-storage' },
             { text: '剧情、世界、搭档、段位与回放', link: '/api/lua-extensions' },
             { text: '平台、网络、更新诊断、IPC 与管理器', link: '/api/lua-system-net' }
@@ -128,7 +129,7 @@ export default defineConfig({
           items: [
             { text: 'C-ABI v2.2 与 C++20 指南', link: '/api/c-abi-overview' },
             { text: '宿主内核接口表 (12 表)', link: '/api/c-abi-host' },
-            { text: '运行时服务接口表 (11 表)', link: '/api/c-abi-runtime' },
+            { text: '运行时服务接口表 (12 表)', link: '/api/c-abi-runtime' },
             { text: '第一方扩展接口表 (7 表)', link: '/api/c-abi-extensions' }
           ]
         }
@@ -177,7 +178,7 @@ export default defineConfig({
     ],
 
     footer: {
-      message: 'ArkModLoader 3.1.0-beta · 仅供技术研究与离线/社区扩展实验，与 lowiro 无官方关联',
+      message: 'ArkModLoader 3.2.0-beta · 仅供技术研究与离线/社区扩展实验，与 lowiro 无官方关联',
       copyright: 'ArkModLoader Documentation'
     }
   }

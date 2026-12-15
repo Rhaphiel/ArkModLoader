@@ -51,7 +51,10 @@ public:
 
     static constexpr uint16_t kDefaultPort = 24680;
     static constexpr size_t kMaxFrameBytes = 2u * 1024u * 1024u; /* 2 MiB */
+    static constexpr size_t kMaxUnauthFrameBytes = 16u * 1024u;  /* 16 KiB before auth */
     static constexpr size_t kMaxInboxMessages = 512u;
+    static constexpr size_t kMaxInboxBytes = 16u * 1024u * 1024u; /* 16 MiB total queued cap */
+    static constexpr size_t kMaxUnauthInboxMessages = 8u;         /* per-client cap before auth */
 
     explicit IpcBridgeService(core::ILogger* logger = nullptr,
                               MainThreadDispatcher* main_thread = nullptr);
@@ -124,10 +127,11 @@ private:
 
     MainThreadDispatcher* active_dispatcher() noexcept;
     void io_thread_main();
-    void enqueue_inbound(IpcInboundMessage msg);
+    bool enqueue_inbound(IpcInboundMessage msg, bool authenticated);
     void enqueue_client_event(IpcClientEvent ev);
     void deliver_inbound(const IpcInboundMessage& msg);
     void deliver_client_event(const IpcClientEvent& ev);
+    static bool is_allowed_ws_origin(std::string_view origin) noexcept;
     static std::string build_ws_accept_key(std::string_view client_key);
     static std::string encode_ws_frame(uint8_t opcode, std::string_view payload);
     static std::string generate_random_pairing_token();
@@ -140,6 +144,8 @@ private:
     std::string dispatcher_owner_;
     std::shared_ptr<std::atomic<bool>> alive_;
     std::shared_ptr<std::atomic<size_t>> pending_inbound_;
+    std::shared_ptr<std::atomic<size_t>> pending_inbound_bytes_;
+    std::shared_ptr<std::atomic<size_t>> pending_unauth_inbound_;
     std::atomic<bool> running_{false};
     std::atomic<bool> stop_requested_{false};
     std::atomic<uint16_t> bound_port_{0};

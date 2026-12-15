@@ -668,6 +668,55 @@ lua:
           auto_gate: false
           source_file: runtime/lua_projection/platform_lua_bind.cpp
           c_equiv: ArkPlatformBridgeAPI.store_commit
+        - name: copy_import_file
+          bind:
+            service: PlatformBridgeService
+            function: copy_import_file_lua
+            args:
+              - [host]
+              - [mod_id]
+              - [cstr, 1]
+              - [cstr, 2]
+            capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'", bool]
+            missing: "platform_bridge unavailable"
+            error_encoding: c_string
+            result: bool_error
+          c_fn: lua_platform_copy_import_file
+          capability: ARK_CAP_FILE_IMPORT
+          tier: privileged
+          thread: main_gl
+          since: "3.1"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/platform_lua_bind.cpp
+          signature: "(src_path: string, dst_path: string) -> boolean, string?"
+          doc: "Safely copy a non-executable binary file from staging, asset store, or mod private data into staging or mod private data (max 256 MiB, atomic write)"
+        - name: store_patch_file
+          bind:
+            service: PlatformBridgeService
+            function: store_patch_file_lua
+            args:
+              - [host]
+              - [mod_id]
+              - [cstr, 1]
+              - [cstr, 2]
+              - [cstr, 3]
+              - [cstr, 4, ""]
+            capability_guard: [ARK_CAP_FILE_IMPORT, "missing required capability 'file_import'"]
+            missing: "platform_bridge unavailable"
+            result: nil_error
+            nil_error_kind: encoder
+            encoder: push_asset_record
+          c_fn: lua_platform_store_patch_file
+          capability: ARK_CAP_FILE_IMPORT
+          tier: privileged
+          thread: main_gl
+          since: "3.1"
+          stability: stable
+          auto_gate: false
+          source_file: runtime/lua_projection/platform_lua_bind.cpp
+          signature: "(namespace: string, item_id: string, rel_path: string, src_path?: string) -> table?, string?"
+          doc: "Atomically add, replace, or remove (when src_path is nil/empty) a single file in an existing asset store item, creating a new SHA-256 verified revision"
         - name: store_get
           bind:
             service: PlatformBridgeService

@@ -79,6 +79,18 @@ CURATED_LUA_FALLBACKS: Dict[str, Tuple[str, str]] = {
     "ark.vfs.mount_file": ("(virtual_path: string, host_path: string, priority?: integer) -> boolean", "按优先级挂载单个虚拟文件路径覆写"),
     "ark.vfs.mount_dir": ("(virtual_prefix: string, host_dir: string, priority?: integer) -> boolean", "按优先级挂载虚拟目录前缀覆写"),
     "ark.vfs.resolve_host_path": ("(virtual_path: string) -> string?", "依次通过 VFS 与宿主搜索路径解析逻辑资源对应的本地真实文件路径"),
+    "ark.webview.is_available": ("() -> boolean", "检查当前宿主是否绑定了可用的离线 WebView 后端（Android/iOS）"),
+    "ark.webview.open": ("(opts: table) -> integer?, string?", "打开离线沙箱 WebView 弹窗、面板或全屏页面并建立 JSON-RPC 双向桥"),
+    "ark.webview.open_scene": ("(opts: table) -> integer?, integer?, string?", "创建独立/混合自定义 Cocos 场景并对称绑定 WebView 界面"),
+    "ark.webview.open_settings": ("(mod_id?: string, title?: string, opts?: table) -> integer?, string?", "使用离线 WebView 渲染指定 Mod 的声明式设置页"),
+    "ark.webview.close": ("(handle: integer, reason?: string) -> boolean", "关闭指定 WebView 实例并清理其虚拟挂载与回调"),
+    "ark.webview.post_message": ("(handle: integer, event: string, payload?: any) -> boolean", "向 WebView 前端派发单向事件消息（window.arkWeb.on 监听）"),
+    "ark.webview.set_visible": ("(handle: integer, visible: boolean) -> boolean", "动态显示或隐藏已打开的 WebView 视图"),
+    "ark.webview.reload": ("(handle: integer) -> boolean", "重新加载当前 WebView 入口文档（支持开发期前端热刷新）"),
+    "ark.webview.mount_virtual_file": ("(handle: integer, rel_path: string, content: string, mime?: string) -> boolean", "为指定 WebView 挂载内存只读虚拟文件（优先级高于磁盘文件）"),
+    "ark.webview.is_open": ("(handle: integer) -> boolean", "查询指定 WebView 句柄是否仍处于打开状态"),
+    "ark.webview.list_open": ("() -> table[]", "列出当前 Mod 已打开的全部 WebView 实例摘要"),
+    "ark.webview.close_all": ("(reason?: string) -> integer", "批量关闭当前 Mod 打开的全部 WebView 实例"),
 }
 
 LUA_PAGE_GROUPS: List[Dict[str, Any]] = [
@@ -144,9 +156,9 @@ ark.log("info", "Loaded songs: " .. tostring(songs and #songs or 0))
     },
     {
         "file": "lua-ui-graphics.md",
-        "title": "Lua SDK：UI、图形特效与立绘",
-        "intro": "涵盖托管式 Cocos2d-x 节点与矢量 DrawNode（`ark.ui`）、`.csb` 拦截补丁（`ark.ui.csb`）、全场景树检查与改造（`ark.ui.tree`）、动态 GLSL 着色器与 3D 精灵四边形（`ark.gfx`）、帧驱动 Tween 动画（`ark.fx`）、动态立绘与 Sprite3D（`ark.live_art`）、多 Mod 主题（`ark.theme`）与 `.mo` 本地化（`ark.i18n`）。",
-        "namespaces": ["ui", "ui.csb", "ui.tree", "gfx", "fx", "live_art", "theme", "i18n"],
+        "title": "Lua SDK：UI、WebView、图形特效与立绘",
+        "intro": "涵盖托管式 Cocos2d-x 节点与矢量 DrawNode（`ark.ui`）、离线原生 WebView 前端界面与双向 JSON-RPC（`ark.webview`）、`.csb` 拦截补丁（`ark.ui.csb`）、全场景树检查与改造（`ark.ui.tree`）、动态 GLSL 着色器与 3D 精灵四边形（`ark.gfx`）、帧驱动 Tween 动画（`ark.fx`）、动态立绘与 Sprite3D（`ark.live_art`）、多 Mod 主题（`ark.theme`）与 `.mo` 本地化（`ark.i18n`）。",
+        "namespaces": ["ui", "webview", "ui.csb", "ui.tree", "gfx", "fx", "live_art", "theme", "i18n"],
         "example": """```lua
 -- 在打歌 UILayer 上绘制自适应屏幕分辨率的矢量覆盖层
 ark.events.on_scene_enter(function(scene_name)
@@ -234,8 +246,8 @@ C_ABI_PAGE_GROUPS: List[Dict[str, Any]] = [
     },
     {
         "file": "c-abi-runtime.md",
-        "title": "C-ABI v2.2：运行时服务接口表 (11 表)",
-        "intro": "ArkModLoader 模块化运行时宿主通过 ModBus 导出的 11 张领域服务接口表，涵盖玩法遥测、3D 几何、谱面管线、曲库、输入管线、UI 树、图形媒体、平台桥接、本地化/主题、综合运行时服务与沙箱网络。",
+        "title": "C-ABI v2.2：运行时服务接口表 (12 表)",
+        "intro": "ArkModLoader 模块化运行时宿主通过 ModBus 导出的 12 张领域服务接口表，涵盖玩法遥测、3D 几何、谱面管线、曲库、输入管线、UI 树、图形媒体、平台桥接、离线 WebView UI（`ArkWebViewAPI`）、本地化/主题、综合运行时服务与沙箱网络。",
         "domains": [
             "gameplay",
             "geometry",
@@ -245,6 +257,7 @@ C_ABI_PAGE_GROUPS: List[Dict[str, Any]] = [
             "ui_tree",
             "graphics_media",
             "platform_bridge",
+            "webview",
             "i18n_theme",
             "runtime_services",
             "net",

@@ -1,0 +1,23 @@
+{
+  "get_state": {
+    "version": "preview",
+    "theme": 0,
+    "greeting": "Hello from Desktop Preview!",
+    "counter": 3
+  },
+  "save_greeting": {
+    "ok": true,
+    "greeting": "已保存（预览模拟）"
+  },
+  "open_settings": {
+    "ok": true,
+    "handle": 2
+  },
+  "open_hybrid_scene": {
+    "ok": true,
+    "handle": 3
+  },
+  "bump": {
+    "counter": 4
+  }
+}

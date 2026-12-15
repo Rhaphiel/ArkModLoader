@@ -193,7 +193,8 @@ void test_local_ipc_loopback_tcp_websocket_and_editor_sync_e2e() {
         return out;
     };
 
-    // 5. Raw TCP newline-JSON client E2E (ping, snapshot, add_tap, set_scroll_speed, apply_aff)
+    // 5. Raw TCP newline-JSON client E2E: unauthenticated legacy frames MUST be rejected (-32004),
+    //    then after ark.handshake with session token, ping/snapshot/add_tap/set_scroll_speed/apply_aff work!
     auto tcp_sock = connect_loopback();
 #ifdef _WIN32
     ARK_CHECK(tcp_sock != INVALID_SOCKET);
@@ -206,6 +207,16 @@ void test_local_ipc_loopback_tcp_websocket_and_editor_sync_e2e() {
         ::send(tcp_sock, wire.data(), static_cast<int>(wire.size()), 0);
         return pump_until_reply(tcp_sock, 4);
     };
+
+    const std::string r_unauth = send_json_line(R"({"cmd":"ping"})");
+    ARK_CHECK(r_unauth.find("-32004") != std::string::npos || r_unauth.find("Unauthorized") != std::string::npos);
+
+    const std::string session_tok = ipc.pairing_token();
+    ARK_CHECK(session_tok.size() == 64u);
+    const std::string r_hs = send_json_line(
+        R"({"jsonrpc":"2.0","id":1,"method":"ark.handshake","params":{"protocol_version":"1.0","token":")" +
+        session_tok + R"("}})");
+    ARK_CHECK(r_hs.find("\"authenticated\":true") != std::string::npos);
 
     const std::string r_ping = send_json_line(R"({"cmd":"ping"})");
     ARK_CHECK(r_ping.find("\"ok\":true") != std::string::npos);
@@ -232,7 +243,33 @@ void test_local_ipc_loopback_tcp_websocket_and_editor_sync_e2e() {
     ARK_CHECK(last_aff.find("timing(0,195.00,4.00);") != std::string::npos);
     ARK_CHECK(last_aff.find("(800,2);") != std::string::npos);
 
-    // 6. RFC 6455 WebSocket client E2E on the SAME loopback port!
+    // 6a. Cross-origin browser WebSocket upgrade MUST be rejected with 403 Forbidden!
+    {
+        auto evil_ws = connect_loopback();
+#ifdef _WIN32
+        ARK_CHECK(evil_ws != INVALID_SOCKET);
+#else
+        ARK_CHECK(evil_ws >= 0);
+#endif
+        const std::string evil_req =
+            "GET / HTTP/1.1\r\n"
+            "Host: 127.0.0.1\r\n"
+            "Origin: https://evil.example\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n";
+        ::send(evil_ws, evil_req.data(), static_cast<int>(evil_req.size()), 0);
+        const std::string evil_hdr = pump_until_reply(evil_ws, 16);
+        ARK_CHECK(evil_hdr.find("403 Forbidden") != std::string::npos);
+#ifdef _WIN32
+        closesocket(evil_ws);
+#else
+        ::close(evil_ws);
+#endif
+    }
+
+    // 6b. RFC 6455 WebSocket client E2E on the SAME loopback port!
     auto ws_sock = connect_loopback();
 #ifdef _WIN32
     ARK_CHECK(ws_sock != INVALID_SOCKET);
@@ -242,6 +279,7 @@ void test_local_ipc_loopback_tcp_websocket_and_editor_sync_e2e() {
     const std::string ws_req =
         "GET / HTTP/1.1\r\n"
         "Host: 127.0.0.1\r\n"
+        "Origin: http://127.0.0.1:8080\r\n"
         "Upgrade: websocket\r\n"
         "Connection: Upgrade\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
@@ -251,18 +289,31 @@ void test_local_ipc_loopback_tcp_websocket_and_editor_sync_e2e() {
     ARK_CHECK(ws_hdr.find("101 Switching Protocols") != std::string::npos);
     ARK_CHECK(ws_hdr.find("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") != std::string::npos);
 
-    // Send a masked RFC 6455 client text frame: {"cmd":"ping"}
-    const std::string ws_body = R"({"cmd":"ping"})";
-    const uint8_t mask[4] = {0x37, 0xFA, 0x21, 0x3D};
-    std::string ws_frame;
-    ws_frame.push_back(static_cast<char>(0x81)); // FIN + Text
-    ws_frame.push_back(static_cast<char>(0x80 | ws_body.size()));
-    ws_frame.append(reinterpret_cast<const char*>(mask), 4);
-    for (size_t i = 0; i < ws_body.size(); ++i) {
-        ws_frame.push_back(static_cast<char>(static_cast<uint8_t>(ws_body[i]) ^ mask[i & 3u]));
-    }
-    ::send(ws_sock, ws_frame.data(), static_cast<int>(ws_frame.size()), 0);
-    const std::string ws_reply = pump_until_reply(ws_sock, 4);
+    auto send_ws_text = [&](const std::string& body) -> std::string {
+        const uint8_t mask[4] = {0x37, 0xFA, 0x21, 0x3D};
+        std::string frame;
+        frame.push_back(static_cast<char>(0x81)); // FIN + Text
+        if (body.size() < 126u) {
+            frame.push_back(static_cast<char>(0x80 | body.size()));
+        } else {
+            frame.push_back(static_cast<char>(0x80 | 126u));
+            frame.push_back(static_cast<char>((body.size() >> 8) & 0xFFu));
+            frame.push_back(static_cast<char>(body.size() & 0xFFu));
+        }
+        frame.append(reinterpret_cast<const char*>(mask), 4);
+        for (size_t i = 0; i < body.size(); ++i) {
+            frame.push_back(static_cast<char>(static_cast<uint8_t>(body[i]) ^ mask[i & 3u]));
+        }
+        ::send(ws_sock, frame.data(), static_cast<int>(frame.size()), 0);
+        return pump_until_reply(ws_sock, 4);
+    };
+
+    const std::string ws_hs_reply = send_ws_text(
+        R"({"jsonrpc":"2.0","id":2,"method":"ark.handshake","params":{"protocol_version":"1.0","token":")" +
+        session_tok + R"("}})");
+    ARK_CHECK(ws_hs_reply.find("\"authenticated\":true") != std::string::npos);
+
+    const std::string ws_reply = send_ws_text(R"({"cmd":"ping"})");
     ARK_CHECK(ws_reply.size() >= 2 && static_cast<uint8_t>(ws_reply[0]) == 0x81u);
     ARK_CHECK(ws_reply.find("\"pong\":true") != std::string::npos);
 

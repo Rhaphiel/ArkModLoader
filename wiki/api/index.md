@@ -1,15 +1,22 @@
 # 双端 SDK API 总览与约定
 
-ArkModLoader 的公开接口由 **`sdk/idl/*.yaml`**（29 个契约域）统一描述，并通过脚本同步生成 **Lua 5.4.7 SDK**、**原生 C-ABI v2.2 / C++20 头文件**与本 Wiki 文档。
+ArkModLoader 的公开接口由 **`sdk/idl/*.yaml`**（30 个契约域）统一描述，并通过脚本同步生成 **Lua 5.4.7 SDK**、**原生 C-ABI v2.2 / C++20 头文件**与本 Wiki 文档。
 
-::: warning Beta 测试版说明（`3.1.0-beta`）
-以下统计反映仓库 `3.1.0-beta` IDL 中的基线定义；部分接口（尤其是新增扩展域与 `experimental` 接口）的实际运行表现仍可能随反馈微调。
-- **Lua SDK（`loader_api 1.2.0`）**：48 个命名空间、818 个函数、17 个根常量（另附内置只读 `ark_stdlib` 9 模块）
-- **原生 C-ABI（`v2.2`，严格兼容 `v2.0`）**：30 张接口表、517 个 C 函数、20 个枚举
+::: warning Beta 测试版说明（`3.2.0-beta`）
+以下统计反映仓库 `3.2.0-beta` IDL 中的基线定义；部分接口（尤其是新增扩展域与 `experimental` 接口）的实际运行表现仍可能随反馈微调。
+- **Lua SDK（`loader_api 1.2.0`）**：49 个命名空间、846 个函数、17 个根常量（另附内置只读 `ark_stdlib` 9 模块）
+- **原生 C-ABI（`v2.2`，严格兼容 `v2.0`）**：31 张接口表、528 个 C 函数、21 个枚举
 - **领域事件目录**：23 个跨 C++ / C ModBus / Lua 事件
 :::
 
 ---
+
+### 3.2.0-beta 原生离线 WebView UI 子系统、曲库/音频/触控 SDK 扩展与星曜曲库 (`ark.chart_studio` v1.3.0)
+
+- **内核离线 WebView 子系统（`ark.webview` / `ArkWebViewAPI` v1.0）**：新增双端零联网系统原生 WebView 引擎（Android `WebView` + iOS `WKWebView`、`ark-mod://` / `https://ark-mod.invalid/` 虚拟路由与严格 `connect-src 'none'` CSP、受控 `/_ark/vfs/` 媒体白名单优先探测 `cb/active/`、4 MiB 载荷上限与显式错误回包、`window.arkWeb` 异步 JSON-RPC 桥、`ark:revealed` 显示同步事件、iOS 动态 `AVAudioSession` 混音共存与 `--ark-safe-*` 安全区注入、打歌自动隐藏与崩溃回退）；[`ArkWebViewAPI`](/api/c-abi-runtime#arkwebviewapi) 纳入运行时服务表（12 表），C-ABI v2.2 共 **31 张表 / 528 个 C 函数**，Lua SDK 增至 **49 命名空间 / 846 函数**。详见 [离线 WebView UI 前端开发](/guide/webview-ui)。
+- **曲库隐藏/排序、BGM 接管、节点触控拦截与资产修补**：新增 `ark.catalog.{set_pack_hidden,is_pack_hidden,list_hidden_packs,set_pack_order,get_pack_order,get_difficulty_unlocks}`（含 `SongDatabase` 启动延迟恢复队列化挂载）、`ark.audio.{acquire_bgm_control,release_bgm_control,stop_all_bgm}`（同步修复 iOS 静态 FMOD `play_bgm()` 静音）、`ark.ui.{set_font,tap_node,intercept_node_tap,remove_node_interceptor}`、`ark.history.list_native_bests` 与 `ark.platform.{copy_import_file,store_patch_file}`（`storage.data_dir()` 导入路径扩展）。
+- **内置管理器（v1.2.1）、声明式设置与桌面预览**：内置 `ark.mod_manager` 与 `SettingsUiInjector` 默认保持经典原生 CocosUI，同时在工具箱提供一键切换至浅紫/深紫原生风格离线 WebView 现代界面与 `WebSettingsRenderer`；新增 `ark preview-web` 桌面离线预览服务器与 `ark dev --watch` Web 资源热同步。
+- **星曜曲库 (`ark.chart_studio` v1.3.0) 纯 WebView 现代音游工坊**：移除旧 CocosUI 绘制，全量采用离线 WebView 双层曲包画廊 → 曲目舞台，支持自定义分区标签、长按悬浮栏与 FLIP 拖放排序同步原版、Arcaea 7.3 `INS` 与全 Side/锁定标识、缺失难度自动跨曲跳转至排序首曲（空难度禁用）、单曲/多包智能导入预览、可调音量晶莹音效 + FMOD 试听进度条以及小屏横屏/灵动岛安全区适配；宿主机 CTest 增至 **276/276**。
 
 ### 3.1.0-beta 曲库原子事务、解析器接管/统一 IR、授权资源监听、自选目录导出与模拟器自动化套件
 
@@ -142,7 +149,7 @@ ArkModLoader 的公开接口由 **`sdk/idl/*.yaml`**（29 个契约域）统一�
 | [核心、事件与场景](/api/lua-core-events) | `ark`, `ark.events`, `ark.scenes`, `ark.registry`, `ark.hooks`, `ark.dispatch`, `ark.reflect`, `ark.json`, `ark.wasm` | 版本与沙箱查询、生命周期事件、场景句柄、注册表自省、Hook 仲裁、跨 Mod 同步 RPC、受控引擎反射、JSON 与 Wasm 混合调用 |
 | [玩法、时间轴与输入](/api/lua-gameplay) | `ark.game`, `ark.play`, `ark.results`, `ark.input_pipeline`, `ark.anomaly` | 打歌遥测、Seek/倍速/A-B 练习、3D 轨道与相机、判定框绘制、输入手势、异常演出 |
 | [曲库、谱面与自定义音符](/api/lua-charts-notes) | `ark.catalog`, `ark.charts`, `ark.aff`, `ark.chart_pipeline`, `ark.notes`, `ark.song_select`, `ark.unlocks` | 自制曲注册、AFF AST 读写、4 阶段谱面编译钩子、自定义音符、选曲视图控制 |
-| [UI、图形特效与立绘](/api/lua-ui-graphics) | `ark.ui`, `ark.ui.csb`, `ark.ui.tree`, `ark.gfx`, `ark.fx`, `ark.live_art`, `ark.theme`, `ark.i18n` | Cocos2d-x 节点与 DrawNode、CSB 补丁、GLSL 着色器、Tween 动效、动态立绘、主题与 `.mo` 本地化 |
+| [UI、WebView、图形特效与立绘](/api/lua-ui-graphics) | `ark.ui`, `ark.webview`, `ark.ui.csb`, `ark.ui.tree`, `ark.gfx`, `ark.fx`, `ark.live_art`, `ark.theme`, `ark.i18n` | Cocos2d-x 节点与 DrawNode、原生离线 WebView 前端与 JSON-RPC、CSB 补丁、GLSL 着色器、Tween 动效、动态立绘、主题与 `.mo` 本地化 |
 | [音频、VFS 与存储设置](/api/lua-audio-storage) | `ark.audio`, `ark.vfs`, `ark.storage`, `ark.settings`, `ark.history`, `ark.profile` | FMOD 音频与 SFX 解析器、VFS 挂载、每 Mod 存储、统一 Mod/原生配置页、离线历史与档案 |
 | [剧情、世界、搭档、段位与回放](/api/lua-extensions) | `ark.story`, `ark.world`, `ark.partners`, `ark.modes`, `ark.replay` | 由独立第一方扩展提供的剧情/VN、离线 World、搭档技能、段位/修饰符与回放接口 |
 | [平台、网络、更新诊断、IPC 与管理器](/api/lua-system-net) | `ark.platform`, `ark.net`, `ark.diagnostics`, `ark.updater`, `ark.ipc`, `ark.manager` | Android/iOS 弹窗/表单/SAF/ZIP、沙箱 HTTP/下载/社区服路由、诊断日志与自更新、本地回环 IPC、管理器接口 |
@@ -153,7 +160,7 @@ ArkModLoader 的公开接口由 **`sdk/idl/*.yaml`**（29 个契约域）统一�
 | :--- | :--- |
 | [C-ABI v2.2 与 C++20 指南](/api/c-abi-overview) | 三导出入口、`HostClient`、`import_api<T>`、RAII 订阅、`ArkValue` 封送与二进制事件解包 |
 | [宿主内核接口表 (12 表)](/api/c-abi-host) | `ArkHostAPI`、`ArkShadowVTableAPI`、`ArkDispatchAPI`、`ArkEventV2API`、`ArkHostVfsAPI`、`ArkHostLifecycleAPI`、`ArkHostHookAPI`、`ArkHostBindingAPI`、`ArkHostBindingMetaAPI`、`ArkHostLuaBridgeAPI`、`ArkHostJsonAPI`、`ArkCapabilitiesAPI` |
-| [运行时服务接口表 (11 表)](/api/c-abi-runtime) | `ArkGameplayAPI`、`ArkGeometryAPI`、`ArkChartPipelineAPI`、`ArkLiveCatalogAPI`、`ArkInputPipelineAPI`、`ArkUiTreeAPI`、`ArkGraphicsMediaAPI`、`ArkPlatformBridgeAPI`、`ArkI18nThemeAPI`、`ArkRuntimeServicesAPI`、`ArkNetAPI` |
+| [运行时服务接口表 (12 表)](/api/c-abi-runtime) | `ArkGameplayAPI`、`ArkGeometryAPI`、`ArkChartPipelineAPI`、`ArkLiveCatalogAPI`、`ArkInputPipelineAPI`、`ArkUiTreeAPI`、`ArkGraphicsMediaAPI`、`ArkPlatformBridgeAPI`、`ArkWebViewAPI`、`ArkI18nThemeAPI`、`ArkRuntimeServicesAPI`、`ArkNetAPI` |
 | [第一方扩展接口表 (7 表)](/api/c-abi-extensions) | `ArkLiveArtAPI`、`ArkPartnerSkillAPI`、`ArkStoryVnAPI`、`ArkModesAPI`、`ArkReplayAPI`、`ArkDiagnosticsAPI`、`ArkUpdaterAPI` |
 | [领域事件目录 (23 事件)](/api/events-catalog) | 全部跨 C++ / C ModBus / Lua 事件的频率、线程要求与数据结构 |
 
@@ -178,7 +185,7 @@ ArkModLoader 的公开接口由 **`sdk/idl/*.yaml`**（29 个契约域）统一�
 ### 4. 运行时能力探测示例
 
 ```lua
-local ver = ark.get_version()         -- "3.1.0-beta"
+local ver = ark.get_version()         -- "3.2.0-beta"
 local bid = ark.get_build_id()
 local mode = ark.get_sandbox_mode()   -- "standard" 或 "offline"
 

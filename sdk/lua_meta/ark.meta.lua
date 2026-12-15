@@ -64,6 +64,7 @@
 ---@field updater ark.updater
 ---@field vfs ark.vfs
 ---@field wasm ark.wasm
+---@field webview ark.webview
 ---@field world ark.world
 ark = {}
 
@@ -263,6 +264,21 @@ function ark.audio.extract_waveform(...) end
 ---@return boolean
 function ark.audio.set_bgm_source_override(song_id, difficulty, rate, host_audio_path) end
 
+---Acquire exclusive BGM control, suppressing native menu/song-select BGM overlaps until released
+---[stability=stable, tier=standard, thread=main_gl, since=3.2]
+---@return boolean
+function ark.audio.acquire_bgm_control() end
+
+---Release exclusive BGM control held by the calling mod
+---[stability=stable, tier=standard, thread=main_gl, since=3.2]
+---@return boolean
+function ark.audio.release_bgm_control() end
+
+---Pause and mute all native FMOD BGM slots cleanly without invalidating AudioManager handles
+---[stability=stable, tier=standard, thread=main_gl, since=3.2]
+---@return boolean
+function ark.audio.stop_all_bgm() end
+
 ---Song/pack catalog lookup and hot registration (since 0.1)
 ---@class ark.catalog
 ark.catalog = {}
@@ -398,6 +414,25 @@ function ark.catalog.move_custom_song(song_id, target_pack_id) end
 ---@return string?
 function ark.catalog.set_pack_cover(pack_id, host_image_path) end
 
+---Hide or restore a pack in the live native pack list without mutating packs_by_id or official unlocks; automatically restored when the calling mod unloads
+---[stability=stable, tier=standard, thread=main_gl, since=3.1]
+---@param pack_id string
+---@param hidden boolean
+---@return boolean
+---@return string?
+function ark.catalog.set_pack_hidden(pack_id, hidden) end
+
+---Return true if the given pack_id is currently hidden from the live native pack list by any active mod
+---[stability=stable, tier=standard, thread=main_gl, since=3.1]
+---@param pack_id string
+---@return boolean
+function ark.catalog.is_pack_hidden(pack_id) end
+
+---Return sorted pack IDs currently hidden from the live native pack list
+---[stability=stable, tier=standard, thread=main_gl, since=3.1]
+---@return string[]
+function ark.catalog.list_hidden_packs() end
+
 ---[stability=stable, tier=standard, thread=main_gl, since=0.1]
 ---@param ... any
 ---@return any
@@ -499,6 +534,24 @@ function ark.catalog.unregister_collision_notice(...) end
 ---@param ... any
 ---@return any
 function ark.catalog.live_status(...) end
+
+---Reorder the live native Arcaea pack list to match a custom pack ID sequence
+---[stability=stable, tier=standard, thread=main_gl, since=3.2]
+---@param pack_ids string[]
+---@return boolean
+---@return string?
+function ark.catalog.set_pack_order(pack_ids) end
+
+---Return the currently active custom pack ID order override
+---[stability=stable, tier=standard, thread=main_gl, since=3.2]
+---@return string[]
+function ark.catalog.get_pack_order() end
+
+---Query live native per-difficulty unlock state (0..4) for a song via SongDifficulty::isUnlocked
+---[stability=stable, tier=standard, thread=main_gl, since=3.2]
+---@param song_id string
+---@return table
+function ark.catalog.get_difficulty_unlocks(song_id) end
 
 ---4-stage native chart compilation pipeline hooks (since 0.5)
 ---@class ark.chart_pipeline
@@ -1300,6 +1353,11 @@ function ark.history.compute_grade(...) end
 ---@param ... any
 ---@return any
 function ark.history.compute_clear_lamp(...) end
+
+---Read native Arcaea local best scores and clear types from ScoreManager SQLite storage
+---[stability=stable, tier=standard, thread=main_gl, since=3.2]
+---@return table[]
+function ark.history.list_native_bests() end
 
 ---Observer, modifier, and exclusive replacement hook arbitration (since 0.2)
 ---@class ark.hooks
@@ -2629,6 +2687,24 @@ function ark.platform.sha256_file(...) end
 ---@return any
 function ark.platform.store_commit(...) end
 
+---Safely copy a non-executable binary file from staging, asset store, or mod private data into staging or mod private data (max 256 MiB, atomic write)
+---[stability=stable, tier=privileged, thread=main_gl, since=3.1, cap=ARK_CAP_FILE_IMPORT]
+---@param src_path string
+---@param dst_path string
+---@return boolean
+---@return string?
+function ark.platform.copy_import_file(src_path, dst_path) end
+
+---Atomically add, replace, or remove (when src_path is nil/empty) a single file in an existing asset store item, creating a new SHA-256 verified revision
+---[stability=stable, tier=privileged, thread=main_gl, since=3.1, cap=ARK_CAP_FILE_IMPORT]
+---@param namespace string
+---@param item_id string
+---@param rel_path string
+---@param src_path? string
+---@return table?
+---@return string?
+function ark.platform.store_patch_file(namespace, item_id, rel_path, src_path) end
+
 ---[stability=stable, tier=privileged, thread=main_gl, since=0.5, cap=ARK_CAP_PLATFORM_UI]
 ---@param ... any
 ---@return any
@@ -3885,6 +3961,13 @@ function ark.ui.create_label(...) end
 ---@return any
 function ark.ui.set_text(...) end
 
+---Set TTF/OTF font asset path (game Fonts/* or VFS mod font) on a label node
+---[stability=stable, tier=standard, thread=main_gl, since=3.1, cap=ARK_CAP_HUD_OVERLAY]
+---@param node integer
+---@param font_path string
+---@return boolean
+function ark.ui.set_font(node, font_path) end
+
 ---[stability=stable, tier=standard, thread=main_gl, since=0.1, cap=ARK_CAP_HUD_OVERLAY]
 ---@param ... any
 ---@return any
@@ -4221,6 +4304,24 @@ function ark.ui.clear_layout(container) end
 ---@param container integer
 ---@return boolean
 function ark.ui.update_layout(container) end
+
+---Synthesize a native touch tap at the center of a Cocos2d-x node
+---[stability=stable, tier=standard, thread=main_gl, since=3.2, cap=ARK_CAP_HUD_OVERLAY]
+---@param node integer
+---@return boolean
+function ark.ui.tap_node(node) end
+
+---Intercept touches on a live Cocos2d-x node at GLView level before native widget dispatch
+---[stability=stable, tier=standard, thread=main_gl, since=3.2, cap=ARK_CAP_HUD_OVERLAY]
+---@param ... any
+---@return any
+function ark.ui.intercept_node_tap(...) end
+
+---Unregister a node tap interceptor created by ark.ui.intercept_node_tap
+---[stability=stable, tier=standard, thread=main_gl, since=3.2, cap=ARK_CAP_HUD_OVERLAY]
+---@param id integer
+---@return boolean
+function ark.ui.remove_node_interceptor(id) end
 
 ---CSB load interception and declarative node patching (since 0.6)
 ---@class ark.ui.csb
@@ -4587,6 +4688,94 @@ ark.wasm = {}
 ---@return integer?
 ---@return string
 function ark.wasm.call(export, payload, ...) end
+
+---Sandboxed offline OS WebView surfaces for Mod popups, config UIs, and custom scenes (since 1.2)
+---@class ark.webview
+ark.webview = {}
+
+---Returns true when the OS WebView platform backend is available on this device.
+---[stability=stable, tier=standard, thread=any, since=1.2]
+---@return boolean
+function ark.webview.is_available() end
+
+---Returns current WebView subsystem status (backend_available, active_count, max_concurrent, in_gameplay, safe_mode).
+---[stability=stable, tier=standard, thread=any, since=1.2]
+---@return table
+function ark.webview.status() end
+
+---Opens a sandboxed offline WebView modal, panel, or fullscreen overlay owned by the calling Mod.
+---[stability=stable, tier=privileged, thread=main_gl, since=1.2, cap=ARK_CAP_PLATFORM_UI]
+---@param opts table
+---@return integer?
+---@return string?
+function ark.webview.open(opts) end
+
+---Opens a WebView bound to a pushed/replaced custom Cocos host scene (pure or transparent hybrid_scene). Returns handle and Cocos scene root on success.
+---[stability=stable, tier=privileged, thread=main_gl, since=1.2, cap=ARK_CAP_PLATFORM_UI]
+---@param opts table
+---@return integer?
+---@return integer|string?
+function ark.webview.open_scene(opts) end
+
+---Opens the built-in offline WebView settings renderer for a Mod's registered ark.settings / mod.json settings (or global native settings when mod_id is omitted).
+---[stability=stable, tier=privileged, thread=main_gl, since=1.2, cap=ARK_CAP_PLATFORM_UI]
+---@param mod_id? string
+---@param title? string
+---@param opts? table
+---@return integer?
+---@return string?
+function ark.webview.open_settings(mod_id, title, opts) end
+
+---Closes an open WebView owned by the calling Mod.
+---[stability=stable, tier=privileged, thread=main_gl, since=1.2, cap=ARK_CAP_PLATFORM_UI]
+---@param handle integer
+---@param reason? string
+---@return boolean
+function ark.webview.close(handle, reason) end
+
+---Sends a JSON-encoded event message to a WebView owned by the calling Mod.
+---[stability=stable, tier=privileged, thread=main_gl, since=1.2, cap=ARK_CAP_PLATFORM_UI]
+---@param handle integer
+---@param event_name string
+---@param payload? any
+---@return boolean
+---@return string?
+function ark.webview.post_message(handle, event_name, payload) end
+
+---Resolves or rejects an in-flight window.arkWeb.invoke() Promise on a WebView owned by the calling Mod.
+---[stability=stable, tier=privileged, thread=main_gl, since=1.2, cap=ARK_CAP_PLATFORM_UI]
+---@param handle integer
+---@param req_id integer
+---@param ok boolean
+---@param payload? any
+---@return boolean
+---@return string?
+function ark.webview.reply(handle, req_id, ok, payload) end
+
+---Shows or hides an open WebView owned by the calling Mod.
+---[stability=stable, tier=privileged, thread=main_gl, since=1.2, cap=ARK_CAP_PLATFORM_UI]
+---@param handle integer
+---@param visible boolean
+---@return boolean
+function ark.webview.set_visible(handle, visible) end
+
+---Reloads an open WebView's local entry document (useful during ark dev --watch hot reload).
+---[stability=stable, tier=privileged, thread=main_gl, since=1.2, cap=ARK_CAP_PLATFORM_UI]
+---@param handle integer
+---@return boolean
+function ark.webview.reload(handle) end
+
+---Returns true if the given WebView handle is currently open.
+---[stability=stable, tier=standard, thread=any, since=1.2]
+---@param handle integer
+---@return boolean
+function ark.webview.is_open(handle) end
+
+---Closes all open WebViews owned by the calling Mod and returns the count closed.
+---[stability=stable, tier=privileged, thread=main_gl, since=1.2, cap=ARK_CAP_PLATFORM_UI]
+---@param reason? string
+---@return integer
+function ark.webview.close_all(reason) end
 
 ---Offline custom World Mode chapters, maps, step formulas, and rewards (since 0.3)
 ---@class ark.world

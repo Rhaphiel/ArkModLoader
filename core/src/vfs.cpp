@@ -1081,7 +1081,10 @@ std::optional<VfsResolution> VirtualFileSystem::resolve_normalized(const std::st
                                best_entry->is_virtual_alias};
     }
 
-    const bool cacheable = result.has_value() || !has_dynamic_dir;
+    // Never cache positive or negative resolutions when a matching dynamic_host_dir mount
+    // is in scope, since files inside dynamic host directories can be created, replaced,
+    // or deleted on disk without changing mount_generation_.
+    const bool cacheable = !has_dynamic_dir;
     if (cacheable && mount_generation_.load(std::memory_order_acquire) == mgen &&
         (sgen == 0u || scene_generation_.load(std::memory_order_acquire) == sgen)) {
         std::unique_lock cache_lock(cache_mutex_);
