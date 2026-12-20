@@ -29,6 +29,7 @@ end
 
 local function create_main_menu_entry(root, allow_without_ref)
     if not root or root == 0 or not ark.ui.is_valid(root) then return end
+    if state.ui_hidden then return end
 
     -- Look up native Customize button ([MainMenuScene + 0x368]) FIRST so orderOfArrival stays
     -- AFTER MainMenu.csb (never buried behind the Network drawer).
@@ -260,6 +261,7 @@ end
 
 local function create_settings_entry(root)
     if not root or root == 0 or not ark.ui.is_valid(root) then return end
+    if state.ui_hidden then return end
     if state.settings_root ~= 0 then
         if state.panel_open and state.panel_host_root == state.settings_root then
             panel.close_panel()
@@ -333,6 +335,7 @@ end
 
 ark.events.on_scene_init(function(scene_name, root)
     if scene_name == "MainMenuScene" then
+        state.ui_hidden = false
         if (state.panel_open and state.panel_host_root == state.scene_root)
             or (web_panel and web_panel.is_open and web_panel.is_open()) then
             panel.close_panel()
@@ -345,6 +348,7 @@ end)
 
 ark.events.on_scene_enter(function(scene_name, root)
     if scene_name == "MainMenuScene" then
+        state.ui_hidden = false
         state.scene_root = root
         apply_topbar_brand(root)
         if not ark.manager.in_safe_mode() then
@@ -352,6 +356,7 @@ ark.events.on_scene_enter(function(scene_name, root)
         end
         create_main_menu_entry(root, false)
     elseif scene_name == "SettingsLayerV2" then
+        state.ui_hidden = false
         create_settings_entry(root)
     elseif web_panel and web_panel.is_open and web_panel.is_open() then
         -- Close WebView Mod Manager when entering any non-menu scene (e.g., Chart Studio, SongSelect).
