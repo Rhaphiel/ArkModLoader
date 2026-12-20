@@ -9,6 +9,29 @@ local web_panel  = require("ui.web_panel")
 
 local M = {}
 
+-- Like the PJSK Celestial overlay's Hide button: close the modal and hide the
+-- Mod Manager entry buttons until the menu/settings scene is entered again
+-- (returning to the menu or reactivating the app scene restores the entry).
+function M.hide_to_restore()
+    local state = common.state
+    state.ui_hidden = true
+    if state.entry_btn_id ~= 0 then
+        ark.ui.unregister_button(state.entry_btn_id)
+        state.entry_btn_id = 0
+    end
+    for _, h in ipairs({state.entry_normal, state.entry_pressed, state.entry_tag_bg, state.entry_shadow, state.entry_label}) do
+        if h ~= 0 and ark.ui.is_valid(h) then ark.ui.set_visible(h, false) end
+    end
+    if state.settings_entry_btn_id ~= 0 then
+        ark.ui.unregister_button(state.settings_entry_btn_id)
+        state.settings_entry_btn_id = 0
+    end
+    for _, h in ipairs({state.settings_entry_btn, state.settings_entry_lbl}) do
+        if h ~= 0 and ark.ui.is_valid(h) then ark.ui.set_visible(h, false) end
+    end
+    M.close_panel()
+end
+
 function M.close_panel()
     if web_panel and web_panel.is_open and web_panel.is_open() then
         web_panel.close()
@@ -79,6 +102,7 @@ end
 
 function M.open_panel(skip_intro_anim, initial_scroll, host_root_override, force_cocos)
     local state = common.state
+    if state.ui_hidden then return end
     local host_root = host_root_override or (state.panel_host_root ~= 0 and state.panel_host_root or state.scene_root)
     if web_panel and web_panel.is_open and web_panel.is_open() then
         web_panel.close()
@@ -725,7 +749,7 @@ function M.open_panel(skip_intro_anim, initial_scroll, host_root_override, force
             { style = "footer_secondary", text = "导入 Mod", font = 0.54, cb = on_import },
             { style = "footer_secondary", text = "工具箱",   font = 0.54, cb = on_open_toolbox },
             { style = "footer_primary",   text = "热重载",   font = 0.54, cb = on_reload },
-            { style = "footer_secondary", text = "关闭",     font = 0.54, cb = M.close_panel },
+            { style = "footer_secondary", text = "隐藏",     font = 0.54, cb = M.hide_to_restore },
         }
         local n_sf    = #sf_actions
         local bw_btn  = 140.0
@@ -754,7 +778,7 @@ function M.open_panel(skip_intro_anim, initial_scroll, host_root_override, force
         })
         common.create_panel_button({
             parent = base, x = bw * 0.840, y = footer_y, w = 170.0, h = footer_h, z = 25,
-            style = "footer_secondary", text = "关闭", font_scale = 0.60, on_click = M.close_panel,
+            style = "footer_secondary", text = "隐藏", font_scale = 0.60, on_click = M.hide_to_restore,
         })
     end
 
