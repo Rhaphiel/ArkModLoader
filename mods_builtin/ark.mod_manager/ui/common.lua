@@ -138,6 +138,7 @@ M.FIRST_PARTY_EXT_META = {
 
 M.state = {
     scene_root            = 0,
+    ui_hidden             = false,
     panel_host_root       = 0,
     settings_root         = 0,
     settings_entry_btn    = 0,
