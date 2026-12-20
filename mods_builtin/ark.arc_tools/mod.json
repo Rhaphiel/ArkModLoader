@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "id": "ark.arc_tools",
+  "name": "Arc Tools · 自动 / 变速 / 判定范围",
+  "version": "0.4.32-ios.1",
+  "author": "Rhaphiel",
+  "description": "游戏内离线工具：自动打歌、谱面播放速度（0.25x–2.00x，可保持音高）与自定义 MAX PURE / PURE / FAR / LOST 判定窗口。修改判定的玩法会锁存 NOT SAVED，不写线上成绩。",
+  "loader_api": "^1.2.0",
+  "type": "FUN",
+  "sandbox": "offline",
+  "enabled": true,
+  "priority": 40,
+  "entry_script": "main.lua",
+  "permissions": ["custom_chart", "timeline_control", "audio_control", "platform_ui"]
+}
